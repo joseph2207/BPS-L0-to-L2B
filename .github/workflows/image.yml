@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -19,7 +18,14 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-latest, platform: linux/amd64, arch: amd64}
+          - {runner: ubuntu-24.04-arm, platform: linux/arm64, arch: arm64}
+    name: test (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Free disk space
         run: |
@@ -35,16 +41,16 @@ jobs:
       - uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
           load: true
           tags: bpsmv:ci
           build-args: |
             IMAGE_TAG=${{ steps.meta.outputs.tag }}
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.meta.outputs.date }}
-          cache-from: type=gha
+          cache-from: type=gha,scope=${{ matrix.arch }}
           # mode=min: only final-image layers; the ~4 GB env layer must not churn the 10 GB cache
-          cache-to: type=gha,mode=min
+          cache-to: type=gha,scope=${{ matrix.arch }},mode=min
       - name: Tests in the image
         run: |
           docker run --rm --entrypoint /opt/conda/envs/orchestrator/bin/python \
@@ -61,6 +67,9 @@ jobs:
     needs: test
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Free disk space
         run: |
@@ -88,4 +97,6 @@ jobs:
             IMAGE_TAG=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
             BUILD_DATE=${{ steps.meta.outputs.date }}
-          cache-from: type=gha
+          cache-from: |
+            type=gha,scope=amd64
+            type=gha,scope=arm64
