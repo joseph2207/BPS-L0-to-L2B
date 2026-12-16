@@ -1,6 +1,7 @@
 """Parse and validate WPS-INPUT.properties. Errors never include the token."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -46,7 +47,7 @@ def _unquote(v: str) -> str:
     return v
 
 
-def _parse_lines(path: Path) -> dict[str, str]:
+def _parse_lines(path: Path) -> tuple[dict[str, str], dict[str, tuple[int, str]]]:
     try:
         lines = path.read_text(encoding="utf-8-sig").splitlines()
     except OSError as e:
@@ -54,6 +55,7 @@ def _parse_lines(path: Path) -> dict[str, str]:
     except UnicodeDecodeError:
         raise InputError(f"Input file {path} is not UTF-8 text. Save it as UTF-8.") from None
     out: dict[str, str] = {}
+    at: dict[str, int] = {}  # key -> (line number, key as written)
     for n, line in enumerate(lines, 1):
         s = line.strip()
         if not s or s[0] in "#!":
@@ -62,8 +64,10 @@ def _parse_lines(path: Path) -> dict[str, str]:
         if not sep:  # never echo the line: it may be the token
             raise InputError(f"Line {n} of the input file has no '='. "
                              "Write each setting as key=value.")
-        out[key.strip().lower()] = _unquote(val.strip())
-    return out
+        k = key.strip().lower()
+        out[k] = _unquote(val.strip())
+        at[k] = (n, key.strip())
+    return out, at
 
 
 def _bool(key: str, v: str) -> bool:
@@ -92,7 +96,7 @@ def _aoi(wkt: str) -> tuple[BaseGeometry, list[str]]:
 
 
 def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
-    raw = _parse_lines(Path(path))
+    raw, at = _parse_lines(Path(path))
     warns: list[str] = []
     known = set(f.name for f in fields(Config))
     for k in raw:
@@ -100,7 +104,9 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
             warns.append("iono_correction is ignored: the ionospheric correction "
                          "is not configurable here.")
         elif k not in known:
-            warns.append(f"Unknown key '{k}' ignored.")
+            # a token pasted without 'token=' must not be echoed as a key
+            name = f"'{k}'" if re.fullmatch(r"[a-z_][a-z0-9_]*", at[k][1]) else f"on line {at[k][0]}"
+            warns.append(f"Unknown key {name} ignored.")
     for k in REQUIRED:
         if not raw.get(k):
             raise InputError(f"Missing required key '{k}' in the input file.")
@@ -110,7 +116,8 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
 
     ver = raw["bps_version"]
     if ver not in installed:
-        raise InputError(f"bps_version '{ver}' is not installed. "
+        shown = f" '{ver}'" if re.fullmatch(r"\d+(\.\d+)*", ver) else ""
+        raise InputError(f"bps_version{shown} is not installed. "
                          f"Choose one of: {', '.join(installed)}.")
     phase = PHASES.get(raw["mission_phase"].upper())
     if not phase:

@@ -96,3 +96,12 @@ def test_template_roundtrip(tmp_path):
     write_template(p)
     text = p.read_text()
     assert all(f in text for f in Config.__dataclass_fields__)
+
+
+def test_token_shaped_text_never_echoed(tmp_path):
+    base = "".join(f"{k}={v}\n" for k, v in BASE.items())
+    _, warns = load(tmp_path, text=base + "SECRET123==abc\n")
+    assert len(warns) == 1 and "SECRET123" not in warns[0] and "line 8" in warns[0]
+    with pytest.raises(InputError) as e:
+        load(tmp_path, bps_version="SECRET123")
+    assert "SECRET123" not in str(e.value)
