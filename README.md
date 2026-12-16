@@ -299,6 +299,7 @@ CI (`.github/workflows/image.yml`):
 - On every push and pull request it builds the image and runs the tests inside it, on **amd64 and arm64, each on its own native runner**.
 - On a tag push it then builds and publishes `linux/amd64` and `linux/arm64` (arm64 experimental until a validation run matches amd64) to `ghcr.io/joseph2207/bps-multiversion` as `YYYY.MM.N` and `latest`.
 - The free arm64 runners are free **only while the repository is public**. If the repository goes private, that job is billed or stops.
+- CI logs in to Docker Hub to avoid pull rate limits. It needs the repository secrets `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` (Settings → Secrets and variables → Actions). A Docker Hub personal access token with **Public Repo Read-only** scope is enough, since CI only pulls from Docker Hub. Without the secrets CI still runs but may hit Docker Hub's rate limit.
 
 ### Make the package public (once)
 

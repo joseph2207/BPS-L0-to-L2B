@@ -39,7 +39,7 @@ ENV PYTHONPATH=/opt/bps \
     WPS_PROPS=/home/worker/workDir/WPS-INPUT.properties
 
 ARG BUILD_DATE=unknown
-LABEL org.opencontainers.image.source="https://github.com/joseph2207/bps-multi-versions" \
+LABEL org.opencontainers.image.source="https://github.com/joseph2207/BPS-multi-versions" \
       bps.versions="4.4.2,4.4.3,4.4.4,4.4.5" \
       org.opencontainers.image.created="$BUILD_DATE" \
       org.opencontainers.image.revision="$COMMIT"
