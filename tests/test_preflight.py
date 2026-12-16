@@ -1,0 +1,85 @@
+import os
+from pathlib import Path
+
+import pytest
+
+from bpsrun.preflight import (PreflightError, check_memory, check_writable,
+                              cpus, find_resources, memory_gb)
+
+
+def fake_root(tmp_path, **files):
+    for rel, text in files.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return tmp_path
+
+
+def test_resources_fallback_and_missing(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    (b / "FNF").mkdir(parents=True)
+    a.mkdir()
+    assert find_resources("FH", [a, b]) == {"FNF": b / "FNF"}
+    with pytest.raises(PreflightError) as e:
+        find_resources("AGB", [a, b])
+    msg = str(e.value)
+    assert str(a) in msg and str(b) in msg
+    for name in ("bps-resources/FNF", "bps-resources/LCM", "bps-resources/CAL_AB"):
+        assert name in msg
+    assert "-v /path/to/bps-resources:/home/worker/resources:ro" in msg
+    (b / "LCM").mkdir()
+    (b / "CAL_AB").mkdir()
+    assert set(find_resources("AGB", [a, b])) == {"FNF", "LCM", "CAL_AB"}
+
+
+def test_memory_v2(tmp_path):
+    r = fake_root(tmp_path, **{"sys/fs/cgroup/memory.max": "17179869184\n",
+                               "proc/meminfo": "MemTotal: 67108864 kB\n"})
+    assert memory_gb(r) == 16.0
+
+
+def test_memory_unlimited_uses_meminfo(tmp_path):
+    r = fake_root(tmp_path, **{"sys/fs/cgroup/memory.max": "max\n",
+                               "proc/meminfo": "MemTotal: 33554432 kB\n"})
+    assert memory_gb(r) == 32.0
+
+
+def test_memory_v1_huge_is_unlimited(tmp_path):
+    r = fake_root(tmp_path, **{"sys/fs/cgroup/memory/memory.limit_in_bytes": "9223372036854771712\n",
+                               "proc/meminfo": "MemTotal: 33554432 kB\n"})
+    assert memory_gb(r) == 32.0
+
+
+def test_memory_thresholds():
+    with pytest.raises(PreflightError) as e:
+        check_memory("FH", 16.0)
+    msg = str(e.value)
+    assert "16.0" in msg and "20 GB" in msg
+    assert "Settings" in msg and "Resources" in msg and "wsl --shutdown" in msg
+    assert check_memory("FH", 24) and "30" in check_memory("FH", 24)[0]
+    assert check_memory("AGB", 40) and "64" in check_memory("AGB", 40)[0]
+    assert check_memory("FH", 40) == []
+
+
+def test_cpus_quota(tmp_path):
+    r = fake_root(tmp_path, **{"sys/fs/cgroup/cpu.max": "400000 100000\n"})
+    assert 1 <= cpus(r) <= 4
+    r2 = fake_root(tmp_path / "u", **{"sys/fs/cgroup/cpu.max": "max 100000\n"})
+    assert cpus(r2) == len(os.sched_getaffinity(0))
+    assert cpus(tmp_path / "none") >= 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores permissions")
+def test_not_writable(tmp_path):
+    d = tmp_path / "ro"
+    d.mkdir()
+    d.chmod(0o500)
+    with pytest.raises(PreflightError) as e:
+        check_writable(d)
+    assert '--user "$(id -u):$(id -g)"' in str(e.value) and str(d) in str(e.value)
+
+
+def test_writable_creates(tmp_path):
+    d = tmp_path / "x" / "y"
+    check_writable(d)
+    assert d.is_dir() and not list(d.iterdir())
