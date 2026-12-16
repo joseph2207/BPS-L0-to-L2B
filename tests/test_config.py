@@ -1,9 +1,10 @@
 import pytest
 
 from bpsrun.config import Config, InputError, load_config, write_template
+from bpsrun.tiles import aoi_tiles
 
 INSTALLED = ["4.4.2", "4.4.3", "4.4.4", "4.4.5"]
-POLY = "POLYGON((-3.4 48.6, -3.3 48.6, -3.3 48.7, -3.4 48.7, -3.4 48.6))"
+POLY = "POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))"
 BASE = {
     "aoi": POLY, "bps_version": "4.4.5", "mission_phase": "INT",
     "desired_output": "fh", "token": "SECRET123", "baseline": "2",
@@ -96,6 +97,9 @@ def test_template_roundtrip(tmp_path):
     write_template(p)
     text = p.read_text()
     assert all(f in text for f in Config.__dataclass_fields__)
+    p.write_text(text.replace("token=\n", "token=x\n"))
+    cfg, _ = load_config(p, INSTALLED)
+    assert aoi_tiles(cfg.aoi)[0] == ["S04W049"]  # Amazon: BIOMASS does not image Europe or N. America
 
 
 def test_token_shaped_text_never_echoed(tmp_path):

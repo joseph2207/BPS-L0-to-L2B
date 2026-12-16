@@ -283,7 +283,7 @@ def test_run_processor_kills_child_on_interrupt(tmp_path):
 def test_stack_without_needed_product_fails(tmp_path, srv, stub_bin, monkeypatch):
     count = tmp_path / "count"
     monkeypatch.setenv("STUB_COUNT", str(count))
-    plan = make_plan(srv, "FD")
+    plan = make_plan(srv, "FD", prev={"STACK_A"})
     monkeypatch.setenv("STUB_OMIT", "FP_FD__L2A:" + plan["stacks"]["STACK_B"]["products"][0]["id"])
     ctx = make_ctx(tmp_path, plan, stub_bin(), output="FD")
     rep = run_all(ctx)
@@ -357,3 +357,13 @@ def test_fd_after_fh_redoes_l2a_with_previous_fd(tmp_path, srv, stub_bin, monkey
     count.unlink()
     run_all(make_ctx(tmp_path, make_plan(srv, "FH"), stub_bin(), output="FH"))
     assert count.read_text().split() == ["FH", "FH"]  # FD-made L2A serves FH
+
+
+def test_fd_tile_without_any_previous_fd_is_no_data(tmp_path, srv, stub_bin, monkeypatch):
+    count = tmp_path / "count"
+    monkeypatch.setenv("STUB_COUNT", str(count))
+    ctx = make_ctx(tmp_path, make_plan(srv, "FD", prev={"STACK_B"}), stub_bin(), output="FD")
+    rep = run_all(ctx)
+    assert statuses(rep) == {"N05W061": "no_data", "N05W060": "done"}  # N05W061: STACK_A only
+    assert rep["targets"][0]["message"] == "No previous FD for any of its stacks."
+    assert count.read_text().split() == ["L2A", "L2A", "FD"]  # no all-no-data L2B for N05W061

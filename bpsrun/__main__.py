@@ -92,7 +92,9 @@ def _run(cmd: str, env, log_holder: list) -> int:
     if not props.is_file():
         preflight.check_writable(props.parent)
         write_template(props)
-        print(f"No input file found. A template was written to {props}.\n"
+        print(f"No input file found. A template was written to {props} "
+              "(my-run/WPS-INPUT.properties on your computer; if it is not there, "
+              "the -v ...:/home/worker/workDir line is missing).\n"
               "Fill in aoi, token, baseline and global_coverage (check the other lines), "
               "then run again.")
         return 1
@@ -134,6 +136,8 @@ def _run(cmd: str, env, log_holder: list) -> int:
                          ram_mb=int(gb * 1024 * runner.RAM_SHARE), token=token, log=log)
     rep = runner.run_all(ctx)
     log.info("Results:\n%s", _table(rep))
+    if all(t["status"] == "no_data" for t in rep["targets"]):
+        log.info("No product was made: every tile is no_data.")
     return runner.exit_code(rep)
 
 

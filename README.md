@@ -9,9 +9,9 @@ Code: <https://github.com/joseph2207/BPS-multi-versions>
 
 ## What you need
 
-- A computer with **Docker**: Docker Desktop on Mac and Windows, Docker Engine on Linux.
+- A computer with **Docker**: Docker Desktop on Mac and Windows, Docker Engine on Linux. The image runs on amd64 (Intel, AMD) and arm64 (Apple Silicon). arm64 is **experimental** until a validation run matches amd64.
 - **Memory**: BPS needs at least 20 GB, and the run stops if Docker has less. Use 32 GB or more for FH and FD, and 64 GB for AGB.
-- **Disk**: the plan tells you how much before it downloads anything. A single stack is about 3 GB (INTERFEROMETRIC) or 7 GB (TOMOGRAPHIC). One AGB block can need about 350 GB.
+- **Disk**: the plan tells you how much before it downloads anything. A single stack is about 1.5 GB (INTERFEROMETRIC: about 3 products of about 0.5 GB) or 3.5 GB (TOMOGRAPHIC: about 7 products). One AGB block can need about 350 GB.
 - A **MAAP account** and its offline token (see below).
 - The **BPS resource folders** `FNF`, and for AGB also `LCM` and `CAL_AB`. They are not inside the image. Get them from ESA.
 
@@ -56,7 +56,7 @@ bps-resources/     the ESA resource folders (you put them here)
 └── CAL_AB/        only needed for AGB
 ```
 
-The image fills `my-run/` with `WPS-INPUT.properties` (the file you write), `inDir/` (downloads, kept as a cache) and `outDir/` (results, logs, report).
+The image fills `my-run/` with `WPS-INPUT.properties` (the file you write), `inDir/` (downloads, deleted after each stack unless `keep_l1c=true`) and `outDir/` (results, logs, report).
 
 If you do not want two mounts, put the three folders in `my-run/resources/` instead. The image looks there when `bps-resources/` is not mounted.
 
@@ -99,7 +99,7 @@ mkdir -p my-run bps-resources
 Put the `FNF` (and `LCM`, `CAL_AB`) folders in `~/bps-resources`. From Windows Explorer you can reach them at `\\wsl$\Ubuntu\home\<you>\bps-resources`.
 
 3. Run the **Mac, and Linux** command above, with the `--user` line, in that Ubuntu terminal, and change `/path/to/bps-resources` to `$HOME/bps-resources`.
-4. Fill in the input file the first run writes. From the Ubuntu terminal, run `notepad.exe ~/my-run/WPS-INPUT.properties`. Or, in Windows Explorer, open `\\wsl$\Ubuntu\home\<you>\my-run\WPS-INPUT.properties`.
+4. Fill in the input file the first run writes. From the Ubuntu terminal, run `cd ~/my-run && notepad.exe WPS-INPUT.properties`. Or, in Windows Explorer, open `\\wsl$\Ubuntu\home\<you>\my-run\WPS-INPUT.properties`.
 
 **Windows, alternative (PowerShell)**: works, but is slower, and downloads are large, so keep plenty of free space on `C:`. These commands are for PowerShell (the blue window). In cmd, use `%cd%` instead of `${PWD}` and `^` instead of the backtick at the end of each line.
 
@@ -113,7 +113,7 @@ docker run --rm -it `
 The first time, `my-run/` has no input file. The image writes a template and stops:
 
 ```
-No input file found. A template was written to /home/worker/workDir/WPS-INPUT.properties.
+No input file found. A template was written to /home/worker/workDir/WPS-INPUT.properties (my-run/WPS-INPUT.properties on your computer; if it is not there, the -v ...:/home/worker/workDir line is missing).
 Fill in aoi, token, baseline and global_coverage (check the other lines), then run again.
 ```
 
@@ -127,7 +127,7 @@ Each line is `key=value`. Lines starting with `#` are comments. Quotes, spaces a
 
 | Key | Required | Example | What it means |
 |---|---|---|---|
-| `aoi` | yes | `POLYGON((-3.4 48.6, -3.3 48.6, -3.3 48.7, -3.4 48.7, -3.4 48.6))` | Your area, as WKT Polygon or MultiPolygon. Order is **lon lat** (EPSG:4326). A self-intersecting polygon is repaired and the run says so. |
+| `aoi` | yes | `POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))` | Your area, as WKT Polygon or MultiPolygon. Order is **lon lat** (EPSG:4326). A self-intersecting polygon is repaired and the run says so. BIOMASS does not acquire over Europe and North America. |
 | `bps_version` | yes | `4.4.5` | `4.4.2`, `4.4.3`, `4.4.4` or `4.4.5`. |
 | `mission_phase` | yes | `INTERFEROMETRIC` | `TOMOGRAPHIC` or `INTERFEROMETRIC` (`TOM` and `INT` also work). |
 | `desired_output` | yes | `FH` | `FH`, `FD` or `AGB`. FD needs INTERFEROMETRIC. |
@@ -143,10 +143,10 @@ Yes/no values accept `true`, `false`, `yes`, `no`, `1`, `0`. An old `iono_correc
 
 Good to know:
 
-- **Tiles**: your polygon selects 1 degree by 1 degree tiles. Each tile it touches gets a full product, including the part outside your polygon. Tile names look like `N48W004`: the lower-left corner of the tile.
+- **Tiles**: your polygon selects 1 degree by 1 degree tiles. Each tile it touches gets a full product, including the part outside your polygon. Tile names look like `S04W049`: the lower-left corner of the tile.
 - **FD** uses ESA's published FD from the previous coverage. With `global_coverage=1` it is refused.
 - **AGB** works on blocks of 3 by 3 tiles on a fixed world grid, and BPS writes one product for each tile of the block. Tiles outside your polygon are included and marked `"in_aoi": false` in the report.
-- **TOMOGRAPHIC FH** is the standard FH product.
+- With **TOMOGRAPHIC**, FH is made by the standard FH processor; the tomographic FH product is not available.
 
 ## Check before you commit to a long run
 
@@ -201,7 +201,7 @@ At the end the run prints one line per tile (or per AGB block) and writes the sa
 | Status | Meaning |
 |---|---|
 | `done` | The product was made. Its path is listed. |
-| `no_data` | BPS finished with no output, for example no forest, or no stack covers this tile. Not an error. |
+| `no_data` | BPS finished with no output, for example no forest, or no stack covers this tile. For FD also: no stack of the tile has a previous FD. Not an error. If every tile is `no_data`, the run says "No product was made". |
 | `failed` | Something went wrong. The message says what. A tile is never built from a partial set of stacks, so if one of its stacks failed, the tile is `failed`. |
 
 The report also lists the BPS version and tag, the image tag, commit and lock hash, the AUX files used, the timings and your inputs (without the token).
@@ -224,8 +224,9 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 | `aoi coordinates are out of range: WKT order is lon lat ...` | You probably swapped latitude and longitude. Write `lon lat`. |
 | `desired_output=FD needs mission_phase=INTERFEROMETRIC.` or `... needs global_coverage 2 or more` | FD is only for INTERFEROMETRIC and coverage 2 or more. |
 | `Docker has only 15.7 GB of memory; BPS needs at least 20 GB.` | Raise Docker's memory (Mac: Settings, Resources. Windows: `.wslconfig`, then `wsl --shutdown`). |
-| `Memory is 24.0 GB; 30 GB is recommended for FH ...` | A warning. The run continues, but may run out of memory. Below 30 GB for FH and FD, and below 64 GB for AGB, you get this warning. |
-| `Folder ... is not writable. On Linux add --user "$(id -u):$(id -g)" to docker run.` | Add the `--user` line (Linux). |
+| `Memory is 24.0 GB; 30 GB is recommended for FH ...` | A warning. The run continues, but may run out of memory. Below 30 GB for FH and FD, and below 64 GB for AGB (Docker's setting; the container sees a little less, which is allowed for), you get this warning. |
+| `Folder ... is not writable (Permission denied). On Linux add --user "$(id -u):$(id -g)" ...` | Add the `--user` line (Linux). If Docker created `my-run` because it did not exist, it belongs to root: delete it, create it yourself, and run again. |
+| `Folder ... is not writable (Read-only file system). Remove :ro from the my-run mount ...` | Only the resources mount ends in `:ro`. Remove `:ro` from the `my-run` line. |
 | `Resource folders not found. Looked in: ...` | Mount `bps-resources` as in the run command, or put `FNF` (and `LCM`, `CAL_AB` for AGB) in `my-run/resources/`. |
 | `Your MAAP token is invalid or expired (HTTP ...)` | Get a new token at the MAAP portal (they last 90 days) and paste it into the input file. Make sure you pasted all of it. |
 | `MAAP IAM could not be reached. Check your internet connection.` | Check your network, proxy or VPN, and try again. |
@@ -296,7 +297,7 @@ git push origin 2026.12.1
 CI (`.github/workflows/image.yml`):
 
 - On every push and pull request it builds the image and runs the tests inside it, on **amd64 and arm64, each on its own native runner**.
-- On a tag push it then builds and publishes `linux/amd64` and `linux/arm64` to `ghcr.io/joseph2207/bps-multiversion` as `YYYY.MM.N` and `latest`.
+- On a tag push it then builds and publishes `linux/amd64` and `linux/arm64` (arm64 experimental until a validation run matches amd64) to `ghcr.io/joseph2207/bps-multiversion` as `YYYY.MM.N` and `latest`.
 - The free arm64 runners are free **only while the repository is public**. If the repository goes private, that job is billed or stops.
 
 ### Make the package public (once)

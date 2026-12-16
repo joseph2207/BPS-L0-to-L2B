@@ -162,7 +162,8 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
 TEMPLATE = """\
 # WPS-INPUT.properties
 # Area of interest, WKT in EPSG:4326, coordinates are lon lat
-aoi=POLYGON((-3.4 48.6, -3.3 48.6, -3.3 48.7, -3.4 48.7, -3.4 48.6))
+# (BIOMASS does not acquire over Europe and North America)
+aoi=POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))
 # Installed BPS version: 4.4.2, 4.4.3, 4.4.4 or 4.4.5
 bps_version=4.4.5
 # TOMOGRAPHIC (TOM) or INTERFEROMETRIC (INT)

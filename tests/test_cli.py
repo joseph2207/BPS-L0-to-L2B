@@ -57,7 +57,9 @@ def go(env, *args, props=PROPS):
 def test_missing_props_writes_template(env, capsys):
     assert go(env, props=None) == 1
     assert (env["work"] / "WPS-INPUT.properties").is_file()
-    assert "template" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "template" in out and "(my-run/WPS-INPUT.properties on your computer; if it is not " \
+        "there, the -v ...:/home/worker/workDir line is missing)" in out
 
 
 def test_versions(env, capsys):
@@ -91,6 +93,13 @@ def test_full_run_exit0(env, monkeypatch, srv, capsys):
     log = (env["work"] / "outDir" / "run.log").read_text()
     assert "----- run " in log and "SECRET123" not in log and "04.45" in log
     assert (env["work"] / "outDir" / "run_report.json").is_file()
+
+
+def test_all_no_data_says_nothing_was_made(env, monkeypatch, srv, capsys):
+    monkeypatch.setenv("STUB_NO_OUTPUT", "1")
+    with_plan(env, monkeypatch, make_plan(srv))
+    assert go(env) == 0
+    assert "No product was made: every tile is no_data." in capsys.readouterr().out
 
 
 def test_unexpected_error_hides_traceback(env, monkeypatch, capsys):

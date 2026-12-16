@@ -1,4 +1,5 @@
 """Quick checks before any download: resources, memory, CPU, writable dirs."""
+import errno
 import math
 import os
 from pathlib import Path
@@ -58,14 +59,17 @@ def cpus(root=Path("/")):
     return max(1, n)
 
 
+SLACK = 0.95  # the container sees a little less than Docker's memory setting
+
+
 def check_memory(kind, gb):
-    if gb < 20:
+    if gb < 20 * SLACK:
         raise PreflightError(
             f"Docker has only {gb:.1f} GB of memory; BPS needs at least 20 GB.\n"
             "Mac: Docker Desktop > Settings > Resources > Memory.\n"
             "Windows: set memory= in %UserProfile%\\.wslconfig, then run: wsl --shutdown")
     ref = 64 if kind == "AGB" else 30
-    if gb < ref:
+    if gb < ref * SLACK:
         return [f"Memory is {gb:.1f} GB; {ref} GB is recommended for {kind}. The run continues."]
     return []
 
@@ -78,7 +82,10 @@ def check_writable(*dirs):
             probe = d / ".write_probe"
             probe.write_text("")
             probe.unlink()
-        except PermissionError:
-            raise PreflightError(
-                f"Folder {d} is not writable. On Linux add "
-                '--user "$(id -u):$(id -g)" to docker run.') from None
+        except OSError as e:
+            if e.errno == errno.EROFS:
+                hint = "Remove :ro from the my-run mount (-v ...:/home/worker/workDir)."
+            else:
+                hint = ('On Linux add --user "$(id -u):$(id -g)" to docker run, '
+                        "and create my-run yourself before docker run.")
+            raise PreflightError(f"Folder {d} is not writable ({e.strerror}). {hint}") from None

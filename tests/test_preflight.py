@@ -1,3 +1,4 @@
+import errno
 import os
 from pathlib import Path
 
@@ -59,6 +60,12 @@ def test_memory_thresholds():
     assert check_memory("FH", 24) and "30" in check_memory("FH", 24)[0]
     assert check_memory("AGB", 40) and "64" in check_memory("AGB", 40)[0]
     assert check_memory("FH", 40) == []
+    # MemTotal is a little below Docker's setting: exactly 20/30/64 GB settings pass without warning
+    assert "30 GB" in check_memory("FH", 19.5)[0]
+    with pytest.raises(PreflightError, match="at least 20 GB"):
+        check_memory("FH", 18.9)
+    assert check_memory("FD", 29.2) == [] and check_memory("AGB", 62.5) == []
+    assert "64 GB" in check_memory("AGB", 60)[0]
 
 
 def test_cpus_quota(tmp_path):
@@ -83,3 +90,15 @@ def test_writable_creates(tmp_path):
     d = tmp_path / "x" / "y"
     check_writable(d)
     assert d.is_dir() and not list(d.iterdir())
+
+
+@pytest.mark.parametrize("err,hint", [(errno.EROFS, "Remove :ro from the my-run mount"),
+                                      (errno.EACCES, "create my-run yourself")])
+def test_not_writable_says_why(tmp_path, monkeypatch, err, hint):
+    def fail(self, *a, **k):
+        raise OSError(err, os.strerror(err), str(self))
+    monkeypatch.setattr(Path, "write_text", fail)
+    with pytest.raises(PreflightError) as e:
+        check_writable(tmp_path / "w")
+    msg = str(e.value)
+    assert f"Folder {tmp_path / 'w'} is not writable ({os.strerror(err)})" in msg and hint in msg
