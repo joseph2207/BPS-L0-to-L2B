@@ -102,11 +102,28 @@ def _write(path: Path, plan: dict) -> None:
     os.replace(tmp, path)
 
 
+def marker(d: Path, inputs: list[str]) -> dict | None:
+    """d's .complete if it was made from these inputs; a torn or stale marker counts as absent."""
+    try:
+        m = json.loads((Path(d) / ".complete").read_text())
+    except (OSError, ValueError):
+        return None
+    return m if m.get("inputs") == inputs else None
+
+
+def l2a_marker(out_dir: Path, version: str, sid: str, stack: dict, output: str) -> dict | None:
+    """The stack's L2A marker if that L2A serves this output. FD needs L2A made with the plan's
+    previous FD (L2A made without one is BPS's first cycle); FH and AGB need only the same STA."""
+    m = marker(Path(out_dir) / f"v{version}" / "L2A" / sid, sorted(p["id"] for p in stack["products"]))
+    prev = stack["prev_fd"]["id"] if stack["prev_fd"] else None
+    return m if m and (output != "FD" or m.get("prev_fd") == prev) else None
+
+
 def remaining_gb(plan, in_dir: Path, out_dir: Path, version: str) -> float:
     total, any_left = 0.0, False
     seen = set()
     for sid, s in plan["stacks"].items():
-        if (Path(out_dir) / f"v{version}" / "L2A" / sid / ".complete").exists():
+        if l2a_marker(out_dir, version, sid, s, plan["inputs"]["desired_output"]):
             continue
         any_left = True
         for p in s["products"]:

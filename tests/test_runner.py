@@ -11,6 +11,7 @@ import pytest
 from shapely.geometry import box
 
 from bpsrun import download
+from bpsrun.plan import _gb, remaining_gb
 from bpsrun.config import Config
 from bpsrun.runner import Context, RunError, exit_code, run_all, run_processor, ver_dir
 from bpsrun.versions import tag_for
@@ -331,3 +332,28 @@ def test_torn_marker_is_redone(tmp_path, srv, stub_bin, monkeypatch):
     assert sorted(count.read_text().split()) == ["FH", "FH", "L2A"]
     assert sorted(srv.hits[hits:]) == sorted(p["id"] for p in plan["stacks"]["STACK_B"]["products"])
     assert statuses(rep) == {"N05W061": "done", "N05W060": "done"}
+
+
+def test_fd_after_fh_redoes_l2a_with_previous_fd(tmp_path, srv, stub_bin, monkeypatch):
+    """L2A made by an FH run has no previous FD (BPS's first cycle): an FD run must not reuse it."""
+    count = tmp_path / "count"
+    monkeypatch.setenv("STUB_COUNT", str(count))
+    run_all(make_ctx(tmp_path, make_plan(srv, "FH"), stub_bin(), output="FH"))
+    count.unlink()
+    fd = make_plan(srv, "FD", prev={"STACK_A"})
+    ctx = make_ctx(tmp_path, fd, stub_bin(), output="FD")
+    fd["inputs"] = ctx.cfg.public_dict()
+    a, prev = fd["stacks"]["STACK_A"], fd["stacks"]["STACK_A"]["prev_fd"]
+    assert remaining_gb(fd, ctx.in_dir, ctx.out_dir, "4.4.5") == pytest.approx(
+        sum(_gb(p) for p in [*a["products"], prev, *fd["aux"].values()]))
+    hits = len(srv.hits)
+    rep = run_all(ctx)
+    assert count.read_text().split() == ["L2A", "FD", "FD"]  # STACK_B has no previous FD: reused
+    assert prev["id"] in srv.hits[hits:]
+    jo = (ver_dir(ctx) / "joborders" / "L2A_STACK_A.xml").read_text()
+    assert str(ctx.in_dir / "L2A_PREV" / prev["id"]) in jo
+    assert statuses(rep) == {"N05W061": "done", "N05W060": "done"}
+    assert remaining_gb(fd, ctx.in_dir, ctx.out_dir, "4.4.5") == 0
+    count.unlink()
+    run_all(make_ctx(tmp_path, make_plan(srv, "FH"), stub_bin(), output="FH"))
+    assert count.read_text().split() == ["FH", "FH"]  # FD-made L2A serves FH

@@ -17,7 +17,7 @@ from pathlib import Path
 from bpsrun import download, joborder, versions
 from bpsrun.auth import Token
 from bpsrun.config import Config
-from bpsrun.plan import _write
+from bpsrun.plan import _write, l2a_marker, marker
 
 RAM_SHARE = 0.9  # ram_mb given to BPS = container memory limit x RAM_SHARE (Task 12)
 NEED_GB = {"L2A": 30, "FH": 30, "FD": 30, "AGB": 64}
@@ -92,17 +92,9 @@ def _fresh(d: Path) -> None:
     d.mkdir(parents=True)
 
 
-def _marker(d: Path, inputs: list[str]) -> dict | None:
-    """d's .complete if it was made from these inputs; a torn or stale marker counts as absent."""
-    try:
-        m = json.loads((d / ".complete").read_text())
-    except (OSError, ValueError):
-        return None
-    return m if m.get("inputs") == inputs else None
-
-
-def _sta(ctx: Context, sid: str) -> list[str]:
-    return sorted(p["id"] for p in ctx.plan["stacks"][sid]["products"])
+def _l2a_marker(ctx: Context, sid: str) -> dict | None:
+    return l2a_marker(ctx.out_dir, ctx.cfg.bps_version, sid, ctx.plan["stacks"][sid],
+                      ctx.cfg.desired_output)
 
 
 def _common(ctx: Context, out: Path) -> dict:
@@ -127,7 +119,7 @@ def _run(ctx: Context, kind: str, name: str, values: dict) -> str | None:
 def l2a(ctx: Context, stack_id: str) -> dict:
     """The marker records what BPS made; the status is judged against this run's output."""
     out = ver_dir(ctx) / "L2A" / stack_id
-    if not (m := _marker(out, sta := _sta(ctx, stack_id))):
+    if not (m := _l2a_marker(ctx, stack_id)):
         s = ctx.plan["stacks"][stack_id]
         prev = s["prev_fd"]
         v = _common(ctx, out) | {
@@ -142,7 +134,7 @@ def l2a(ctx: Context, stack_id: str) -> dict:
             ctx.log.info("L2A %s: failed %s", stack_id, err)
             return {"status": "failed", "products": {}, "message": err}
         types = L2A_TYPES if ctx.cfg.mission_phase == "INTERFEROMETRIC" else L2A_TYPES[:2]
-        m = {"inputs": sta,
+        m = {"inputs": sorted(p["id"] for p in s["products"]), "prev_fd": prev["id"] if prev else None,
              "products": {t: str(p) for t in types if (p := next(out.glob(f"BIO_{t}_*"), None))}}
         _write(out / ".complete", m)
     need, found = NEEDS[ctx.cfg.desired_output], m["products"]
@@ -170,7 +162,7 @@ def l2b(ctx: Context, target: dict, l2a_results: dict[str, dict]) -> dict:
         r.update(status="failed", message=f"Stack(s) failed: {', '.join(bad)}")
     elif not files:
         r["message"] = f"No stack has a {need} product."
-    elif (m := _marker(out, sorted(files))):
+    elif (m := marker(out, sorted(files))):
         return m["result"]
     else:
         v = _common(ctx, out)
@@ -200,7 +192,7 @@ def l2b(ctx: Context, target: dict, l2a_results: dict[str, dict]) -> dict:
 
 def _download(ctx: Context, sid: str) -> str | None:
     """Fetch a stack's L1C and previous FD; None when ready, else why it failed."""
-    if _marker(ver_dir(ctx) / "L2A" / sid, _sta(ctx, sid)):
+    if _l2a_marker(ctx, sid):
         return None
     s, dest = ctx.plan["stacks"][sid], ctx.in_dir / "L1C" / sid
     download.cleanup_partial(dest)

@@ -107,7 +107,10 @@ def test_remaining(tmp_path):
     (i / "L1C" / "STK_AB" / f"{first['id']}.complete").touch()
     assert P.remaining_gb(p, i, o, "4.4.5") == pytest.approx(full - first["size"] / 1e9)
     (o / "v4.4.5" / "L2A" / "STK_AB").mkdir(parents=True)
-    (o / "v4.4.5" / "L2A" / "STK_AB" / ".complete").touch()
+    (o / "v4.4.5" / "L2A" / "STK_AB" / ".complete").touch()  # torn: not done
+    assert P.remaining_gb(p, i, o, "4.4.5") == pytest.approx(full - first["size"] / 1e9)
+    ids = sorted(q["id"] for q in p["stacks"]["STK_AB"]["products"])
+    (o / "v4.4.5" / "L2A" / "STK_AB" / ".complete").write_text(json.dumps({"inputs": ids}))
     assert P.remaining_gb(p, i, o, "4.4.5") == 0
 
 
