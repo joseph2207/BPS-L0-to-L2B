@@ -17,6 +17,7 @@ from pathlib import Path
 from bpsrun import download, joborder, versions
 from bpsrun.auth import Token
 from bpsrun.config import Config
+from bpsrun.plan import _write
 
 RAM_SHARE = 0.9  # ram_mb given to BPS = container memory limit x RAM_SHARE (Task 12)
 NEED_GB = {"L2A": 30, "FH": 30, "FD": 30, "AGB": 64}
@@ -90,9 +91,17 @@ def _fresh(d: Path) -> None:
     d.mkdir(parents=True)
 
 
-def _done(d: Path) -> dict | None:
-    m = d / ".complete"
-    return json.loads(m.read_text()) if m.exists() else None
+def _marker(d: Path, inputs: list[str]) -> dict | None:
+    """d's .complete if it was made from these inputs; a torn or stale marker counts as absent."""
+    try:
+        m = json.loads((d / ".complete").read_text())
+    except (OSError, ValueError):
+        return None
+    return m if m.get("inputs") == inputs else None
+
+
+def _sta(ctx: Context, sid: str) -> list[str]:
+    return sorted(p["id"] for p in ctx.plan["stacks"][sid]["products"])
 
 
 def _common(ctx: Context, out: Path) -> dict:
@@ -115,31 +124,34 @@ def _run(ctx: Context, kind: str, name: str, values: dict) -> str | None:
 
 
 def l2a(ctx: Context, stack_id: str) -> dict:
+    """The marker records what BPS made; the status is judged against this run's output."""
     out = ver_dir(ctx) / "L2A" / stack_id
-    if (m := _done(out)):
-        return m
-    s = ctx.plan["stacks"][stack_id]
-    prev = s["prev_fd"]
-    v = _common(ctx, out) | {
-        "PATH_FNF": str(ctx.resources["FNF"]),
-        "TYPE_STA1S": f"{s['swath']}_STA__1S",
-        "LIST_OF_STA_FILES": [str(ctx.in_dir / "L1C" / stack_id / p["id"]) for p in s["products"]],
-        "PREVIOUS_FD_INPUT": joborder.fd_input_block(
-            str(ctx.in_dir / "L2A_PREV" / prev["id"]) if prev else None),
-    }
-    _fresh(out)
-    err = _run(ctx, "L2A", f"L2A_{stack_id}", v)
-    types = L2A_TYPES if ctx.cfg.mission_phase == "INTERFEROMETRIC" else L2A_TYPES[:2]
-    found = {t: str(p) for t in types if (p := next(out.glob(f"BIO_{t}_*"), None))}
-    if err:
-        r = {"status": "failed", "products": {}, "message": err}
-    elif found:
-        r = {"status": "done", "products": found, "message": ""}
-    else:
+    if not (m := _marker(out, sta := _sta(ctx, stack_id))):
+        s = ctx.plan["stacks"][stack_id]
+        prev = s["prev_fd"]
+        v = _common(ctx, out) | {
+            "PATH_FNF": str(ctx.resources["FNF"]),
+            "TYPE_STA1S": f"{s['swath']}_STA__1S",
+            "LIST_OF_STA_FILES": [str(ctx.in_dir / "L1C" / stack_id / p["id"]) for p in s["products"]],
+            "PREVIOUS_FD_INPUT": joborder.fd_input_block(
+                str(ctx.in_dir / "L2A_PREV" / prev["id"]) if prev else None),
+        }
+        _fresh(out)
+        if (err := _run(ctx, "L2A", f"L2A_{stack_id}", v)):
+            ctx.log.info("L2A %s: failed %s", stack_id, err)
+            return {"status": "failed", "products": {}, "message": err}
+        types = L2A_TYPES if ctx.cfg.mission_phase == "INTERFEROMETRIC" else L2A_TYPES[:2]
+        m = {"inputs": sta,
+             "products": {t: str(p) for t in types if (p := next(out.glob(f"BIO_{t}_*"), None))}}
+        _write(out / ".complete", m)
+    need, found = NEEDS[ctx.cfg.desired_output], m["products"]
+    if not found:
         r = {"status": "no_data", "products": {},
              "message": "BPS finished without output (no forest or no data here)."}
-    if r["status"] != "failed":
-        (out / ".complete").write_text(json.dumps(r, indent=2))
+    elif need in found:
+        r = {"status": "done", "products": found, "message": ""}
+    else:
+        r = {"status": "failed", "products": found, "message": f"BPS finished without {need}."}
     ctx.log.info("L2A %s: %s %s", stack_id, r["status"], r["message"])
     return r
 
@@ -147,18 +159,18 @@ def l2a(ctx: Context, stack_id: str) -> dict:
 def l2b(ctx: Context, target: dict, l2a_results: dict[str, dict]) -> dict:
     kind = ctx.cfg.desired_output
     out = ver_dir(ctx) / f"L2B_{kind}" / target["id"]
-    if (m := _done(out)):
-        return m
     r = {"id": target["id"], "kind": target["kind"], "status": "no_data", "products": [],
          "stacks": target["stacks"], "message": ""}
     need = NEEDS[kind]
     bad = [s for s in target["stacks"] if l2a_results[s]["status"] == "failed"]
     files = [l2a_results[s]["products"][need] for s in target["stacks"]
-             if need in l2a_results[s]["products"]]
+             if l2a_results[s]["status"] == "done"]  # no_data members add nothing
     if bad:
         r.update(status="failed", message=f"Stack(s) failed: {', '.join(bad)}")
     elif not files:
         r["message"] = f"No stack has a {need} product."
+    elif (m := _marker(out, sorted(files))):
+        return m["result"]
     else:
         v = _common(ctx, out)
         if kind == "AGB":
@@ -180,14 +192,14 @@ def l2b(ctx: Context, target: dict, l2a_results: dict[str, dict]) -> dict:
         else:
             r["message"] = "BPS finished without output (no forest or no data here)."
         if r["status"] != "failed":
-            (out / ".complete").write_text(json.dumps(r, indent=2))
+            _write(out / ".complete", {"inputs": sorted(files), "result": r})
     ctx.log.info("L2B %s %s: %s %s", kind, target["id"], r["status"], r["message"])
     return r
 
 
 def _download(ctx: Context, sid: str) -> str | None:
     """Fetch a stack's L1C and previous FD; None when ready, else why it failed."""
-    if (ver_dir(ctx) / "L2A" / sid / ".complete").exists():
+    if _marker(ver_dir(ctx) / "L2A" / sid, _sta(ctx, sid)):
         return None
     s, dest = ctx.plan["stacks"][sid], ctx.in_dir / "L1C" / sid
     download.cleanup_partial(dest)

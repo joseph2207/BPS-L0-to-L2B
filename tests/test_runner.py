@@ -275,3 +275,57 @@ def test_run_processor_kills_child_on_interrupt(tmp_path):
         os.kill(int((tmp_path / "pid").read_text()), 0)
     assert log.read_text().startswith(f"args --working-dir {tmp_path / 'work'} {tmp_path / 'jo.xml'}")
     assert not (tmp_path / "work").exists()
+
+
+def test_stack_without_needed_product_fails(tmp_path, srv, stub_bin, monkeypatch):
+    count = tmp_path / "count"
+    monkeypatch.setenv("STUB_COUNT", str(count))
+    plan = make_plan(srv, "FD")
+    monkeypatch.setenv("STUB_OMIT", "FP_FD__L2A:" + plan["stacks"]["STACK_B"]["products"][0]["id"])
+    ctx = make_ctx(tmp_path, plan, stub_bin(), output="FD")
+    rep = run_all(ctx)
+    b = rep["stacks"]["STACK_B"]
+    assert b["status"] == "failed" and "BPS finished without FP_FD__L2A" in b["message"]
+    assert statuses(rep) == {"N05W061": "done", "N05W060": "failed"}
+    assert rep["exit_code"] == 2
+    assert (ctx.in_dir / "L1C" / "STACK_B").is_dir()  # kept like any failed stack
+    # the same L2A, evaluated for FH, is done: no processor reruns for it
+    count.unlink()
+    fh = make_ctx(tmp_path, make_plan(srv, "FH"), stub_bin(), output="FH")
+    rep = run_all(fh)
+    assert rep["stacks"]["STACK_B"]["status"] == "done"
+    assert statuses(rep) == {"N05W061": "done", "N05W060": "done"}
+    assert count.read_text().split() == ["FH", "FH"]
+
+
+def test_changed_stack_is_redone(tmp_path, srv, stub_bin, monkeypatch):
+    count = tmp_path / "count"
+    monkeypatch.setenv("STUB_COUNT", str(count))
+    plan = make_plan(srv)
+    ctx = make_ctx(tmp_path, plan, stub_bin())
+    run_all(ctx)
+    count.unlink()
+    plan["stacks"]["STACK_B"]["products"].append(srv.product(sta("B", 2, "I")))
+    hits = len(srv.hits)
+    rep = run_all(ctx)
+    assert count.read_text().split() == ["L2A", "FH"]  # STACK_B and N05W060 only
+    assert sorted(srv.hits[hits:]) == sorted(p["id"] for p in plan["stacks"]["STACK_B"]["products"])
+    assert statuses(rep) == {"N05W061": "done", "N05W060": "done"}
+    jo = (ver_dir(ctx) / "joborders" / "L2B_FH_N05W060.xml").read_text()
+    assert rep["stacks"]["STACK_B"]["products"]["FP_FH__L2A"] in jo
+
+
+def test_torn_marker_is_redone(tmp_path, srv, stub_bin, monkeypatch):
+    count = tmp_path / "count"
+    monkeypatch.setenv("STUB_COUNT", str(count))
+    plan = make_plan(srv)
+    ctx = make_ctx(tmp_path, plan, stub_bin())
+    run_all(ctx)
+    count.unlink()
+    (ver_dir(ctx) / "L2A" / "STACK_B" / ".complete").write_text("")
+    (ver_dir(ctx) / "L2B_FH" / "N05W061" / ".complete").write_text('{"inp')
+    hits = len(srv.hits)
+    rep = run_all(ctx)
+    assert sorted(count.read_text().split()) == ["FH", "FH", "L2A"]
+    assert sorted(srv.hits[hits:]) == sorted(p["id"] for p in plan["stacks"]["STACK_B"]["products"])
+    assert statuses(rep) == {"N05W061": "done", "N05W060": "done"}

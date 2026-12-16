@@ -2,10 +2,13 @@
     stub_bps.py KIND [--working-dir D] JOBORDER
 Checks the JobOrder with the real BPS parser, then writes placeholder BPS-named products.
 Env: STUB_EXIT=<code>, STUB_FAIL=<text> (exit 128 if the JobOrder contains it),
-STUB_NO_OUTPUT=1, STUB_COUNT=<file> (one line appended per call)."""
+STUB_NO_OUTPUT=1, STUB_COUNT=<file> (one line appended per call),
+STUB_OMIT=<type>[:<text>] (leave out that L2A product, only where the JobOrder contains <text>).
+L2A names end in a per-run creation field, as BPS's do, so a rerun gives new names."""
 import importlib
 import os
 import sys
+import time
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -21,7 +24,7 @@ def names(kind, root, bl):
     if kind == "L2A":
         sta = next(e.text.strip() for e in root.iter("File_Name") if "_STA__1S_" in e.text)
         p = Path(sta).name.split("_STA__1S_")[1].split("_")  # start stop phase G M C T F ...
-        mid = f"{'_'.join(p[:5])}_C___{'_'.join(p[6:8])}_{bl}_D00001"
+        mid = f"{'_'.join(p[:5])}_C___{'_'.join(p[6:8])}_{bl}_{time.time_ns():X}"
         types = ["FH", "GN"] + (["FD"] if p[2] == "I" else [])
         return [f"BIO_FP_{t}__L2A_{mid}" for t in types]
     t = root.find(".//Proc_Parameter/Value").text.strip()
@@ -58,7 +61,10 @@ def main(argv):
         return 0
     root = ElementTree.fromstring(xml)
     out = Path(root.find(".//File_Dir").text.strip())
+    omit, _, where = os.environ.get("STUB_OMIT", "").partition(":")
     for n in names(kind, root, root.find(".//Baseline").text.strip()):
+        if omit and omit in n and where in xml:
+            continue
         (out / n).mkdir(parents=True, exist_ok=True)
         (out / n / "data.txt").write_text(kind)
     return 0
