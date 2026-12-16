@@ -1,0 +1,120 @@
+import json
+import os
+import signal
+from pathlib import Path
+
+import pytest
+
+from bpsrun import __main__ as cli
+from bpsrun import download, plan as plan_mod, preflight, runner
+from bpsrun.auth import Token
+from tests.test_runner import make_plan, srv  # noqa: F401  (srv is a fixture)
+
+PROPS = """aoi=POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))
+bps_version=4.4.5
+mission_phase=INT
+desired_output=FH
+token=SECRET123
+baseline=02
+global_coverage=2
+"""
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch, manifest, stub_bin):
+    """Paths in tmp_path, a manifest pointing at the stub processors, no network."""
+    m = {"versions": {v: dict(i) for v, i in manifest["versions"].items()}, "image": {"tag": "t"}}
+    m["versions"]["4.4.5"]["bin"] = str(stub_bin("4.4.5"))
+    mf = tmp_path / "versions.json"
+    mf.write_text(json.dumps(m))
+    monkeypatch.setenv("BPSRUN_MANIFEST", str(mf))
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 32.0)
+    monkeypatch.setattr(Token, "bearer", lambda self: "tok")
+    monkeypatch.setattr(download, "BACKOFF", 0)
+    work = tmp_path / "workDir"
+    (work / "resources").mkdir(parents=True)
+    for n in ("FNF", "LCM", "CAL_AB"):
+        (work / "resources" / n).mkdir()
+    return {"WORK_DIR": str(work), "RESOURCES_DIR": str(tmp_path / "none"),
+            "work": work, "plan_calls": []}
+
+
+def with_plan(env, monkeypatch, plan):
+    def fake(cfg, out_dir):
+        env["plan_calls"].append(1)
+        plan["inputs"] = cfg.public_dict()
+        return plan, False
+    monkeypatch.setattr(plan_mod, "load_or_build", fake)
+
+
+def go(env, *args, props=PROPS):
+    if props is not None:
+        (env["work"] / "WPS-INPUT.properties").write_text(props)
+    return cli.main(list(args), env={k: v for k, v in env.items() if k.isupper()})
+
+
+def test_missing_props_writes_template(env, capsys):
+    assert go(env, props=None) == 1
+    assert (env["work"] / "WPS-INPUT.properties").is_file()
+    assert "template" in capsys.readouterr().out
+
+
+def test_versions(env, capsys):
+    assert go(env, "versions", props=None) == 0
+    out = capsys.readouterr().out
+    assert all(v in out for v in ("4.4.2", "4.4.3", "4.4.4", "4.4.5")) and "04.45" in out
+
+
+def test_bad_input_exit1_fast(env, monkeypatch, capsys):
+    with_plan(env, monkeypatch, {})
+    assert go(env, props=PROPS.replace("4.4.5", "4.9.9")) == 1
+    assert "not installed" in capsys.readouterr().out and not env["plan_calls"]
+
+
+def test_check_stops_after_preflight(env, monkeypatch):
+    with_plan(env, monkeypatch, {})
+    assert go(env, "check") == 0 and not env["plan_calls"]
+
+
+def test_plan_only_no_download(env, monkeypatch, srv):
+    with_plan(env, monkeypatch, make_plan(srv))
+    assert go(env, "plan") == 0 and env["plan_calls"] and not srv.hits
+    assert go(env, props=PROPS + "plan_only=true\n") == 0 and not srv.hits
+
+
+def test_full_run_exit0(env, monkeypatch, srv, capsys):
+    with_plan(env, monkeypatch, make_plan(srv))
+    assert go(env) == 0
+    out = capsys.readouterr().out
+    assert "N05W061: done" in out and "SECRET123" not in out
+    log = (env["work"] / "outDir" / "run.log").read_text()
+    assert "----- run " in log and "SECRET123" not in log and "04.45" in log
+    assert (env["work"] / "outDir" / "run_report.json").is_file()
+
+
+def test_unexpected_error_hides_traceback(env, monkeypatch, capsys):
+    def boom(cfg, out_dir):
+        raise ZeroDivisionError("secret detail")
+    monkeypatch.setattr(plan_mod, "load_or_build", boom)
+    assert go(env) == 1
+    assert "secret detail" not in capsys.readouterr().out
+    assert "ZeroDivisionError" in (env["work"] / "outDir" / "run.log").read_text()
+
+
+def test_sigterm(env, monkeypatch, srv):
+    with_plan(env, monkeypatch, make_plan(srv))
+    part = env["work"] / "inDir" / "L1C" / "STACK_A" / "x.part"
+
+    def killed(*a):
+        part.write_text("x")
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    def hard(code):
+        raise SystemExit(code)
+
+    monkeypatch.setattr(runner, "run_processor", killed)
+    monkeypatch.setattr(cli, "_hard_exit", hard)
+    with pytest.raises(SystemExit) as e:
+        go(env)
+    assert e.value.code == 130 and not part.exists()
+    assert "Stopped. Rerun" in (env["work"] / "outDir" / "run.log").read_text()
