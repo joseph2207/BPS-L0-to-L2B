@@ -1,8 +1,5 @@
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG TARGETARCH
-ARG IMAGE_TAG=dev
-ARG COMMIT=unknown
-ARG BUILD_DATE=unknown
 
 COPY --from=mambaorg/micromamba:2.10.0@sha256:e1476182cd40eb1f7c0cfae4adec9bfd78f3d7f05c61368306abfdc8939c1198 /bin/micromamba /usr/local/bin/micromamba
 # debian:bookworm-slim has no CA bundle and apt is not allowed: take the system bundle from the pinned micromamba image.
@@ -22,6 +19,8 @@ RUN --mount=type=secret,id=ca,required=false \
     micromamba clean -a -y
 
 COPY bpsrun /opt/bps/bpsrun
+ARG IMAGE_TAG=dev
+ARG COMMIT=unknown
 RUN PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/bps /opt/conda/envs/orchestrator/bin/python -m bpsrun.buildcheck \
     --envs-root /opt/conda/envs --locks /opt/bps/locks --out /opt/bps/versions.json \
     --image-tag "$IMAGE_TAG" --commit "$COMMIT"
@@ -39,6 +38,7 @@ ENV PYTHONPATH=/opt/bps \
     OUT_DIR=/home/worker/workDir/outDir \
     WPS_PROPS=/home/worker/workDir/WPS-INPUT.properties
 
+ARG BUILD_DATE=unknown
 LABEL org.opencontainers.image.source="https://github.com/joseph2207/bps-multi-versions" \
       bps.versions="4.4.2,4.4.3,4.4.4,4.4.5" \
       org.opencontainers.image.created="$BUILD_DATE" \
