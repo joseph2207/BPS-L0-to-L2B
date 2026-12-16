@@ -1,0 +1,66 @@
+[
+ {
+  "type": "Feature",
+  "id": "BIO_AUX_PP1_20170101T000000_20991231T235959_T____F____01_AAAAAA",
+  "geometry": null,
+  "properties": {
+   "product:type": "AUX_PP1",
+   "start_datetime": "2017-01-01T00:00:00Z",
+   "end_datetime": "2099-12-31T23:59:59Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_AUX_PP1_20170101T000000_20991231T235959_T____F____01_AAAAAA.zip",
+    "file:size": 10
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_AUX_PP1_20170101T000000_20991231T235959_T____F____02_AAAAAB",
+  "geometry": null,
+  "properties": {
+   "product:type": "AUX_PP1",
+   "start_datetime": "2017-01-01T00:00:00Z",
+   "end_datetime": "2099-12-31T23:59:59Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_AUX_PP1_20170101T000000_20991231T235959_T____F____02_AAAAAB.zip",
+    "file:size": 10
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_AUX_PP1_20170101T000000_20991231T235959_T____F____02_AAAAAZ",
+  "geometry": null,
+  "properties": {
+   "product:type": "AUX_PP1",
+   "start_datetime": "2017-01-01T00:00:00Z",
+   "end_datetime": "2099-12-31T23:59:59Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_AUX_PP1_20170101T000000_20991231T235959_T____F____02_AAAAAZ.zip",
+    "file:size": 10
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_AUX_PP1_20180101T000000_20991231T235959_T____F____02_ZZZZZZ",
+  "geometry": null,
+  "properties": {
+   "product:type": "AUX_PP1",
+   "start_datetime": "2018-01-01T00:00:00Z",
+   "end_datetime": "2099-12-31T23:59:59Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_AUX_PP1_20180101T000000_20991231T235959_T____F____02_ZZZZZZ.zip",
+    "file:size": 10
+   }
+  }
+ }
+]

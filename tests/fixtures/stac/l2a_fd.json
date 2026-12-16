@@ -1,0 +1,170 @@
+[
+ {
+  "type": "Feature",
+  "id": "BIO_FP_FD__L2A_20161201T060307_20161201T060332_I_G02_M02_C___T000_F003_02_AAAAAA",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      20,
+      10
+     ],
+     [
+      22,
+      10
+     ],
+     [
+      22,
+      11
+     ],
+     [
+      20,
+      11
+     ],
+     [
+      20,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "FP_FD__L2A",
+   "start_datetime": "2016-12-01T06:03:07Z",
+   "end_datetime": "2016-12-01T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_FP_FD__L2A_20161201T060307_20161201T060332_I_G02_M02_C___T000_F003_02_AAAAAA.zip",
+    "file:size": 99
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_FP_FD__L2A_20161201T060307_20161201T060332_I_G02_M02_C___T000_F003_02_AAAAAB",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      20,
+      10
+     ],
+     [
+      22,
+      10
+     ],
+     [
+      22,
+      11
+     ],
+     [
+      20,
+      11
+     ],
+     [
+      20,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "FP_FD__L2A",
+   "start_datetime": "2016-12-01T06:03:07Z",
+   "end_datetime": "2016-12-01T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_FP_FD__L2A_20161201T060307_20161201T060332_I_G02_M02_C___T000_F003_02_AAAAAB.zip",
+    "file:size": 99
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_FP_FD__L2A_20161201T060307_20161201T060332_I_G02_M02_C___T000_F004_02_ZZZZZZ",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      20,
+      10
+     ],
+     [
+      22,
+      10
+     ],
+     [
+      22,
+      11
+     ],
+     [
+      20,
+      11
+     ],
+     [
+      20,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "FP_FD__L2A",
+   "start_datetime": "2016-12-01T06:03:07Z",
+   "end_datetime": "2016-12-01T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_FP_FD__L2A_20161201T060307_20161201T060332_I_G02_M02_C___T000_F004_02_ZZZZZZ.zip",
+    "file:size": 99
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_FP_FD__L2A_20161201T060307_20161201T060332_I_G02_M02_C___T000_F003_02_ZZZZZY",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      40,
+      10
+     ],
+     [
+      41,
+      10
+     ],
+     [
+      41,
+      11
+     ],
+     [
+      40,
+      11
+     ],
+     [
+      40,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "FP_FD__L2A",
+   "start_datetime": "2016-12-01T06:03:07Z",
+   "end_datetime": "2016-12-01T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_FP_FD__L2A_20161201T060307_20161201T060332_I_G02_M02_C___T000_F003_02_ZZZZZY.zip",
+    "file:size": 99
+   }
+  }
+ }
+]
