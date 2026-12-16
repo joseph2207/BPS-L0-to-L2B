@@ -1,0 +1,153 @@
+import io
+import zipfile
+
+import pytest
+
+from bpsrun import download
+from bpsrun.download import DownloadError, cleanup_partial, done_dir, fetch, remove
+from tests.fakeserver import serve
+
+SECRET = "TOKEN-SECRET-abc"
+
+
+class FakeToken:
+    def __init__(self):
+        self.invalidated = 0
+
+    def bearer(self):
+        return SECRET
+
+    def invalidate(self):
+        self.invalidated += 1
+
+
+@pytest.fixture(autouse=True)
+def no_delay(monkeypatch):
+    monkeypatch.setattr(download, "BACKOFF", 0)
+
+
+def make_zip(files):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w") as z:
+        for name, data in files.items():
+            z.writestr(name, data)
+    return b.getvalue()
+
+
+def send(h, status=200, body=b"", ctype="application/zip"):
+    h.send_response(status)
+    h.send_header("Content-Type", ctype)
+    h.send_header("Content-Length", str(len(body)))
+    h.end_headers()
+    h.wfile.write(body)
+
+
+def prod(base, data, pid="P1"):
+    return {"id": pid, "href": base + "/f.zip", "size": len(data), "collection": "c", "start": "s"}
+
+
+def test_ok_and_cached(tmp_path):
+    data = make_zip({"a/x.txt": "hi"})
+    hits = []
+    auth = []
+
+    def h(r):
+        hits.append(1)
+        auth.append(r.headers["Authorization"])
+        send(r, body=data)
+
+    with serve({("GET", "/f.zip"): h}) as base:
+        p = prod(base, data)
+        out = fetch(p, tmp_path, FakeToken())
+        assert out == tmp_path / "P1"
+        assert (out / "x.txt").read_text() == "hi"
+        assert (tmp_path / "P1.complete").exists()
+        assert not (tmp_path / "P1.zip.part").exists()
+        assert fetch(p, tmp_path, FakeToken()) == out
+    assert len(hits) == 1 and auth == [f"Bearer {SECRET}"]
+    remove(tmp_path, "P1")
+    assert done_dir(tmp_path, "P1") is None and not (tmp_path / "P1").exists()
+
+
+def test_401_refresh(tmp_path):
+    data = make_zip({"x": "1"})
+    n = []
+
+    def h(r):
+        n.append(1)
+        send(r, 401, b"no") if len(n) == 1 else send(r, body=data)
+
+    t = FakeToken()
+    with serve({("GET", "/f.zip"): h}) as base:
+        fetch(prod(base, data), tmp_path, t)
+    assert t.invalidated == 1
+
+
+def test_double_401(tmp_path):
+    t = FakeToken()
+    with serve({("GET", "/f.zip"): lambda r: send(r, 401, b"no")}) as base:
+        with pytest.raises(DownloadError, match="token") as e:
+            fetch(prod(base, b"x"), tmp_path, t)
+    assert SECRET not in str(e.value) and t.invalidated == 2
+
+
+def test_html_200_rejected(tmp_path):
+    with serve({("GET", "/f.zip"): lambda r: send(r, body=b"<html>", ctype="text/html; charset=utf-8")}) as base:
+        with pytest.raises(DownloadError, match="login page"):
+            fetch(prod(base, b"<html>"), tmp_path, FakeToken())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_truncated(tmp_path):
+    data = make_zip({"x": "1"})
+    n = []
+
+    def h(r):
+        n.append(1)
+        send(r, body=data[:-5])
+
+    with serve({("GET", "/f.zip"): h}) as base:
+        with pytest.raises(DownloadError, match="P1") as e:
+            fetch(prod(base, data), tmp_path, FakeToken())
+    assert len(n) == 5 and SECRET not in str(e.value)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_corrupt_zip(tmp_path):
+    data = bytearray(make_zip({"x": "hello world" * 50}))
+    data[40] ^= 0xFF  # inside the stored payload, size unchanged
+    with serve({("GET", "/f.zip"): lambda r: send(r, body=bytes(data))}) as base:
+        with pytest.raises(DownloadError):
+            fetch(prod(base, data), tmp_path, FakeToken())
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("files", [{"other/file": "1"}, {"file": "1"}])
+def test_zip_layouts(tmp_path, files):
+    data = make_zip(files)
+    with serve({("GET", "/f.zip"): lambda r: send(r, body=data)}) as base:
+        out = fetch(prod(base, data), tmp_path / "d", FakeToken())
+    assert (out / "file").read_text() == "1"
+    assert not (tmp_path / "d" / "P1.tmp").exists()
+
+
+def test_zip_dotdot(tmp_path):
+    data = make_zip({"../evil": "x", "ok": "y"})
+    dest = tmp_path / "d"
+    with serve({("GET", "/f.zip"): lambda r: send(r, body=data)}) as base:
+        out = fetch(prod(base, data), dest, FakeToken())
+    assert not (tmp_path / "evil").exists()
+    assert {p.name for p in tmp_path.iterdir()} == {"d"}
+    assert {p.name for p in out.rglob("*") if p.is_file()} == {"evil", "ok"}
+
+
+def test_cleanup_partial(tmp_path):
+    (tmp_path / "A.zip.part").write_text("x")
+    (tmp_path / "B.tmp").mkdir()
+    (tmp_path / "B.tmp" / "f").write_text("x")
+    (tmp_path / "C").mkdir()
+    (tmp_path / "D").mkdir()
+    (tmp_path / "D.complete").write_text("")
+    cleanup_partial(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["D", "D.complete"]
+    cleanup_partial(tmp_path / "missing")
