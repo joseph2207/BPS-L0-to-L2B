@@ -161,3 +161,26 @@ def test_previous_fd_match(l1c_search):
     assert "global_coverage_id='1'" in seen[0]["filter"]
     assert p["id"].endswith("_T000_F003_02_AAAAAB")  # same frame, highest gen; F004 and far-away ignored
     assert none is None
+
+
+def test_bad_id_dropped_with_warning(l1c_search, caplog):
+    bad = dict(load("l1c")[0], id="BIO_S1_STA__1S_BAD")
+    def search(coll, cql, bbox=None):
+        return l1c_search(coll, cql, bbox=bbox) + [bad]
+    with caplog.at_level("WARNING", logger="bpsrun.catalogue"):
+        stacks, _ = catalogue.find_stacks(["N10E020"], "INTERFEROMETRIC", 2, "05", search=search)
+    assert all(p["id"] != bad["id"] for s in stacks.values() for p in s["products"])
+    assert any(r.levelname == "WARNING" and bad["id"] in r.getMessage() for r in caplog.records)
+
+
+def test_stack_requery_filter_is_pinned(l1c_search):
+    seen = []
+    def search(coll, cql, bbox=None):
+        seen.append((cql, bbox))
+        return l1c_search(coll, cql, bbox=bbox)
+    catalogue.find_stacks(["N10E020"], "INTERFEROMETRIC", 2, "05", search=search)
+    (cql, bbox), = [x for x in seen if "stack_id=" in x[0]]
+    assert bbox is None
+    for part in ("stack_id='STK_AB'", "product:type='S1_STA__1S'", "mission_phase='INTERFEROMETRIC'",
+                 "global_coverage_id='2'", "version='05'"):
+        assert part in cql

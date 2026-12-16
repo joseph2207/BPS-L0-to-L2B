@@ -1,4 +1,5 @@
 """MAAP STAC catalogue: search, Latest rule, stacks, tile membership, AUX, previous FD."""
+import logging
 import os
 import re
 import time
@@ -12,6 +13,7 @@ from shapely.ops import unary_union
 from bpsrun.tiles import tile_box
 
 DEFAULT_URL = "https://catalog.maap.eo.esa.int/catalogue"
+log = logging.getLogger(__name__)
 BACKOFF = 1  # seconds; attempt n waits BACKOFF * 2**n; tests set 0
 RETRIES = 5
 TAIL = re.compile(r"_T(\d{3}|___)_F(\d{3}|___)_(\d\d|__)_([0-9A-Z]{6})$")
@@ -28,8 +30,10 @@ def l1c_filter(swath: str, phase: str, coverage: int, baseline: str) -> str:
             f"and eofeos:global_coverage_id='{coverage}' and version='{baseline}'")
 
 
-def stack_filter(stack_id: str) -> str:
-    return f"eofeos:stack_id='{stack_id}'"
+def stack_filter(stack_id: str, swath: str, phase: str, coverage: int, baseline: str) -> str:
+    return (f"eofeos:stack_id='{stack_id}' and product:type='{swath}_STA__1S' "
+            f"and eofeos:mission_phase='{phase}' and eofeos:global_coverage_id='{coverage}' "
+            f"and version='{baseline}'")
 
 
 def aux_filter(product_type: str) -> str:
@@ -92,7 +96,7 @@ def _valid(items):
             id_tail(it["id"])
             out.append(it)
         except ValueError:
-            pass  # not a product id we understand: skip
+            log.warning("dropping item with unrecognised id: %s", it.get("id"))
     return out
 
 
@@ -113,23 +117,25 @@ def _product(item, collection):
 
 
 def find_stacks(search_tiles, phase, coverage, baseline, search=search):
-    seen, stack_ids = {}, set()
+    seen, stack_ids = {}, {}
     for t in search_tiles:
         for swath in ("S1", "S2", "S3"):
             for it in search("BiomassLevel1c", l1c_filter(swath, phase, coverage, baseline),
                              bbox=tile_box(t).bounds):
                 seen[it["id"]] = it
                 if sid := it["properties"].get("eofeos:stack_id"):
-                    stack_ids.add(sid)
+                    stack_ids[sid] = swath
     # a tile only sees the part of a stack that crosses it: fetch each stack whole
-    for sid in sorted(stack_ids):
-        for it in search("BiomassLevel1c", stack_filter(sid)):
+    for sid, swath in sorted(stack_ids.items()):
+        for it in search("BiomassLevel1c", stack_filter(sid, swath, phase, coverage, baseline)):
             seen[it["id"]] = it
     groups = {}
     for it in latest(_valid(seen.values())):
         if sid := it["properties"].get("eofeos:stack_id"):
             groups.setdefault(sid, []).append(it)
     stacks, skipped = {}, []
+    for sid in sorted(set(stack_ids) - set(groups)):
+        skipped.append({"stack_id": sid, "reason": "0 product(s) with a valid id; a stack needs 2 to 8"})
     for sid, its in sorted(groups.items()):
         if not 2 <= len(its) <= 8:
             skipped.append({"stack_id": sid, "reason": f"{len(its)} product(s); a stack needs 2 to 8"})
