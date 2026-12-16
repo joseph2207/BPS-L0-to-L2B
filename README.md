@@ -1,0 +1,294 @@
+# BPS multi-version: Biomass L2B maps from a polygon
+
+This Docker image turns a polygon and a few settings into ESA BIOMASS **L2B** products on your own computer: forest height (FH), forest disturbance (FD) or above-ground biomass (AGB). It has BPS 4.4.2, 4.4.3, 4.4.4 and 4.4.5 inside. You pick one version per run.
+
+You do not need to know BPS, conda or JobOrder files. You write one small text file and run one command. The image finds and downloads the data from the MAAP catalogue, runs BPS, and writes the results to a folder on your computer.
+
+Image: `ghcr.io/joseph2207/bps-multiversion` (tags like `2026.12.1`, and `latest`).
+Code: <https://github.com/joseph2207/BPS-multi-versions>
+
+## What you need
+
+- A computer with **Docker**: Docker Desktop on Mac and Windows, Docker Engine on Linux.
+- **Memory**: BPS needs at least 20 GB, and the run stops if Docker has less. Use 32 GB or more for FH and FD, and 64 GB for AGB.
+- **Disk**: the plan tells you how much before it downloads anything. A single stack is about 3 GB (INTERFEROMETRIC) or 7 GB (TOMOGRAPHIC). One AGB block can need about 350 GB.
+- A **MAAP account** and its offline token (see below).
+- The **BPS resource folders** `FNF`, and for AGB also `LCM` and `CAL_AB`. They are not inside the image. Get them from ESA.
+
+## One-time setup
+
+### 1. Give Docker enough memory
+
+**Mac**: open Docker Desktop, then Settings, Resources, Memory. Set it to 32 GB or more (64 GB for AGB). Apply and restart.
+
+**Windows**: Docker uses WSL 2. Create or edit the file `%UserProfile%\.wslconfig` and add:
+
+```
+[wsl2]
+memory=32GB
+```
+
+Then, in PowerShell, run `wsl --shutdown` and start Docker Desktop again.
+
+**Linux**: Docker uses the memory of the machine. Nothing to set.
+
+### 2. Pull the image
+
+```
+docker pull ghcr.io/joseph2207/bps-multiversion:latest
+```
+
+To see which BPS versions are inside, and the tag each one enforces:
+
+```
+docker run --rm ghcr.io/joseph2207/bps-multiversion versions
+```
+
+You should see four lines, one per version, such as `4.4.5  04.45  ...`.
+
+### 3. Make your two folders
+
+```
+my-run/            your working folder (you create it)
+bps-resources/     the ESA resource folders (you put them here)
+├── FNF/
+├── LCM/           only needed for AGB
+└── CAL_AB/        only needed for AGB
+```
+
+The image fills `my-run/` with `WPS-INPUT.properties` (the file you write), `inDir/` (downloads, kept as a cache) and `outDir/` (results, logs, report).
+
+If you do not want two mounts, put the three folders in `my-run/resources/` instead. The image looks there when `bps-resources/` is not mounted.
+
+**Windows users**: keep both folders inside the WSL file system (for example `\\wsl$\Ubuntu\home\you\my-run`), not on `C:\`. It is much faster and avoids disk-space surprises.
+
+### 4. Get your MAAP token
+
+1. Sign in to the ESA MAAP portal: <https://portal.maap.eo.esa.int>.
+2. Open the page "Using the long lasting token to access and download data" and generate your **long lasting token** (also called the offline token). It is valid for 90 days.
+3. You will paste it into `WPS-INPUT.properties` in the next step.
+
+Treat the token like a password. **Do not share `WPS-INPUT.properties`**, and do not paste it into emails, tickets or chats. The program never writes your token to the log, the plan or the report, but the input file itself holds it.
+
+## Your first run
+
+Run this from the folder that contains `my-run/`. Replace `/path/to/bps-resources` with the real path.
+
+**Mac, and Linux** (Linux: also add the `--user` line):
+
+```
+docker run --rm -it \
+  --user "$(id -u):$(id -g)" \
+  -v "$PWD/my-run:/home/worker/workDir" \
+  -v "/path/to/bps-resources:/home/worker/resources:ro" \
+  ghcr.io/joseph2207/bps-multiversion:latest
+```
+
+On Mac, leave out the `--user` line. On Linux it is needed so you can read and delete the files the container writes. Without it, the run stops at once and tells you to add it.
+
+**Windows (PowerShell)**:
+
+```
+docker run --rm -it `
+  -v "${PWD}/my-run:/home/worker/workDir" `
+  -v "C:/path/to/bps-resources:/home/worker/resources:ro" `
+  ghcr.io/joseph2207/bps-multiversion:latest
+```
+
+(If your folders are in WSL, run the Linux command from a WSL terminal instead.)
+
+The first time, `my-run/` has no input file. The image writes a template and stops:
+
+```
+No input file found. A template was written to /home/worker/workDir/WPS-INPUT.properties.
+Fill in aoi, token, baseline and global_coverage (check the other lines), then run again.
+```
+
+That is normal (exit code 1). Open `my-run/WPS-INPUT.properties`, fill it in (next section), and run the same command again.
+
+Always mount the whole `my-run` folder, never just the file. If you mount a file that does not exist, Docker makes a folder with that name and the run stops with a message about it.
+
+## The input file
+
+Each line is `key=value`. Lines starting with `#` are comments. Quotes, spaces around `=` and Windows line endings are fine.
+
+| Key | Required | Example | What it means |
+|---|---|---|---|
+| `aoi` | yes | `POLYGON((-3.4 48.6, -3.3 48.6, -3.3 48.7, -3.4 48.7, -3.4 48.6))` | Your area, as WKT Polygon or MultiPolygon. Order is **lon lat** (EPSG:4326). A self-intersecting polygon is repaired and the run says so. |
+| `bps_version` | yes | `4.4.5` | `4.4.2`, `4.4.3`, `4.4.4` or `4.4.5`. |
+| `mission_phase` | yes | `INTERFEROMETRIC` | `TOMOGRAPHIC` or `INTERFEROMETRIC` (`TOM` and `INT` also work). |
+| `desired_output` | yes | `FH` | `FH`, `FD` or `AGB`. FD needs INTERFEROMETRIC. |
+| `token` | yes | `<paste your MAAP token here>` | Your MAAP offline token. |
+| `baseline` | yes | `02` | One or two digits. `2` becomes `02`. |
+| `global_coverage` | yes | `2` | Whole number, 1 or more. FD needs 2 or more, because it compares with the coverage before. |
+| `plan_only` | no | `false` | `true` prints the plan and stops. Nothing is downloaded. |
+| `keep_l1c` | no | `false` | `false` deletes each stack's L1C download once its L2A is done, to save disk. Rerunning with another BPS version then downloads again. `true` keeps it. |
+| `max_download_gb` | no | `500` | The run refuses a plan that needs to download more than this. |
+| `refresh_plan` | no | `false` | `true` ignores the saved plan and searches the catalogue again. |
+
+Yes/no values accept `true`, `false`, `yes`, `no`, `1`, `0`. An old `iono_correction` line is ignored with a notice. Any other unknown key gives a warning and is ignored.
+
+Good to know:
+
+- **Tiles**: your polygon selects 1 degree by 1 degree tiles. Each tile it touches gets a full product, including the part outside your polygon. Tile names look like `N48W004`: the lower-left corner of the tile.
+- **FD** uses ESA's published FD from the previous coverage. With `global_coverage=1` it is refused.
+- **AGB** works on blocks of 3 by 3 tiles on a fixed world grid, and BPS writes one product for each tile of the block. Tiles outside your polygon are included and marked `"in_aoi": false` in the report.
+- **TOMOGRAPHIC FH** is the standard FH product.
+
+## Check before you commit to a long run
+
+Three extra commands go after the image name. Use the same `-v` lines as above.
+
+```
+... ghcr.io/joseph2207/bps-multiversion:latest check
+```
+
+`check` takes a few seconds. It reads your input file, finds the resources, checks memory and folders, and tests your token. It downloads nothing.
+
+```
+... ghcr.io/joseph2207/bps-multiversion:latest plan
+```
+
+`plan` does everything in `check`, then searches the catalogue and prints the tiles, the stacks, the files, the GB to download, the disk needed and the RAM needed. It saves `outDir/plan.json`. It downloads nothing. (`plan_only=true` in the input file does the same.)
+
+```
+... ghcr.io/joseph2207/bps-multiversion:latest versions
+```
+
+`versions` lists the installed BPS versions.
+
+Run `plan` first for every new area. It stops with a clear message if there is no data, if the download is above `max_download_gb`, or if the disk is too small.
+
+## What you get
+
+```
+my-run/outDir/
+├── plan.json            what will be done (no token)
+├── run_report.json      what happened
+├── run.log              full log
+└── v4.4.5/              one folder per BPS version, so versions never mix
+    ├── L2A/<stack_id>/  intermediate L2A products
+    ├── L2B_FH/<tile_id>/    BIO_FP_FH__L2B_*   (when desired_output=FH)
+    ├── L2B_FD/<tile_id>/    BIO_FP_FD__L2B_*   (when desired_output=FD)
+    ├── L2B_AGB/<central_tile_id>/  BIO_FP_AGB_L2B_*   (when desired_output=AGB)
+    ├── joborders/
+    └── logs/            one log per BPS call
+```
+
+Your results are the files in `L2B_FH`, `L2B_FD` or `L2B_AGB`.
+
+The run is safe to stop and start again. Press Ctrl-C or run `docker stop`: the run stops and says "Stopped. Rerun the same command to continue." Run the same command again and finished work is not redone.
+
+A saved plan is reused when you rerun with the same inputs. Set `refresh_plan=true` if you want a new catalogue search.
+
+### Status of each tile
+
+At the end the run prints one line per tile (or per AGB block) and writes the same to `run_report.json`:
+
+| Status | Meaning |
+|---|---|
+| `done` | The product was made. Its path is listed. |
+| `no_data` | BPS finished with no output, for example no forest, or no stack covers this tile. Not an error. |
+| `failed` | Something went wrong. The message says what. A tile is never built from a partial set of stacks, so if one of its stacks failed, the tile is `failed`. |
+
+The report also lists the BPS version and tag, the image tag, commit and lock hash, the AUX files used, the timings and your inputs (without the token).
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Every tile is `done` or `no_data`. Also: `check`, `plan` and `versions` succeeded. |
+| 2 | Some tiles failed, and at least one is `done`. |
+| 1 | Setup, input or plan problem, or every tile with data failed. Also the exit code after writing the template. |
+| 130 | You stopped the run (Ctrl-C or `docker stop`). |
+
+## Common problems
+
+| You see | What to do |
+|---|---|
+| `Missing required key 'aoi' in the input file.` | Fill in all the required keys. The message names the missing one. |
+| `bps_version '4.9.9' is not installed. Choose one of: ...` | Use one of the listed versions. |
+| `aoi coordinates are out of range: WKT order is lon lat ...` | You probably swapped latitude and longitude. Write `lon lat`. |
+| `desired_output=FD needs mission_phase=INTERFEROMETRIC.` or `... needs global_coverage 2 or more` | FD is only for INTERFEROMETRIC and coverage 2 or more. |
+| `Docker has only 15.7 GB of memory; BPS needs at least 20 GB.` | Raise Docker's memory (Mac: Settings, Resources. Windows: `.wslconfig`, then `wsl --shutdown`). |
+| `Memory is 24.0 GB; 30 GB is recommended for FH ...` | A warning. The run continues, but may run out of memory. Below 30 GB for FH and FD, and below 64 GB for AGB, you get this warning. |
+| `Folder ... is not writable. On Linux add --user "$(id -u):$(id -g)" to docker run.` | Add the `--user` line (Linux). |
+| `Resource folders not found. Looked in: ...` | Mount `bps-resources` as in the run command, or put `FNF` (and `LCM`, `CAL_AB` for AGB) in `my-run/resources/`. |
+| `Your MAAP token is invalid or expired (HTTP ...)` | Get a new token at the MAAP portal (they last 90 days) and paste it into the input file. Make sure you pasted all of it. |
+| `MAAP IAM could not be reached. Check your internet connection.` | Check your network, proxy or VPN, and try again. |
+| `The area of interest covers no BPS tile` | The grid covers latitude -70 to 70. Use an area inside it. |
+| `No INTERFEROMETRIC stacks found for global_coverage ... and baseline ... over the area of interest.` | There is no data for that phase, coverage and baseline here. Try other values. |
+| `no ... AUX with baseline 02; baselines available: ...` | Use one of the listed baselines. |
+| `No previous FD found for any stack` | FD needs finished FD products from the coverage before. Check `global_coverage`. |
+| `The run needs to download X GB, more than max_download_gb=500.` | Choose a smaller area, or raise `max_download_gb`. |
+| `Not enough disk space: X GB needed, Y GB free on the input folder.` | Free space, or move `my-run/` to a bigger disk. |
+| `... is a folder, probably created by Docker ...` | You mounted the file, and it did not exist. Delete that folder and mount the whole `my-run` folder. |
+| `Could not download / could not process the first stack ..., so the run stops.` | The first stack is tried alone before the rest, so a version that cannot read the data fails after a few GB, not hundreds. Try another `bps_version`, and see `outDir/run.log`. |
+| `BPS ran out of memory (limit X GB, needs about Y GB); raise Docker's memory.` | Raise Docker's memory and run again. Finished work is kept. |
+| `BPS reported a failure; see ...` | BPS exited with code 128. The message shows the last error lines. The full log is in `outDir/v<version>/logs/`. |
+| `Unexpected error, see outDir/run.log` | Something not planned for. Send the end of `run.log` (it has no token) to the maintainer. |
+
+## Disk tips
+
+- `inDir/` is the download cache. With `keep_l1c=false` (the default) the big L1C files are deleted once each stack is processed, so only a few stacks are on disk at one time.
+- To clean up, delete `inDir/` when a run is finished. Delete `outDir/` only when you no longer need the results.
+- On Windows, use the WSL file system for `my-run/`, not `C:\`.
+
+---
+
+## For maintainers
+
+### Layout
+
+- `bpsrun/`: the program (runs in its own `orchestrator` conda env).
+- `locks/`: one explicit lockfile per env and platform (`linux-64`, `linux-aarch64`), committed. The image is built from these only.
+- `envs/orchestrator.txt`: package list of the orchestrator env.
+- `scripts/lock.py`: makes the lockfiles. BPS envs are `python=3.12` plus the four processors pinned to the version.
+- `Dockerfile`, `.dockerignore`, `.github/workflows/image.yml`.
+
+### Regenerate the lockfiles
+
+Needs `micromamba` and internet. From the repository root:
+
+```
+python scripts/lock.py --micromamba /path/to/micromamba
+```
+
+It rewrites `locks/*.lock` for every env and both platforms, and stops if a package has no URL or md5. Commit the changed files.
+
+### Add a BPS version (for example 4.4.6)
+
+Add the number everywhere the versions are listed:
+
+1. `scripts/lock.py`: the `VERSIONS` list. Then regenerate the locks (above). The tag rule `vM.m.p -> 0M.mp` in `bpsrun/versions.py` needs no change (4.4.6 gives `04.46`).
+2. `Dockerfile`: the `for e in orchestrator bps-4.4.2 ...` loop, and the `bps.versions` label.
+3. `.github/workflows/image.yml`: the "Four versions listed" step (the version list in the `for v in ...` line, and the count `= 4`).
+4. `bpsrun/config.py`: the comment lines in `TEMPLATE` (the installed-versions line and the default `bps_version`).
+5. Tests that list the versions (`tests/test_config.py`, `tests/test_versions.py`, `tests/test_cli.py`, `tests/test_joborder.py`), and this README.
+
+To find every place, run `grep -rn "4\.4\.5" .` and check each hit.
+
+The image build runs `bpsrun/buildcheck.py`. It fails unless each processor prints the expected `--version`, the tag the package enforces matches the tag rule, and each JobOrder template passes that version's own parser. The user-facing list of versions comes from the manifest this step writes (`/opt/bps/versions.json`), so there is no separate list in the code.
+
+### Release
+
+Push a tag of the form `YYYY.MM.N`:
+
+```
+git tag 2026.12.1
+git push origin 2026.12.1
+```
+
+CI (`.github/workflows/image.yml`):
+
+- On every push and pull request it builds the image and runs the tests inside it, on **amd64 and arm64, each on its own native runner**.
+- On a tag push it then builds and publishes `linux/amd64` and `linux/arm64` to `ghcr.io/joseph2207/bps-multiversion` as `YYYY.MM.N` and `latest`.
+- The free arm64 runners are free **only while the repository is public**. If the repository goes private, that job is billed or stops.
+
+### Make the package public (once)
+
+After the first tag push, GHCR keeps the package private. So users can pull without logging in: GitHub, Packages, `bps-multiversion`, Package settings, Change visibility, Public.
+
+### Before a release
+
+Real runs need MAAP access and a large machine, so CI cannot do them. Before each release, do a plan-only run on a real polygon, one real FH tile (32 GB or more), one FD run and one AGB block (64 GB), and compare with ESA's published L2B where available.
