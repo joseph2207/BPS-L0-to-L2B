@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import sys
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -82,8 +83,13 @@ def _run(cmd: str, env, log_holder: list) -> int:
     if cmd == "versions":
         print(_versions_table(manifest))
         return 0
+    if props.is_dir():
+        raise InputError(
+            f"{props} is a folder, probably created by Docker because the file did not exist "
+            "when it was mounted. Delete that folder and mount the whole run folder "
+            '(-v "$PWD/my-run:/home/worker/workDir"), not the file.')
     if not props.is_file():
-        props.parent.mkdir(parents=True, exist_ok=True)
+        preflight.check_writable(props.parent)
         write_template(props)
         print(f"No input file found. A template was written to {props}.\n"
               "Fill in aoi, token, baseline and global_coverage (check the other lines), "
@@ -96,12 +102,12 @@ def _run(cmd: str, env, log_holder: list) -> int:
     if not info or not Path(info["bin"]).is_dir() or info["tag"] != versions.tag_for(v):
         raise InputError(f"BPS {v} is not installed correctly in this image.")
     preflight.check_writable(in_dir, out_dir)
+    log = log_holder[0] = _setup_log(out_dir)
     resources = preflight.find_resources("AGB" if cfg.desired_output == "AGB" else "FH", res_roots)
     gb = preflight.memory_gb()
     warns += preflight.check_memory(cfg.desired_output, gb)
     cpu = preflight.cpus()
 
-    log = log_holder[0] = _setup_log(out_dir)
     image = manifest.get("image", {})
     log.info("bpsrun: BPS %s, tag %s, image %s (%s)", v, info["tag"],
              image.get("tag"), image.get("commit"))
@@ -152,10 +158,14 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
     except KNOWN as e:
         _say(holder, str(e))
         return 1
-    except Exception:
+    except Exception as e:
         if holder[0]:
             holder[0].exception("Unexpected error")
-        print("Unexpected error, see outDir/run.log")
+            print("Unexpected error, see outDir/run.log")
+        else:  # no run.log yet: say what happened and keep the traceback on stderr
+            detail = f"{e.strerror}: {e.filename}" if isinstance(e, OSError) and e.strerror else str(e)
+            print(f"Unexpected error: {type(e).__name__}: {detail}")
+            traceback.print_exc()
         return 1
     finally:
         signal.signal(signal.SIGTERM, old)

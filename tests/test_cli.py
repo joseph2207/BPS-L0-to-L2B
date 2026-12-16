@@ -101,6 +101,40 @@ def test_unexpected_error_hides_traceback(env, monkeypatch, capsys):
     assert "ZeroDivisionError" in (env["work"] / "outDir" / "run.log").read_text()
 
 
+def test_template_dir_not_writable_shows_user_hint(env, monkeypatch, capsys):
+    def denied(*dirs):
+        raise preflight.PreflightError('Folder x is not writable. Add --user "$(id -u):$(id -g)".')
+    monkeypatch.setattr(preflight, "check_writable", denied)
+    assert go(env, props=None) == 1
+    assert "--user" in capsys.readouterr().out
+
+
+def test_props_is_directory(env, capsys):
+    (env["work"] / "WPS-INPUT.properties").mkdir()
+    assert go(env, props=None) == 1
+    out = capsys.readouterr().out
+    assert "is a folder" in out and "my-run:/home/worker/workDir" in out
+
+
+def test_error_before_logging_does_not_claim_run_log(env, monkeypatch, capsys):
+    def boom(*a):
+        raise PermissionError(13, "Permission denied", "/x/y")
+    monkeypatch.setattr(preflight, "check_writable", boom)
+    assert go(env) == 1
+    cap = capsys.readouterr()
+    assert "run.log" not in cap.out and "PermissionError: Permission denied: /x/y" in cap.out
+    assert "Traceback" in cap.err
+
+
+def test_error_after_logging_setup_reaches_run_log(env, monkeypatch, capsys):
+    def boom():
+        raise RuntimeError("boom")
+    monkeypatch.setattr(preflight, "cpus", boom)
+    assert go(env) == 1
+    assert "see outDir/run.log" in capsys.readouterr().out
+    assert "RuntimeError: boom" in (env["work"] / "outDir" / "run.log").read_text()
+
+
 def test_sigterm(env, monkeypatch, srv):
     with_plan(env, monkeypatch, make_plan(srv))
     part = env["work"] / "inDir" / "L1C" / "STACK_A" / "x.part"
