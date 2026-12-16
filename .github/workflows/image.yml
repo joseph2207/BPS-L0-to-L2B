@@ -1,0 +1,91 @@
+name: image
+
+on:
+  push:
+    branches: ['**']
+    tags: ['20[0-9][0-9].[0-9][0-9].*']
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  IMAGE: ghcr.io/joseph2207/bps-multiversion
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v7
+      - id: meta
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag="$GITHUB_REF_NAME"; else tag="ci-${GITHUB_SHA::7}"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: bpsmv:ci
+          build-args: |
+            IMAGE_TAG=${{ steps.meta.outputs.tag }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.date }}
+          cache-from: type=gha
+          # mode=min: only final-image layers; the ~4 GB env layer must not churn the 10 GB cache
+          cache-to: type=gha,mode=min
+      - name: Tests in the image
+        run: |
+          docker run --rm --entrypoint /opt/conda/envs/orchestrator/bin/python \
+            -v "$PWD/tests:/opt/bps/tests:ro" -w /opt/bps bpsmv:ci \
+            -m pytest -q -p no:cacheprovider /opt/bps/tests
+      - name: Four versions listed
+        run: |
+          out=$(docker run --rm bpsmv:ci versions)
+          echo "$out"
+          for v in 4.4.2 4.4.3 4.4.4 4.4.5; do echo "$out" | grep -qF "$v" || { echo "missing $v"; exit 1; }; done
+          [ "$(echo "$out" | grep -oE '4\.4\.[0-9]+' | sort -u | wc -l)" = 4 ]
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+      - uses: actions/checkout@v7
+      - id: meta
+        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ github.ref_name }}
+            ${{ env.IMAGE }}:latest
+          build-args: |
+            IMAGE_TAG=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.date }}
+          cache-from: type=gha
