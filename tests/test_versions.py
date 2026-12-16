@@ -2,7 +2,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from bpsrun.versions import load_manifest, tag_for
+from bpsrun.buildcheck import CRS_CHECK
+from bpsrun.versions import bps_env, load_manifest, tag_for
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -38,3 +39,11 @@ def test_buildcheck_catches_bad_env(tmp_path):
     r, out = run_buildcheck(tmp_path / "envs", tmp_path)
     assert r.returncode != 0 and "4.4.5" in r.stderr + r.stdout
     assert not out.exists()
+
+
+def test_bps_env_lets_bps_make_a_crs(envs_root):
+    """Without the env's activation variables PROJ cannot open its database and BPS writes no GeoTIFF."""
+    for env in sorted(envs_root.glob("bps-*")):
+        r = subprocess.run([str(env / "bin" / "python"), "-I", "-c", CRS_CHECK],
+                           env=bps_env(env), capture_output=True, text=True)
+        assert r.returncode == 0, f"{env.name}: {r.stderr[-300:]}"

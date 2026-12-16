@@ -57,7 +57,8 @@ def run_processor(exe: Path, joborder: Path, work: Path, log_path: Path) -> int:
     try:
         with open(log_path, "wb") as f:
             proc = subprocess.Popen([str(exe), "--working-dir", str(work), str(joborder)],
-                                    stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+                                    stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT,
+                                    env=versions.bps_env(exe.parent.parent))
             try:
                 return proc.wait()
             except KeyboardInterrupt:

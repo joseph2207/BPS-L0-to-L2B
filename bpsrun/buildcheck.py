@@ -9,8 +9,11 @@ import sys
 from pathlib import Path
 
 from .joborder import KINDS, bps_parse, render, sample_values
-from .versions import PROCESSORS, tag_for
+from .versions import PROCESSORS, bps_env, tag_for
 
+# BPS's own CRS helper: fails when PROJ cannot open its database (every GeoTIFF write needs it)
+CRS_CHECK = ("from bps.transcoder.utils.gdal_utils import get_wgs84_wkt; "
+             "get_wgs84_wkt(4979); get_wgs84_wkt(4326)")
 _PKG = {"L2A": "l2a_processor", "FH": "l2b_fh_processor",
         "FD": "l2b_fd_processor", "AGB": "l2b_agb_processor"}
 
@@ -38,6 +41,11 @@ def check_env(env: Path, version: str) -> None:
         err = bps_parse(py, kind, render(kind, sample_values(kind, tag)))
         if err:
             raise RuntimeError(f"{version}: BPS {kind} parser rejects our JobOrder: {err}")
+    r = subprocess.run([str(py), "-I", "-c", CRS_CHECK], capture_output=True, text=True,
+                       env=bps_env(env))
+    if r.returncode:
+        raise RuntimeError(f"{version}: BPS cannot make a CRS with the runner's env "
+                           f"(PROJ database): {r.stderr.strip()[-300:]}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as e:
             print(f"FAIL: {e}", file=sys.stderr)
             return 1
-        print(f"ok {v}")
+        print(f"ok {v}: --version, tag, JobOrder parsers, CRS (PROJ database)")
         versions[v] = {"tag": tag_for(v), "bin": str((env / "bin").resolve())}
     h = hashlib.sha256()
     for f in sorted(a.locks.glob("*.lock")):

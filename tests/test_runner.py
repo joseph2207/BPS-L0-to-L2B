@@ -265,7 +265,8 @@ def test_no_token_in_outputs(tmp_path, srv, stub_bin, monkeypatch):
 
 def test_run_processor_kills_child_on_interrupt(tmp_path):
     exe = tmp_path / "proc"
-    exe.write_text(f'#!/bin/sh\necho "args $*"\necho $$ > {tmp_path}/pid\nexec sleep 30\n')
+    exe.write_text(f'#!/bin/sh\necho "args $*"\necho "proj $PROJ_DATA"\necho $$ > {tmp_path}/pid\n'
+                   'exec sleep 30\n')
     exe.chmod(0o755)
     log = tmp_path / "p.log"
     threading.Timer(1, signal.pthread_kill, (threading.main_thread().ident, signal.SIGINT)).start()
@@ -274,6 +275,7 @@ def test_run_processor_kills_child_on_interrupt(tmp_path):
     with pytest.raises(ProcessLookupError):
         os.kill(int((tmp_path / "pid").read_text()), 0)
     assert log.read_text().startswith(f"args --working-dir {tmp_path / 'work'} {tmp_path / 'jo.xml'}")
+    assert f"proj {tmp_path.parent / 'share' / 'proj'}" in log.read_text()  # the env's own variables
     assert not (tmp_path / "work").exists()
 
 

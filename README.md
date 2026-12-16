@@ -281,7 +281,7 @@ Add the number everywhere the versions are listed:
 
 To find every place, run `grep -rn "4\.4\.5" .` and check each hit.
 
-The image build runs `bpsrun/buildcheck.py`. It fails unless each processor prints the expected `--version`, the tag the package enforces matches the tag rule, and each JobOrder template passes that version's own parser. The user-facing list of versions comes from the manifest this step writes (`/opt/bps/versions.json`), so there is no separate list in the code.
+The image build runs `bpsrun/buildcheck.py`. It fails unless each processor prints the expected `--version`, the tag the package enforces matches the tag rule, each JobOrder template passes that version's own parser, and BPS's own CRS helper works in the environment the runner gives the processors (`versions.bps_env`: the variables `conda activate` would set; without `PROJ_DATA`, PROJ cannot open its database and no GeoTIFF is written). The user-facing list of versions comes from the manifest this step writes (`/opt/bps/versions.json`), so there is no separate list in the code.
 
 ### Release
 
