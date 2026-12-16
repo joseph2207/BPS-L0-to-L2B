@@ -1,0 +1,4 @@
+python=3.12
+requests
+shapely>=2
+pytest
