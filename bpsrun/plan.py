@@ -85,15 +85,21 @@ def load_or_build(cfg: Config, out_dir: Path, search=catalogue.search) -> tuple[
         try:
             old = json.loads(path.read_text())
             if old.get("schema") == 1 and old.get("inputs_hash") == inputs_hash(cfg):
+                old["inputs"] = cfg.public_dict()  # inputs outside the hash may differ
+                _write(path, old)
                 return old, True
         except ValueError:
             pass  # damaged file: rebuild
     plan = build_plan(cfg, search)
+    _write(path, plan)
+    return plan, False
+
+
+def _write(path: Path, plan: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(plan, indent=2))
     os.replace(tmp, path)
-    return plan, False
 
 
 def remaining_gb(plan, in_dir: Path, out_dir: Path, version: str) -> float:
@@ -114,9 +120,9 @@ def remaining_gb(plan, in_dir: Path, out_dir: Path, version: str) -> float:
     return total
 
 
-def _need_gb(plan, remaining: float) -> float:
+def _need_gb(plan, remaining: float, keep_l1c: bool) -> float:
     largest = max(sum(_gb(p) for p in s["products"]) for s in plan["stacks"].values())
-    if plan["inputs"]["keep_l1c"]:
+    if keep_l1c:
         return remaining + largest
     return 2 * largest + sum(_gb(p) for p in plan["aux"].values()) + 5
 
@@ -127,7 +133,7 @@ def check_limits(plan, cfg: Config, in_dir: Path, out_dir: Path) -> None:
         raise PlanError(f"The run needs to download {rem:.1f} GB, more than "
                         f"max_download_gb={cfg.max_download_gb:g}. Raise max_download_gb "
                         "or choose a smaller area.")
-    need = _need_gb(plan, rem)
+    need = _need_gb(plan, rem, cfg.keep_l1c)
     probe = Path(in_dir)
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
@@ -146,7 +152,7 @@ def format_plan(plan) -> str:
             L.append(f"  stack {sid} ({s['swath']}): " + ", ".join(p["id"] for p in s["products"]))
     L.append("AUX: " + ", ".join(p["id"] for p in plan["aux"].values()))
     L.append(f"To download: {plan['download_gb']:.1f} GB")
-    L.append(f"Disk needed: {_need_gb(plan, plan['download_gb']):.1f} GB")
+    L.append(f"Disk needed: {_need_gb(plan, plan['download_gb'], plan['inputs']['keep_l1c']):.1f} GB")
     L.append(f"RAM for {plan['inputs']['desired_output']}: "
              f"{RAM_GB[plan['inputs']['desired_output']]} GB")
     if plan["inputs"]["desired_output"] == "FD":

@@ -91,7 +91,8 @@ def test_reuse_and_refresh(tmp_path):
     p1, r1 = P.load_or_build(c, tmp_path, fake_search)
     assert not r1 and (tmp_path / "plan.json").is_file() and not list(tmp_path.glob("*.tmp"))
     p2, r2 = P.load_or_build(dataclasses.replace(c, bps_version="4.4.2"), tmp_path, fake_search)
-    assert r2 and p2 == p1
+    assert r2 and p2["inputs"]["bps_version"] == "4.4.2"
+    assert {**p2, "inputs": 0} == {**p1, "inputs": 0}
     assert not P.load_or_build(dataclasses.replace(c, desired_output="AGB"), tmp_path, fake_search)[1]
     assert not P.load_or_build(dataclasses.replace(c, refresh_plan=True), tmp_path, fake_search)[1]
 
@@ -129,3 +130,25 @@ def test_plan_has_no_token_and_formats():
     assert "SECRET123" not in json.dumps(p)
     s = P.format_plan(p)
     assert "N10E020" in s and "STK_AB" in s and "RAM" in s
+
+
+def test_reuse_applies_current_keep_l1c(tmp_path, monkeypatch):
+    c = cfg(keep_l1c=False)
+    p1, _ = P.load_or_build(c, tmp_path, fake_search)
+    rem = P.remaining_gb(p1, tmp_path, tmp_path, c.bps_version)
+    n_false, n_true = P._need_gb(p1, rem, False), P._need_gb(p1, rem, True)
+    assert n_false != n_true
+    lo, hi = sorted((n_false, n_true))
+    free = (lo + hi) / 2
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda _: shutil._ntuple_diskusage(0, 0, int(free * 1e9)))
+    c2 = dataclasses.replace(c, keep_l1c=True)
+    p2, reused = P.load_or_build(c2, tmp_path, fake_search)
+    assert reused and p2["inputs"]["keep_l1c"] is True
+    assert json.loads((tmp_path / "plan.json").read_text())["inputs"]["keep_l1c"] is True
+    for cc, ok in ((c, n_false <= free), (c2, n_true <= free)):
+        if ok:
+            P.check_limits(p2, cc, tmp_path, tmp_path)
+        else:
+            with pytest.raises(PlanError, match="GB free"):
+                P.check_limits(p2, cc, tmp_path, tmp_path)
