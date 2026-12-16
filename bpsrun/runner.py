@@ -160,10 +160,10 @@ def l2b(ctx: Context, target: dict, l2a_results: dict[str, dict]) -> dict:
              if l2a_results[s]["status"] == "done"]  # no_data members add nothing
     if bad:
         r.update(status="failed", message=f"Stack(s) failed: {', '.join(bad)}")
-    elif kind == "FD" and not any(ctx.plan["stacks"][s]["prev_fd"] for s in target["stacks"]):
-        r["message"] = "No previous FD for any of its stacks."  # BPS would make an all-no-data map
     elif not files:
         r["message"] = f"No stack has a {need} product."
+    elif kind == "FD" and not any(ctx.plan["stacks"][s]["prev_fd"] for s in target["stacks"]):
+        r["message"] = "No previous FD for any of its stacks."  # BPS would make an all-no-data map
     elif (m := marker(out, sorted(files))):
         return m["result"]
     else:
