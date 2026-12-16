@@ -60,7 +60,7 @@ The image fills `my-run/` with `WPS-INPUT.properties` (the file you write), `inD
 
 If you do not want two mounts, put the three folders in `my-run/resources/` instead. The image looks there when `bps-resources/` is not mounted.
 
-**Windows users**: keep both folders inside the WSL file system (for example `\\wsl$\Ubuntu\home\you\my-run`), not on `C:\`. It is much faster and avoids disk-space surprises.
+**Windows users**: use the WSL 2 route (recommended) and keep both folders in the Linux home, not on `C:\`. It is much faster and avoids disk-space surprises. Steps are under "Your first run".
 
 ### 4. Get your MAAP token
 
@@ -86,7 +86,21 @@ docker run --rm -it \
 
 On Mac, leave out the `--user` line. On Linux it is needed so you can read and delete the files the container writes. Without it, the run stops at once and tells you to add it.
 
-**Windows (PowerShell)**:
+**Windows, recommended (WSL 2)**:
+
+1. In Docker Desktop, open Settings, Resources, WSL integration. Turn on your Ubuntu distro and apply.
+2. Open the Ubuntu terminal from the Start menu and make the folders in the Linux home:
+
+```
+cd ~
+mkdir -p my-run bps-resources
+```
+
+Put the `FNF` (and `LCM`, `CAL_AB`) folders in `~/bps-resources`. From Windows Explorer you can reach them at `\\wsl$\Ubuntu\home\<you>\bps-resources`.
+
+3. Run the **Mac, and Linux** command above, with the `--user` line, in that Ubuntu terminal, and change `/path/to/bps-resources` to `$HOME/bps-resources`.
+
+**Windows, alternative (PowerShell)**: works, but is slower, and downloads are large, so keep plenty of free space on `C:`. These commands are for PowerShell (the blue window). In cmd, use `%cd%` instead of `${PWD}` and `^` instead of the backtick at the end of each line.
 
 ```
 docker run --rm -it `
@@ -94,8 +108,6 @@ docker run --rm -it `
   -v "C:/path/to/bps-resources:/home/worker/resources:ro" `
   ghcr.io/joseph2207/bps-multiversion:latest
 ```
-
-(If your folders are in WSL, run the Linux command from a WSL terminal instead.)
 
 The first time, `my-run/` has no input file. The image writes a template and stops:
 
@@ -232,7 +244,7 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 
 - `inDir/` is the download cache. With `keep_l1c=false` (the default) the big L1C files are deleted once each stack is processed, so only a few stacks are on disk at one time.
 - To clean up, delete `inDir/` when a run is finished. Delete `outDir/` only when you no longer need the results.
-- On Windows, use the WSL file system for `my-run/`, not `C:\`.
+- On Windows, use the WSL 2 route: keep `my-run/` in the Linux home, not on `C:\`.
 
 ---
 
