@@ -1,6 +1,7 @@
 """Command line: python -m bpsrun [run|versions|plan|check]."""
 from __future__ import annotations
 
+import errno
 import logging
 import os
 import signal
@@ -159,6 +160,12 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
         _say(holder, str(e))
         return 1
     except Exception as e:
+        if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
+            # printed, not logged: run.log may be on the full disk; _hard_exit skips the prefetch thread
+            where = f" (writing {e.filename})" if e.filename else ""
+            print(f"The disk is full{where}. Free space or move my-run to a bigger disk, "
+                  "then run the same command again; finished work is kept.")
+            _hard_exit(1)
         if holder[0]:
             holder[0].exception("Unexpected error")
             print("Unexpected error, see outDir/run.log")

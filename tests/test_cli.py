@@ -1,3 +1,4 @@
+import errno
 import json
 import os
 import signal
@@ -152,3 +153,19 @@ def test_sigterm(env, monkeypatch, srv):
         go(env)
     assert e.value.code == 130 and not part.exists()
     assert "Stopped. Rerun" in (env["work"] / "outDir" / "run.log").read_text()
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EDQUOT])
+def test_disk_full_is_plain(env, monkeypatch, capsys, code):
+    def full(cfg, out_dir):
+        raise OSError(code, os.strerror(code), "/w/inDir/L1C/x.zip.part")
+
+    def hard(c):
+        raise SystemExit(c)
+    monkeypatch.setattr(plan_mod, "load_or_build", full)
+    monkeypatch.setattr(cli, "_hard_exit", hard)  # the prefetch thread must not hold the exit
+    with pytest.raises(SystemExit) as e:
+        go(env)
+    out = capsys.readouterr().out
+    assert e.value.code == 1 and "Unexpected" not in out
+    assert "The disk is full (writing /w/inDir/L1C/x.zip.part)" in out and "finished work is kept" in out

@@ -235,6 +235,7 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 | `No previous FD found for any stack` | FD needs finished FD products from the coverage before. Check `global_coverage`. |
 | `The run needs to download X GB, more than max_download_gb=500.` | Choose a smaller area, or raise `max_download_gb`. |
 | `Not enough disk space: X GB needed, Y GB free on the input folder.` | Free space, or move `my-run/` to a bigger disk. |
+| `The disk is full (writing ...).` | The disk filled up during the run. Free space, or move `my-run/` to a bigger disk, and run the same command again. Finished work is kept. |
 | `... is a folder, probably created by Docker ...` | You mounted the file, and it did not exist. Delete that folder and mount the whole `my-run` folder. |
 | `Could not download / could not process the first stack ..., so the run stops.` | The first stack is tried alone before the rest, so a version that cannot read the data fails after a few GB, not hundreds. Try another `bps_version`, and see `outDir/run.log`. |
 | `BPS ran out of memory (limit X GB, needs about Y GB); raise Docker's memory.` | Raise Docker's memory and run again. Finished work is kept. |
