@@ -1,0 +1,111 @@
+import pytest
+
+from bpsrun.config import Config, InputError, load_config, write_template
+from bpsrun.tiles import aoi_tiles
+
+INSTALLED = ["4.4.2", "4.4.3", "4.4.4", "4.4.5"]
+POLY = "POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))"
+BASE = {
+    "aoi": POLY, "bps_version": "4.4.5", "mission_phase": "INT",
+    "desired_output": "fh", "token": "SECRET123", "baseline": "2",
+    "global_coverage": "1",
+}
+
+
+def load(tmp_path, text=None, **over):
+    d = {**BASE, **over}
+    p = tmp_path / "WPS-INPUT.properties"
+    p.write_text(text if text is not None else
+                 "".join(f"{k}={v}\n" for k, v in d.items() if v is not None))
+    return load_config(p, INSTALLED)
+
+
+def test_minimal_valid(tmp_path):
+    cfg, warns = load(tmp_path)
+    assert cfg.baseline == "02"
+    assert cfg.mission_phase == "INTERFEROMETRIC"
+    assert cfg.desired_output == "FH"
+    assert cfg.keep_l1c is False and cfg.max_download_gb == 500.0
+    assert warns == []
+
+
+def test_windows_file(tmp_path):
+    lines = ["# c", "", "aoi = " + POLY, 'bps_version = "4.4.5"', "mission_phase=INT",
+             "desired_output=FH", "token=abc==def", "baseline=02", "global_coverage=1"]
+    p = tmp_path / "w.properties"
+    p.write_bytes(b"\xef\xbb\xbf" + "\r\n".join(lines).encode() + b"\r\n")
+    cfg, _ = load_config(p, INSTALLED)
+    assert cfg.token == "abc==def" and cfg.bps_version == "4.4.5"
+
+
+@pytest.mark.parametrize("over", [
+    {"bps_version": "4.5.0"}, {"mission_phase": "X"}, {"desired_output": "XX"},
+    {"global_coverage": "0"}, {"baseline": "abc"}, {"aoi": None},
+    {"aoi": "POINT(1 1)"}, {"aoi": "garbage"}, {"token": None},
+])
+def test_errors_never_contain_token(tmp_path, over):
+    with pytest.raises(InputError) as e:
+        load(tmp_path, **over)
+    assert "SECRET123" not in str(e.value)
+
+
+def test_malformed_token_line_hides_token(tmp_path):
+    with pytest.raises(InputError) as e:
+        load(tmp_path, text="SECRET123\n")
+    assert "SECRET123" not in str(e.value)
+
+
+def test_version_error_lists_installed(tmp_path):
+    with pytest.raises(InputError, match="4.4.2, 4.4.3, 4.4.4, 4.4.5"):
+        load(tmp_path, bps_version="4.5.0")
+
+
+def test_fd_rules(tmp_path):
+    with pytest.raises(InputError, match="INTERFEROMETRIC"):
+        load(tmp_path, desired_output="FD", mission_phase="TOM", global_coverage="2")
+    with pytest.raises(InputError, match="2 or more"):
+        load(tmp_path, desired_output="FD", global_coverage="1")
+    load(tmp_path, desired_output="FD", global_coverage="2")
+
+
+def test_swapped_latlon(tmp_path):
+    with pytest.raises(InputError, match="lon lat"):
+        load(tmp_path, aoi="POLYGON((-3.4 -148.6, -3.3 -148.6, -3.3 -148.5, -3.4 -148.6))")
+
+
+def test_invalid_polygon_repaired(tmp_path):
+    cfg, warns = load(tmp_path, aoi="POLYGON((0 0, 1 1, 1 0, 0 1, 0 0))")
+    assert cfg.aoi.is_valid
+    assert any("repaired" in w for w in warns)
+
+
+def test_unknown_and_iono_keys_warn(tmp_path):
+    _, warns = load(tmp_path, text="".join(f"{k}={v}\n" for k, v in BASE.items())
+                    + "foo=1\niono_correction=true\n")
+    assert len(warns) == 2
+
+
+def test_public_dict_has_no_token(tmp_path):
+    cfg, _ = load(tmp_path)
+    d = cfg.public_dict()
+    assert "token" not in d and d["aoi"].startswith("POLYGON")
+    assert "SECRET123" not in repr(cfg)
+
+
+def test_template_roundtrip(tmp_path):
+    p = tmp_path / "t.properties"
+    write_template(p)
+    text = p.read_text()
+    assert all(f in text for f in Config.__dataclass_fields__)
+    p.write_text(text.replace("token=\n", "token=x\n"))
+    cfg, _ = load_config(p, INSTALLED)
+    assert aoi_tiles(cfg.aoi)[0] == ["S04W049"]  # Amazon: BIOMASS does not image Europe or N. America
+
+
+def test_token_shaped_text_never_echoed(tmp_path):
+    base = "".join(f"{k}={v}\n" for k, v in BASE.items())
+    _, warns = load(tmp_path, text=base + "SECRET123==abc\n")
+    assert len(warns) == 1 and "SECRET123" not in warns[0] and "line 8" in warns[0]
+    with pytest.raises(InputError) as e:
+        load(tmp_path, bps_version="SECRET123")
+    assert "SECRET123" not in str(e.value)

@@ -1,0 +1,237 @@
+[
+ {
+  "type": "Feature",
+  "id": "BIO_S1_STA__1S_20170101T060307_20170101T060332_I_G03_M03_C03_T000_F003_05_D4XNNT",
+  "collection": "BiomassLevel1c",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      20,
+      10
+     ],
+     [
+      21.5,
+      10
+     ],
+     [
+      21.5,
+      11
+     ],
+     [
+      20,
+      11
+     ],
+     [
+      20,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "S1_STA__1S",
+   "eofeos:stack_id": "STK_AB",
+   "eofeos:mission_phase": "INTERFEROMETRIC",
+   "eofeos:global_coverage_id": "2",
+   "version": "05",
+   "start_datetime": "2017-01-01T06:03:07Z",
+   "end_datetime": "2017-01-01T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_S1_STA__1S_20170101T060307_20170101T060332_I_G03_M03_C03_T000_F003_05_D4XNNT.zip",
+    "file:size": 1001
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_S1_STA__1S_20170101T060307_20170101T060332_I_G03_M03_C03_T000_F003_05_D4XNNU",
+  "collection": "BiomassLevel1c",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      20,
+      10
+     ],
+     [
+      21.5,
+      10
+     ],
+     [
+      21.5,
+      11
+     ],
+     [
+      20,
+      11
+     ],
+     [
+      20,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "S1_STA__1S",
+   "eofeos:stack_id": "STK_AB",
+   "eofeos:mission_phase": "INTERFEROMETRIC",
+   "eofeos:global_coverage_id": "2",
+   "version": "05",
+   "start_datetime": "2017-01-01T06:03:07Z",
+   "end_datetime": "2017-01-01T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_S1_STA__1S_20170101T060307_20170101T060332_I_G03_M03_C03_T000_F003_05_D4XNNU.zip",
+    "file:size": 1001
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_S1_STA__1S_20170102T060307_20170102T060332_I_G03_M03_C03_T000_F003_05_D4XNNT",
+  "collection": "BiomassLevel1c",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      20,
+      10
+     ],
+     [
+      21.5,
+      10
+     ],
+     [
+      21.5,
+      11
+     ],
+     [
+      20,
+      11
+     ],
+     [
+      20,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "S1_STA__1S",
+   "eofeos:stack_id": "STK_AB",
+   "eofeos:mission_phase": "INTERFEROMETRIC",
+   "eofeos:global_coverage_id": "2",
+   "version": "05",
+   "start_datetime": "2017-01-02T06:03:07Z",
+   "end_datetime": "2017-01-02T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_S1_STA__1S_20170102T060307_20170102T060332_I_G03_M03_C03_T000_F003_05_D4XNNT.zip",
+    "file:size": 1002
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_S1_STA__1S_20170103T060307_20170103T060332_I_G03_M03_C03_T000_F003_05_D4XNNT",
+  "collection": "BiomassLevel1c",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      21.2,
+      10
+     ],
+     [
+      22,
+      10
+     ],
+     [
+      22,
+      11
+     ],
+     [
+      21.2,
+      11
+     ],
+     [
+      21.2,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "S1_STA__1S",
+   "eofeos:stack_id": "STK_AB",
+   "eofeos:mission_phase": "INTERFEROMETRIC",
+   "eofeos:global_coverage_id": "2",
+   "version": "05",
+   "start_datetime": "2017-01-03T06:03:07Z",
+   "end_datetime": "2017-01-03T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_S1_STA__1S_20170103T060307_20170103T060332_I_G03_M03_C03_T000_F003_05_D4XNNT.zip",
+    "file:size": 1003
+   }
+  }
+ },
+ {
+  "type": "Feature",
+  "id": "BIO_S1_STA__1S_20170101T060307_20170101T060332_I_G03_M03_C03_T000_F003_05_D4XNNT",
+  "collection": "BiomassLevel1c",
+  "geometry": {
+   "type": "Polygon",
+   "coordinates": [
+    [
+     [
+      30,
+      10
+     ],
+     [
+      31,
+      10
+     ],
+     [
+      31,
+      11
+     ],
+     [
+      30,
+      11
+     ],
+     [
+      30,
+      10
+     ]
+    ]
+   ]
+  },
+  "properties": {
+   "product:type": "S1_STA__1S",
+   "eofeos:stack_id": "STK_SMALL",
+   "eofeos:mission_phase": "INTERFEROMETRIC",
+   "eofeos:global_coverage_id": "2",
+   "version": "05",
+   "start_datetime": "2017-01-01T06:03:07Z",
+   "end_datetime": "2017-01-01T06:03:32Z"
+  },
+  "assets": {
+   "product": {
+    "href": "https://example.test/BIO_S1_STA__1S_20170101T060307_20170101T060332_I_G03_M03_C03_T000_F003_05_D4XNNT.zip",
+    "file:size": 1001
+   }
+  }
+ }
+]

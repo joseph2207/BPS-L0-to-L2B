@@ -1,0 +1,91 @@
+"""Quick checks before any download: resources, memory, CPU, writable dirs."""
+import errno
+import math
+import os
+from pathlib import Path
+
+
+class PreflightError(Exception):
+    pass
+
+
+def find_resources(kind, roots):
+    names = ["FNF", "LCM", "CAL_AB"] if kind == "AGB" else ["FNF"]
+    for root in roots:
+        root = Path(root)
+        if all((root / n).is_dir() for n in names):
+            return {n: root / n for n in names}
+    layout = "\n".join(f"  bps-resources/{n}" for n in names)
+    raise PreflightError(
+        "Resource folders not found. Looked in: " + ", ".join(str(r) for r in roots)
+        + f"\nExpected layout:\n{layout}\n"
+        "Mount it with: -v /path/to/bps-resources:/home/worker/resources:ro")
+
+
+def _read(path):
+    try:
+        return Path(path).read_text().strip()
+    except OSError:
+        return None
+
+
+def memory_gb(root=Path("/")):
+    root = Path(root)
+    total = None
+    meminfo = _read(root / "proc/meminfo")
+    for line in (meminfo or "").splitlines():
+        if line.startswith("MemTotal:"):
+            total = int(line.split()[1]) * 1024
+    limits = [total] if total else []
+    for f in ("sys/fs/cgroup/memory.max", "sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        v = _read(root / f)
+        if v and v.isdigit():
+            n = int(v)
+            # v1 reports a huge number when unlimited
+            if total is None or n <= total:
+                limits.append(n)
+    if not limits:
+        raise PreflightError("Cannot determine available memory")
+    return min(limits) / 2**30
+
+
+def cpus(root=Path("/")):
+    n = len(os.sched_getaffinity(0))
+    v = _read(Path(root) / "sys/fs/cgroup/cpu.max")
+    if v:
+        quota, period = v.split()[:2]
+        if quota != "max":
+            n = min(n, math.ceil(int(quota) / int(period)))
+    return max(1, n)
+
+
+SLACK = 0.95  # the container sees a little less than Docker's memory setting
+
+
+def check_memory(kind, gb):
+    if gb < 20 * SLACK:
+        raise PreflightError(
+            f"Docker has only {gb:.1f} GB of memory; BPS needs at least 20 GB.\n"
+            "Mac: Docker Desktop > Settings > Resources > Memory.\n"
+            "Windows: set memory= in %UserProfile%\\.wslconfig, then run: wsl --shutdown")
+    ref = 64 if kind == "AGB" else 30
+    if gb < ref * SLACK:
+        return [f"Memory is {gb:.1f} GB; {ref} GB is recommended for {kind}. The run continues."]
+    return []
+
+
+def check_writable(*dirs):
+    for d in dirs:
+        d = Path(d)
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / ".write_probe"
+            probe.write_text("")
+            probe.unlink()
+        except OSError as e:
+            if e.errno == errno.EROFS:
+                hint = "Remove :ro from the my-run mount (-v ...:/home/worker/workDir)."
+            else:
+                hint = ('On Linux add --user "$(id -u):$(id -g)" to docker run, '
+                        "and create my-run yourself before docker run.")
+            raise PreflightError(f"Folder {d} is not writable ({e.strerror}). {hint}") from None

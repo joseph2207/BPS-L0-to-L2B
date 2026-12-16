@@ -1,0 +1,186 @@
+"""Command line: python -m bpsrun [run|versions|plan|check]."""
+from __future__ import annotations
+
+import errno
+import logging
+import os
+import signal
+import sys
+import traceback
+from datetime import datetime, timezone
+from pathlib import Path
+
+from bpsrun import catalogue, download, plan as plan_mod, preflight, runner, versions
+from bpsrun.auth import AuthError, Token
+from bpsrun.config import InputError, load_config, write_template
+
+KNOWN = (InputError, preflight.PreflightError, AuthError, plan_mod.PlanError,
+         catalogue.CatalogueError, download.DownloadError, runner.RunError)
+COMMANDS = ("run", "versions", "plan", "check")
+
+
+class _Terse(logging.Formatter):
+    def formatException(self, ei):  # tracebacks go to run.log only
+        return ""
+
+
+def _hard_exit(code: int):
+    # the runner's prefetch thread is not a daemon: a normal return would wait for it
+    logging.shutdown()
+    os._exit(code)
+
+
+def _on_sigterm(signum, frame):
+    raise KeyboardInterrupt
+
+
+def _setup_log(out_dir: Path) -> logging.Logger:
+    log = logging.getLogger("bpsrun")
+    log.setLevel(logging.INFO)
+    for h in log.handlers[:]:
+        log.removeHandler(h)
+        h.close()
+    out = logging.StreamHandler(sys.stdout)
+    out.setFormatter(_Terse("%(message)s"))
+    log.addHandler(out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    f = logging.FileHandler(out_dir / "run.log", encoding="utf-8")
+    f.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    log.addHandler(f)
+    with open(out_dir / "run.log", "a", encoding="utf-8") as h:
+        h.write(f"----- run {datetime.now(timezone.utc).isoformat(timespec='seconds')} -----\n")
+    return log
+
+
+def _cleanup(in_dir: Path) -> None:
+    for d in (in_dir / "AUX", in_dir / "L2A_PREV", *sorted((in_dir / "L1C").glob("*"))):
+        download.cleanup_partial(d)
+
+
+def _table(rep: dict) -> str:
+    rows = []
+    for t in rep["targets"]:
+        rows.append(f"{t['kind']} {t['id']}: {t['status']}")
+        rows += [f"    {p['path'] if isinstance(p, dict) else p}" for p in t["products"]]
+        if t["message"]:
+            rows.append(f"    {t['message']}")
+    return "\n".join(rows)
+
+
+def _versions_table(m: dict) -> str:
+    return "\n".join(f"{v}  {i['tag']}  {i['bin']}" for v, i in m["versions"].items())
+
+
+def _run(cmd: str, env, log_holder: list) -> int:
+    work = Path(env.get("WORK_DIR", "/home/worker/workDir"))
+    in_dir = Path(env.get("IN_DIR") or work / "inDir")
+    out_dir = Path(env.get("OUT_DIR") or work / "outDir")
+    props = Path(env.get("WPS_PROPS") or work / "WPS-INPUT.properties")
+    res_roots = [Path(env.get("RESOURCES_DIR", "/home/worker/resources")), work / "resources"]
+    try:
+        manifest = versions.load_manifest()
+    except (OSError, ValueError):
+        raise InputError("The BPS version manifest is missing; this image is broken.") from None
+    if cmd == "versions":
+        print(_versions_table(manifest))
+        return 0
+    if props.is_dir():
+        raise InputError(
+            f"{props} is a folder, probably created by Docker because the file did not exist "
+            "when it was mounted. Delete that folder and mount the whole run folder "
+            '(-v "$PWD/my-run:/home/worker/workDir"), not the file.')
+    if not props.is_file():
+        preflight.check_writable(props.parent)
+        write_template(props)
+        print(f"No input file found. A template was written to {props} "
+              "(my-run/WPS-INPUT.properties on your computer; if it is not there, "
+              "the -v ...:/home/worker/workDir line is missing).\n"
+              "Fill in aoi, token, baseline and global_coverage (check the other lines), "
+              "then run again.")
+        return 1
+
+    cfg, warns = load_config(props, list(manifest["versions"]))
+    v = cfg.bps_version
+    info = manifest["versions"].get(v)
+    if not info or not Path(info["bin"]).is_dir() or info["tag"] != versions.tag_for(v):
+        raise InputError(f"BPS {v} is not installed correctly in this image.")
+    preflight.check_writable(in_dir, out_dir)
+    log = log_holder[0] = _setup_log(out_dir)
+    resources = preflight.find_resources("AGB" if cfg.desired_output == "AGB" else "FH", res_roots)
+    gb = preflight.memory_gb()
+    warns += preflight.check_memory(cfg.desired_output, gb)
+    cpu = preflight.cpus()
+
+    image = manifest.get("image", {})
+    log.info("bpsrun: BPS %s, tag %s, image %s (%s)", v, info["tag"],
+             image.get("tag"), image.get("commit"))
+    log.info("Inputs: %s", cfg.public_dict())
+    for w in warns:
+        log.info("Warning: %s", w)
+    token = Token(cfg.token)
+    token.bearer()  # fail fast on a bad token
+    if cmd == "check":
+        log.info("Checks passed.")
+        return 0
+
+    plan, reused = plan_mod.load_or_build(cfg, out_dir)
+    log.info("%s plan:\n%s", "Saved" if reused else "New", plan_mod.format_plan(plan))
+    plan_mod.check_limits(plan, cfg, in_dir, out_dir)
+    if cmd == "plan" or cfg.plan_only:
+        log.info("Plan written to %s. Nothing was downloaded.", out_dir / "plan.json")
+        return 0
+
+    _cleanup(in_dir)
+    ctx = runner.Context(cfg=cfg, plan=plan, in_dir=in_dir, out_dir=out_dir, resources=resources,
+                         bin_dir=Path(info["bin"]), tag=info["tag"], cpu=cpu,
+                         ram_mb=int(gb * 1024 * runner.RAM_SHARE), token=token, log=log)
+    rep = runner.run_all(ctx)
+    log.info("Results:\n%s", _table(rep))
+    if all(t["status"] == "no_data" for t in rep["targets"]):
+        log.info("No product was made: every tile is no_data.")
+    return runner.exit_code(rep)
+
+
+def _say(holder: list, msg: str) -> None:
+    (holder[0].info if holder[0] else print)(msg)
+
+
+def main(argv: list[str] | None = None, env=os.environ) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    cmd = args[0] if args else "run"
+    if cmd not in COMMANDS:
+        print(f"Unknown command '{cmd}'. Use one of: {', '.join(COMMANDS)}.")
+        return 1
+    old = signal.signal(signal.SIGTERM, _on_sigterm)
+    holder: list = [None]
+    try:
+        return _run(cmd, env, holder)
+    except KeyboardInterrupt:
+        _say(holder, "Stopped. Rerun the same command to continue.")
+        work = Path(env.get("WORK_DIR", "/home/worker/workDir"))
+        _cleanup(Path(env.get("IN_DIR") or work / "inDir"))
+        _hard_exit(130)
+    except KNOWN as e:
+        _say(holder, str(e))
+        return 1
+    except Exception as e:
+        if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
+            # printed, not logged: run.log may be on the full disk; _hard_exit skips the prefetch thread
+            where = f" (writing {e.filename})" if e.filename else ""
+            print(f"The disk is full{where}. Free space or move my-run to a bigger disk, "
+                  "then run the same command again; finished work is kept.")
+            _hard_exit(1)
+        if holder[0]:
+            holder[0].exception("Unexpected error")
+            print("Unexpected error, see outDir/run.log")
+        else:  # no run.log yet: say what happened and keep the traceback on stderr
+            detail = f"{e.strerror}: {e.filename}" if isinstance(e, OSError) and e.strerror else str(e)
+            print(f"Unexpected error: {type(e).__name__}: {detail}")
+            traceback.print_exc()
+        return 1
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
