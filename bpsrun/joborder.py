@@ -70,3 +70,20 @@ def bps_parse(python: Path, kind: str, xml: str) -> str | None:
         return None
     lines = r.stderr.strip().splitlines()
     return lines[-1] if lines else f"exit {r.returncode}"
+
+
+_STA = [f"/in/BIO_S1_STA__1S_20170101T0603{i}7_20170101T060332_I_G03_M03_C03_T000_F003_05_D4XNNT"
+        for i in range(3)]
+
+
+def sample_values(kind: str, tag: str = "04.45", fd: str | None = None) -> dict:
+    """Realistic values for every placeholder of `kind`; used by tests and buildcheck."""
+    v = {k: f"/res/{k}" for k in PLACEHOLDERS[kind]}
+    v.update(VERSION=tag, CPU_CORES="4", RAM_MB="30720", BASELINE="02",
+             OUTPUT_DIR="/out", TILE_ID="N05W061", CENTRAL_TILE_ID="N05W061")
+    for k in ("LIST_OF_STA_FILES", "LIST_OF_L2A_FILES", "LIST_OF_L2A_GN_FILES"):
+        if k in v:
+            v[k] = _STA
+    if kind == "L2A":
+        v.update(TYPE_STA1S="S1_STA__1S", PREVIOUS_FD_INPUT=fd_input_block(fd))
+    return v
