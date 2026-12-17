@@ -173,11 +173,15 @@ def test_disk_full_is_plain(env, monkeypatch, capsys, code):
         raise SystemExit(c)
     monkeypatch.setattr(plan_mod, "load_or_build", full)
     monkeypatch.setattr(cli, "_hard_exit", hard)  # the prefetch thread must not hold the exit
+    l1c = env["work"] / "inDir" / "L1C" / "STACK_A"
+    l1c.mkdir(parents=True)
+    (l1c / "x.zip").write_text("x")
     with pytest.raises(SystemExit) as e:
         go(env)
     out = capsys.readouterr().out
     assert e.value.code == 1 and "Unexpected" not in out
     assert "The disk is full (writing /w/inDir/L1C/x.zip.part)" in out and "finished work is kept" in out
+    assert (l1c / "x.zip").is_file()  # locally the downloads are kept for the rerun
 
 
 def test_resources_in_work_folder(env):
@@ -236,3 +240,53 @@ def test_no_export_without_switch(env, monkeypatch, srv):
     assert go(env) == 0
     out = env["work"] / "outDir"
     assert not (out / "products").exists() and not (out / "report").exists()
+
+
+def test_intellect_bad_input_reason_is_saved(env):
+    env["INTELLECT_OUTPUTS"] = "1"
+    assert go(env, props=PROPS.replace("POLYGON((-60.5", "POLYGON((x")) == 1
+    out = env["work"] / "outDir"
+    assert "aoi is not valid WKT" in (out / "report" / "run.log").read_text()
+    assert not any("SECRET123" in f.read_text(errors="ignore") for f in out.rglob("*") if f.is_file())
+
+
+def test_intellect_no_saved_message_without_log(env, capsys):
+    env["INTELLECT_OUTPUTS"] = "1"
+    (env["work"] / "outDir").mkdir()  # the platform may create it before the job starts
+    assert go(env, props=None) == 1
+    assert "Saved" not in capsys.readouterr().out
+
+
+def test_intellect_export_error_is_in_report_log(env, monkeypatch, srv):
+    def full(folder, dest):
+        raise OSError(errno.ENOSPC, "No space left on device", str(dest))
+    monkeypatch.setattr("bpsrun.intellect._zip_folder", full)
+    with_plan(env, monkeypatch, make_plan(srv))
+    env["INTELLECT_OUTPUTS"] = "1"
+    assert go(env) == 0
+    log = (env["work"] / "outDir" / "report" / "run.log").read_text()
+    assert "Could not save the Intellect outputs: [Errno 28] No space left on device" in log
+
+
+def test_intellect_disk_full_saves_report(env, monkeypatch):
+    l1c = env["work"] / "inDir" / "L1C" / "STACK_A"
+    l1c.mkdir(parents=True)
+    (l1c / "x.zip").write_text("x")
+    log = env["work"] / "outDir" / "report" / "run.log"
+    seen = {}
+
+    def full(cfg, out_dir):
+        raise OSError(errno.ENOSPC, "No space left on device", "/w/inDir/L1C/x.zip.part")
+
+    def hard(c):  # the real os._exit skips the finally: look before the process would end
+        seen["log"] = log.read_text() if log.is_file() else ""
+        seen["l1c"] = l1c.exists()
+        raise SystemExit(c)
+    monkeypatch.setattr(plan_mod, "load_or_build", full)
+    monkeypatch.setattr(cli, "_hard_exit", hard)
+    env["INTELLECT_OUTPUTS"] = "1"
+    with pytest.raises(SystemExit) as e:
+        go(env)
+    assert e.value.code == 1 and not seen["l1c"]  # the job's folder is thrown away: room for the report
+    assert "The disk is full (writing /w/inDir/L1C/x.zip.part)" in seen["log"]
+    assert "finished work is kept" not in seen["log"]

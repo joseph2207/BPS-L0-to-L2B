@@ -284,12 +284,14 @@ On ESA MAAP Processing (Insula Intellect) the image runs as a processing service
 | `desired_output` | enum | FH, FD, AGB (FH) | yes |
 | `token` | string | the user's MAAP offline token | yes |
 | `baseline` | string | two digits (02) | yes |
-| `global_coverage` | number | 1 or more (1) | yes |
+| `global_coverage` | string | a whole number, 1 or more (1) | yes |
 | `plan_only` | enum | false, true (false) | no |
 | `max_download_gb` | number | (500) | no |
 
+`global_coverage` is a string input, like `baseline`, so the job gets exactly what the user typed (a number input could arrive as `1.0`, which is not accepted).
+
 4. Add two outputs, both with the format "Any other format": `products` (one zip per L2B product) and `report` (`run_report.json`, `plan.json`, `run.log` and the BPS logs).
-5. Under **Required resources**, set Memory to 32 GB or more for FH and FD, and 64 GB for AGB. Set Storage to what a `plan_only=true` run reports as the disk needed.
+5. Under **Required resources**, set Memory and Storage. Both are set once for the service and apply to every job. Memory: 64 GB covers FH, FD and AGB; with 32 GB, FH and FD run normally and an AGB job runs with a low-memory warning. Storage must hold the disk needed that a `plan_only=true` job reports in `run.log` (it is there even when that job stops because the disk is too small), plus room for the products, which stay in the work folder and are zipped once more at the end of the job. Size it for the largest area your users will process.
 6. The BPS resource folders must be in the job's work folder: `/home/worker/workDir/fnf`, and for AGB also `lcm` and `cal_ab`. Upper or lower case both work.
 7. Click **Build**. It downloads the published image, so it takes a minute or two. If it stops because it cannot download `ghcr.io/joseph2207/bps-multiversion`, the Intellect builder cannot reach GitHub's registry: contact the maintainer.
 
@@ -300,6 +302,8 @@ To move the service to a new release, change the tag in the service's `ARG BASE_
 1. Open the service, draw your area on the map and fill in the form. Paste your MAAP offline token (see "Get your MAAP token").
 2. For a new area, run once with `plan_only=true`. Nothing is downloaded, and `run.log` in the `report` output lists the tiles, the stacks, the GB to download and the disk and memory needed.
 3. Run again with `plan_only=false`. The `products` output has one zip per L2B product. The `report` output has `run_report.json` (the status of each tile) and the logs.
+
+If a job fails, the reason is at the end of `run.log` in the `report` output.
 
 The token is a job input like the others, so it is saved with the job. It is never written to the outputs.
 
