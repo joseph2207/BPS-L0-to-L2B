@@ -103,3 +103,10 @@ def test_not_writable_says_why(tmp_path, monkeypatch, err, hint):
         check_writable(tmp_path / "w")
     msg = str(e.value)
     assert f"Folder {tmp_path / 'w'} is not writable ({os.strerror(err)})" in msg and hint in msg
+
+
+def test_resources_lower_and_mixed_case(tmp_path):
+    for n in ("fnf", "Lcm", "cal_ab"):
+        (tmp_path / n).mkdir()
+    assert find_resources("AGB", [tmp_path / "none", tmp_path]) == {
+        "FNF": tmp_path / "fnf", "LCM": tmp_path / "Lcm", "CAL_AB": tmp_path / "cal_ab"}

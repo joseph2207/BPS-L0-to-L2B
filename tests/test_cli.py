@@ -178,3 +178,9 @@ def test_disk_full_is_plain(env, monkeypatch, capsys, code):
     out = capsys.readouterr().out
     assert e.value.code == 1 and "Unexpected" not in out
     assert "The disk is full (writing /w/inDir/L1C/x.zip.part)" in out and "finished work is kept" in out
+
+
+def test_resources_in_work_folder(env):
+    # Intellect keeps the resources in the work folder itself, in lower case (work/fnf)
+    (env["work"] / "resources" / "FNF").rename(env["work"] / "fnf")
+    assert go(env, "check") == 0

@@ -76,7 +76,7 @@ def _run(cmd: str, env, log_holder: list) -> int:
     in_dir = Path(env.get("IN_DIR") or work / "inDir")
     out_dir = Path(env.get("OUT_DIR") or work / "outDir")
     props = Path(env.get("WPS_PROPS") or work / "WPS-INPUT.properties")
-    res_roots = [Path(env.get("RESOURCES_DIR", "/home/worker/resources")), work / "resources"]
+    res_roots = [Path(env.get("RESOURCES_DIR", "/home/worker/resources")), work / "resources", work]
     try:
         manifest = versions.load_manifest()
     except (OSError, ValueError):
