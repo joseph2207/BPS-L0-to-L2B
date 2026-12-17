@@ -246,7 +246,7 @@ def aux_error(python: Path, kind: str, product: Path) -> str | None:
 
 def _aux(ctx: Context, kind: str) -> dict:
     """The best AUX file of this kind that the chosen BPS version can read. Every AUX format
-    changed in BPS 4.5.0, so BPS 4.4.x cannot read the files made for 4.5.0 and later."""
+    changed in BPS 4.5.0: BPS 4.4.x cannot read the files made for 4.5.0, and 4.5.0 cannot read older ones."""
     dest, v, cands = ctx.in_dir / "AUX", ctx.cfg.bps_version, ctx.plan["aux_candidates"][kind]
     for i, p in enumerate(cands):
         try:

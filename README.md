@@ -1,6 +1,6 @@
 # BPS multi-version: Biomass L2B maps from a polygon
 
-This Docker image turns a polygon and a few settings into ESA BIOMASS **L2B** products on your own computer: forest height (FH), forest disturbance (FD) or above-ground biomass (AGB). It has BPS 4.4.2, 4.4.3, 4.4.4 and 4.4.5 inside. You pick one version per run.
+This Docker image turns a polygon and a few settings into ESA BIOMASS **L2B** products on your own computer: forest height (FH), forest disturbance (FD) or above-ground biomass (AGB). It has BPS 4.4.2, 4.4.3, 4.4.4, 4.4.5 and 4.5.0 inside. You pick one version per run.
 
 You do not need to know BPS, conda or JobOrder files. You write one small text file and run one command. The image finds and downloads the data from the MAAP catalogue, runs BPS, and writes the results to a folder on your computer.
 
@@ -46,7 +46,7 @@ To see which BPS versions are inside, and the tag each one enforces:
 docker run --rm ghcr.io/joseph2207/bps-multiversion versions
 ```
 
-You should see four lines, one per version, such as `4.4.5  04.45  ...`. Each line ends with the fixes the image adds to that version (see [BPS fixes in this image](#bps-fixes-in-this-image)).
+You should see five lines, one per version, such as `4.4.5  04.45  ...`. The 4.4.x lines end with the fixes the image adds to that version (see [BPS fixes in this image](#bps-fixes-in-this-image)).
 
 ### 3. Make your two folders
 
@@ -143,11 +143,11 @@ Each line is `key=value`. Lines starting with `#` are comments. Quotes, spaces a
 | Key | Required | Example | What it means |
 |---|---|---|---|
 | `aoi` | yes | `POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))` | Your area, as WKT Polygon or MultiPolygon. Order is **lon lat** (EPSG:4326). A self-intersecting polygon is repaired and the run says so. BIOMASS does not acquire over Europe and North America. |
-| `bps_version` | yes | `4.4.5` | `4.4.2`, `4.4.3`, `4.4.4` or `4.4.5`. |
+| `bps_version` | yes | `4.4.5` | `4.4.2`, `4.4.3`, `4.4.4`, `4.4.5` or `4.5.0`. 4.5.0 is the newest. It reads only the AUX files made for it, and 4.4.x read only the older ones (see `baseline`). |
 | `mission_phase` | yes | `INTERFEROMETRIC` | `TOMOGRAPHIC` or `INTERFEROMETRIC` (`TOM` and `INT` also work). |
 | `desired_output` | yes | `FH` | `FH`, `FD` or `AGB`. FD needs INTERFEROMETRIC. |
 | `token` | yes | `<paste your MAAP token here>` | Your MAAP offline token. |
-| `baseline` | yes | `02` | One or two digits. `2` becomes `02`. The L1C products must have this baseline. For the AUX files, the newest one with this baseline is used, or the newest of another baseline if there is none (`run.log` says so). If the chosen BPS version cannot read that file (BPS 4.4.x cannot read AUX files made for BPS 4.5.0), the run uses the next newest one it can read, and `run.log` says which. |
+| `baseline` | yes | `02` | One or two digits. `2` becomes `02`. The L1C products must have this baseline. For the AUX files, the newest one with this baseline is used, or the newest of another baseline if there is none (`run.log` says so). If the chosen BPS version cannot read that file (BPS 4.4.x cannot read AUX files made for BPS 4.5.0, and 4.5.0 cannot read older ones), the run uses the next newest one it can read, and `run.log` says which. |
 | `global_coverage` | yes | `2` | Whole number, 1 or more. FD needs 2 or more, because it compares with the coverage before. |
 | `plan_only` | no | `false` | `true` prints the plan and stops. Nothing is downloaded. |
 | `keep_l1c` | no | `false` | `false` deletes each stack's L1C download once its L2A is done, to save disk. Rerunning with another BPS version then downloads again. `true` keeps it. |
@@ -232,7 +232,7 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 
 ## BPS fixes in this image
 
-BPS 4.4.2 to 4.4.5 stop at the very end of L2B FH and L2B FD when a tile has more than one L2A input, which is almost always the case. The error in the L2B log is `could not broadcast input array from shape (601,601,18) into shape (601,601)` (18 is the number of inputs). ESA fixed this in BPS 4.5.0.
+BPS 4.4.2 to 4.4.5 stop at the very end of L2B FH and L2B FD when a tile has more than one L2A input, which is almost always the case. The error in the L2B log is `could not broadcast input array from shape (601,601,18) into shape (601,601)` (18 is the number of inputs). ESA fixed this in BPS 4.5.0, which the image runs as ESA released it.
 
 When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x versions. Only the mask that makes the quick-look PNGs transparent outside the data changes: a pixel is now shown when any input covers it. The measurement and annotation files are made by the unchanged 4.4.x code. `versions`, `run.log` and `run_report.json` list the fixes of the chosen version. The code is in `bpsrun/bpsfixes.py`.
 
@@ -254,7 +254,7 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `The area of interest covers no BPS tile` | The grid covers latitude -70 to 70. Use an area inside it. |
 | `No INTERFEROMETRIC stacks found for global_coverage ... and baseline ... over the area of interest.` | There is no data for that phase, coverage and baseline here. Try other values. |
 | `No ... AUX file found in the catalogue.` | The MAAP catalogue has no AUX file of that type. Try again later. |
-| `BPS X cannot read any AUX_... file in the catalogue ...` | Usually all AUX files of that type are made for a newer BPS version. `run.log` gives BPS's reason for each file. The image needs a newer BPS version: tell the maintainer. |
+| `BPS X cannot read any AUX_... file in the catalogue ...` | Usually all AUX files of that type are made for another BPS version. `run.log` gives BPS's reason for each file. With 4.4.x, try `bps_version=4.5.0`. Otherwise the image needs a newer BPS version: tell the maintainer. |
 | `No previous FD found for any stack` | FD needs finished FD products from the coverage before. Check `global_coverage`. |
 | `The run needs to download X GB, more than max_download_gb=500.` | Choose a smaller area, or raise `max_download_gb`. |
 | `Not enough disk space: X GB needed, Y GB free on the input folder.` | Free space, or move `my-run/` to a bigger disk. |
@@ -286,7 +286,7 @@ On ESA MAAP Processing (Insula Intellect) the image runs as a processing service
 | ID | Type | Values (default) | Required |
 |---|---|---|---|
 | `aoi` | AOI | polygon drawn on the map | yes |
-| `bps_version` | enum | 4.4.2, 4.4.3, 4.4.4, 4.4.5 (4.4.5) | yes |
+| `bps_version` | enum | 4.4.2, 4.4.3, 4.4.4, 4.4.5, 4.5.0 (4.4.5) | yes |
 | `mission_phase` | enum | INTERFEROMETRIC, TOMOGRAPHIC (INTERFEROMETRIC) | yes |
 | `desired_output` | enum | FH, FD, AGB (FH) | yes |
 | `token` | string | the user's MAAP offline token | yes |
@@ -332,21 +332,21 @@ Needs `micromamba` and internet. From the repository root:
 python scripts/lock.py --micromamba /path/to/micromamba
 ```
 
-It rewrites `locks/*.lock` for every env and both platforms, and stops if a package has no URL or md5. Commit the changed files.
+It rewrites `locks/*.lock` for every env and both platforms (or only the envs named after `--only`), and stops if a package has no URL or md5. Commit the changed files.
 
-### Add a BPS version (for example 4.4.6)
+### Add a BPS version (for example 4.5.1)
 
 Add the number everywhere the versions are listed:
 
-1. `scripts/lock.py`: the `VERSIONS` list. Then regenerate the locks (above). The tag rule `vM.m.p -> 0M.mp` in `bpsrun/versions.py` needs no change (4.4.6 gives `04.46`).
+1. `scripts/lock.py`: the `VERSIONS` list. Then lock only the new env, so the other envs stay as they are: `python scripts/lock.py --micromamba /path/to/micromamba --only bps-4.5.1`. The tag rule `vM.m.p -> 0M.mp` in `bpsrun/versions.py` needs no change (4.5.1 gives `04.51`).
 2. `Dockerfile`: the `for e in orchestrator bps-4.4.2 ...` loop, and the `bps.versions` label.
-3. `.github/workflows/image.yml`: the "Four versions listed" step (the version list in the `for v in ...` line, and the count `= 4`).
+3. `.github/workflows/image.yml`: the "Five versions listed" step (its name, the version list in the `for v in ...` line, and the count `= 5`).
 4. `bpsrun/config.py`: the comment lines in `TEMPLATE` (the installed-versions line and the default `bps_version`).
-5. Tests that list the versions (`tests/test_config.py`, `tests/test_versions.py`, `tests/test_cli.py`, `tests/test_joborder.py`), and this README.
+5. Tests that list the versions (`tests/test_config.py`, `tests/test_versions.py`, `tests/test_cli.py`, `tests/test_joborder.py`, `tests/test_auxcheck.py`), and this README.
 
-To find every place, run `grep -rn "4\.4\.5" .` and check each hit.
+To find every place, run `grep -rn "4\.5\.0" .` and check each hit.
 
-The image build runs `bpsrun/buildcheck.py`. It first applies the fixes in `bpsrun/bpsfixes.py` to the versions released before each fix, and stops if a file does not contain the code a fix replaces (then check whether that version still needs the fix). Then it fails unless each processor prints the expected `--version`, the tag the package enforces matches the tag rule, each JobOrder template passes that version's own parser, and BPS's own CRS helper works in the environment the runner gives the processors (`versions.bps_env`: the variables `conda activate` would set; without `PROJ_DATA`, PROJ cannot open its database and no GeoTIFF is written). The user-facing list of versions comes from the manifest this step writes (`/opt/bps/versions.json`), so there is no separate list in the code.
+The image build runs `bpsrun/buildcheck.py`. It first applies the fixes in `bpsrun/bpsfixes.py` to the versions released before each fix, and stops if a file does not contain the code a fix replaces (then check whether that version still needs the fix). Then it fails unless each processor prints the expected `--version`, the tag the package enforces matches the tag rule (4.4.x; 4.5.0 enforces none), each JobOrder template passes that version's own parser, and BPS's own CRS helper works in the environment the runner gives the processors (`versions.bps_env`: the variables `conda activate` would set; without `PROJ_DATA`, PROJ cannot open its database and no GeoTIFF is written). The user-facing list of versions comes from the manifest this step writes (`/opt/bps/versions.json`), so there is no separate list in the code.
 
 ### Build locally
 

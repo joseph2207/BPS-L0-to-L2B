@@ -164,7 +164,7 @@ TEMPLATE = """\
 # Area of interest, WKT in EPSG:4326, coordinates are lon lat
 # (BIOMASS does not acquire over Europe and North America)
 aoi=POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))
-# Installed BPS version: 4.4.2, 4.4.3, 4.4.4 or 4.4.5
+# Installed BPS version: 4.4.2, 4.4.3, 4.4.4, 4.4.5 or 4.5.0
 bps_version=4.4.5
 # TOMOGRAPHIC (TOM) or INTERFEROMETRIC (INT)
 mission_phase=INTERFEROMETRIC

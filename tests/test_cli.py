@@ -73,7 +73,8 @@ def test_missing_props_writes_template(env, capsys):
 def test_versions(env, capsys):
     assert go(env, "versions", props=None) == 0
     out = capsys.readouterr().out
-    assert all(v in out for v in ("4.4.2", "4.4.3", "4.4.4", "4.4.5")) and "04.45" in out
+    assert [line.split()[:2] for line in out.splitlines()] == [
+        ["4.4.2", "04.42"], ["4.4.3", "04.43"], ["4.4.4", "04.44"], ["4.4.5", "04.45"], ["4.5.0", "04.50"]]
 
 
 def test_bad_input_exit1_fast(env, monkeypatch, capsys):

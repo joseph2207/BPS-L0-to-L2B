@@ -64,12 +64,12 @@ jobs:
           docker run --rm --entrypoint /opt/conda/envs/orchestrator/bin/python \
             -v "$PWD/tests:/opt/bps/tests:ro" -w /opt/bps bpsmv:ci \
             -m pytest -q -p no:cacheprovider /opt/bps/tests
-      - name: Four versions listed
+      - name: Five versions listed
         run: |
           out=$(docker run --rm bpsmv:ci versions)
           echo "$out"
-          for v in 4.4.2 4.4.3 4.4.4 4.4.5; do echo "$out" | grep -qF "$v" || { echo "missing $v"; exit 1; }; done
-          [ "$(echo "$out" | grep -oE '4\.4\.[0-9]+' | sort -u | wc -l)" = 4 ]
+          for v in 4.4.2 4.4.3 4.4.4 4.4.5 4.5.0; do echo "$out" | grep -q "^$v " || { echo "missing $v"; exit 1; }; done
+          [ "$(echo "$out" | grep -cE '^[0-9]+\.[0-9]+\.[0-9]+ ')" = 5 ]
       - name: Intellect service image
         # inputs only in FSTEP-WPS-INPUT.properties, resources in workDir/fnf, as on ESA MAAP Processing.
         # The run stops at the memory check (16 GB runners) or at the token exchange, after the inputs file

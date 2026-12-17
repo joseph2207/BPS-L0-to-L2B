@@ -307,13 +307,13 @@ def test_versions_never_mix(tmp_path, srv, stub_bin, keep):
     plan = make_plan(srv)
     l1c = sorted(p["id"] for s in plan["stacks"].values() for p in s["products"])
     reps = {}
-    for v in ("4.4.2", "4.4.5"):
+    for v in ("4.4.2", "4.4.5", "4.5.0"):
         before = len(srv.hits)
         ctx = make_ctx(tmp_path, plan, stub_bin(v), version=v, keep=keep)
         reps[v] = run_all(ctx)
         new = sorted(srv.hits[before:])
     assert new == ([] if keep else l1c)
-    for v, tag in (("4.4.2", "04.42"), ("4.4.5", "04.45")):
+    for v, tag in (("4.4.2", "04.42"), ("4.4.5", "04.45"), ("4.5.0", "04.50")):
         assert reps[v]["tag"] == tag and set(statuses(reps[v]).values()) == {"done"}
         vd = ctx.out_dir / f"v{v}"
         assert all((vd / "L2A" / s / ".complete").exists() for s in plan["stacks"])

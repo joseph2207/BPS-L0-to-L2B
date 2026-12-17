@@ -3,7 +3,7 @@ import pytest
 from bpsrun.config import Config, InputError, load_config, write_template
 from bpsrun.tiles import aoi_tiles
 
-INSTALLED = ["4.4.2", "4.4.3", "4.4.4", "4.4.5"]
+INSTALLED = ["4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.5.0"]
 POLY = "POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))"
 BASE = {
     "aoi": POLY, "bps_version": "4.4.5", "mission_phase": "INT",
@@ -39,7 +39,7 @@ def test_windows_file(tmp_path):
 
 
 @pytest.mark.parametrize("over", [
-    {"bps_version": "4.5.0"}, {"mission_phase": "X"}, {"desired_output": "XX"},
+    {"bps_version": "4.5.1"}, {"mission_phase": "X"}, {"desired_output": "XX"},
     {"global_coverage": "0"}, {"baseline": "abc"}, {"aoi": None},
     {"aoi": "POINT(1 1)"}, {"aoi": "garbage"}, {"token": None},
 ])
@@ -56,8 +56,8 @@ def test_malformed_token_line_hides_token(tmp_path):
 
 
 def test_version_error_lists_installed(tmp_path):
-    with pytest.raises(InputError, match="4.4.2, 4.4.3, 4.4.4, 4.4.5"):
-        load(tmp_path, bps_version="4.5.0")
+    with pytest.raises(InputError, match="4.4.2, 4.4.3, 4.4.4, 4.4.5, 4.5.0"):
+        load(tmp_path, bps_version="4.5.1")
 
 
 def test_fd_rules(tmp_path):

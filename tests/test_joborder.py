@@ -4,7 +4,7 @@ import pytest
 
 from bpsrun.joborder import KINDS, PLACEHOLDERS, bps_parse, fd_input_block, render, sample_values
 
-VERSIONS = {"4.4.2": "04.42", "4.4.3": "04.43", "4.4.4": "04.44", "4.4.5": "04.45"}
+VERSIONS = {"4.4.2": "04.42", "4.4.3": "04.43", "4.4.4": "04.44", "4.4.5": "04.45", "4.5.0": "04.50"}
 
 
 values = sample_values
