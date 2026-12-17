@@ -12,6 +12,7 @@ from bpsrun.config import Config
 UNKNOWN_GB = 0.5  # per product of unknown size
 AUX_TYPES = {"FH": "AUX_PP2_FH", "FD": "AUX_PP2_FD", "AGB": "AUX_PP2_AB"}
 RAM_GB = {"FH": 30, "FD": 30, "AGB": 64}
+SCHEMA = 2  # 2: aux_candidates (plans of another schema are rebuilt)
 
 
 class PlanError(Exception):
@@ -68,11 +69,12 @@ def build_plan(cfg: Config, search=catalogue.search) -> dict:
         raise PlanError("No previous FD found for any stack: check global_coverage "
                         f"({cfg.global_coverage - 1} must have FD products).")
     times = [_utc(p["start"]) for s in stacks.values() for p in s["products"]]
-    aux = {pt: catalogue.select_aux(pt, cfg.baseline, times, search=search)
-           for pt in ("AUX_PP2_2A", AUX_TYPES[out])}
-    plan = {"schema": 1, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
+    cands = {pt: catalogue.aux_candidates(pt, cfg.baseline, times, search=search)
+             for pt in ("AUX_PP2_2A", AUX_TYPES[out])}
+    aux = {pt: c[0] for pt, c in cands.items()}
+    plan = {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
             "aoi_tiles": aoi, "targets": targets, "stacks": stacks, "aux": aux,
-            "skipped_stacks": skipped, "warnings": warnings}
+            "aux_candidates": cands, "skipped_stacks": skipped, "warnings": warnings}
     extra = {p["id"]: p for p in [*aux.values(), *(s["prev_fd"] for s in stacks.values())] if p}
     plan["download_gb"] = (sum(_gb(p) for s in stacks.values() for p in s["products"])
                            + sum(_gb(p) for p in extra.values()))
@@ -84,7 +86,7 @@ def load_or_build(cfg: Config, out_dir: Path, search=catalogue.search) -> tuple[
     if not cfg.refresh_plan and path.is_file():
         try:
             old = json.loads(path.read_text())
-            if old.get("schema") == 1 and old.get("inputs_hash") == inputs_hash(cfg):
+            if old.get("schema") == SCHEMA and old.get("inputs_hash") == inputs_hash(cfg):
                 old["inputs"] = cfg.public_dict()  # inputs outside the hash may differ
                 _write(path, old)
                 return old, True
@@ -168,6 +170,9 @@ def format_plan(plan) -> str:
             s = plan["stacks"][sid]
             L.append(f"  stack {sid} ({s['swath']}): " + ", ".join(p["id"] for p in s["products"]))
     L.append("AUX: " + ", ".join(p["id"] for p in plan["aux"].values()))
+    if older := [p["id"] for c in plan["aux_candidates"].values() for p in c[1:]]:
+        L.append(f"Older AUX files, used in this order if BPS {plan['inputs']['bps_version']} "
+                 "cannot read one above: " + ", ".join(older))
     L.append(f"To download: {plan['download_gb']:.1f} GB")
     L.append(f"Disk needed: {_need_gb(plan, plan['download_gb'], plan['inputs']['keep_l1c']):.1f} GB")
     L.append(f"RAM for {plan['inputs']['desired_output']}: "

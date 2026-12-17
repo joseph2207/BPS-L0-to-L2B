@@ -49,7 +49,7 @@ def test_fh_targets_are_aoi_tiles():
         ("N10E020", "tile", ["STK_AB"]), ("N10E021", "tile", ["STK_AB"])]
     assert p["aoi_tiles"] == ["N10E020", "N10E021"]
     assert set(p["stacks"]["STK_AB"]) == {"swath", "products", "footprint_wkt", "prev_fd"}
-    assert p["download_gb"] > 0 and p["schema"] == 1
+    assert p["download_gb"] > 0 and p["schema"] == 2
 
 
 def test_agb_targets_are_blocks():
@@ -63,6 +63,39 @@ def test_agb_targets_are_blocks():
 def test_aux_types(out, extra):
     p = P.build_plan(cfg(desired_output=out), fake_search)
     assert set(p["aux"]) == {"AUX_PP2_2A", extra}
+    assert {t: c[0] for t, c in p["aux_candidates"].items()} == p["aux"]
+
+
+def two_aux_search(collection, cql, bbox=None, url=None):
+    """fake_search with two AUX files of each type: the newer one first."""
+    if collection != "BiomassAux":
+        return fake_search(collection, cql, bbox)
+    (old,) = fake_search(collection, cql)
+    return [old, {**old, "id": old["id"][:-6] + "AAAAAZ"}]
+
+
+def test_plan_prints_the_older_aux_files():
+    p = P.build_plan(cfg(), two_aux_search)
+    assert [x["id"][-6:] for x in p["aux_candidates"]["AUX_PP2_FH"]] == ["AAAAAZ", "AAAAAA"]
+    lines = P.format_plan(p).splitlines()
+    assert ("AUX: BIO_AUX_PP2_2A_20170101T000000_20991231T235959_05_AAAAAZ, "
+            "BIO_AUX_PP2_FH_20170101T000000_20991231T235959_05_AAAAAZ") in lines
+    assert ("Older AUX files, used in this order if BPS 4.4.5 cannot read one above: "
+            "BIO_AUX_PP2_2A_20170101T000000_20991231T235959_05_AAAAAA, "
+            "BIO_AUX_PP2_FH_20170101T000000_20991231T235959_05_AAAAAA") in lines
+    assert "Older AUX" not in P.format_plan(P.build_plan(cfg(), fake_search))
+
+
+def test_plan_without_aux_candidates_is_rebuilt(tmp_path):
+    # a plan.json written before the run could use older AUX files (schema 1) is not reused
+    c = cfg()
+    P.load_or_build(c, tmp_path, fake_search)
+    f = tmp_path / "plan.json"
+    old = json.loads(f.read_text())
+    del old["aux_candidates"]
+    f.write_text(json.dumps({**old, "schema": 1}))
+    p, reused = P.load_or_build(c, tmp_path, fake_search)
+    assert not reused and p["schema"] == 2 and "aux_candidates" in p
 
 
 def test_fd_previous():
