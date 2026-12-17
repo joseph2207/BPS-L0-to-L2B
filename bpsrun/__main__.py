@@ -4,13 +4,14 @@ from __future__ import annotations
 import errno
 import logging
 import os
+import shutil
 import signal
 import sys
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bpsrun import catalogue, download, plan as plan_mod, preflight, runner, versions
+from bpsrun import catalogue, download, intellect, plan as plan_mod, preflight, runner, versions
 from bpsrun.auth import AuthError, Token
 from bpsrun.config import InputError, load_config, write_template
 
@@ -71,12 +72,46 @@ def _versions_table(m: dict) -> str:
     return "\n".join(f"{v}  {i['tag']}  {i['bin']}" for v, i in m["versions"].items())
 
 
+def _in_dir(env) -> Path:
+    return Path(env.get("IN_DIR") or Path(env.get("WORK_DIR", "/home/worker/workDir")) / "inDir")
+
+
+def _out_dir(env) -> Path:
+    return Path(env.get("OUT_DIR") or Path(env.get("WORK_DIR", "/home/worker/workDir")) / "outDir")
+
+
+def _append(path: Path, msg: str) -> None:
+    try:  # best effort: the job's own outputs must say what went wrong
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(msg + "\n")
+    except OSError:
+        pass
+
+
+def _export(env) -> None:
+    """Copy the results into the Intellect output folders; never changes the exit code."""
+    out = _out_dir(env)
+    try:
+        n = intellect.export_outputs(out)
+    except Exception as e:
+        msg = f"Could not save the Intellect outputs: {e}"
+        print(msg)
+        _append(out / "report" / "run.log", msg)
+        return
+    if (out / "report" / "run.log").is_file():
+        print(f"Saved {n} product{'' if n == 1 else 's'} to outDir/products "
+              "and the report to outDir/report.")
+
+
 def _run(cmd: str, env, log_holder: list) -> int:
     work = Path(env.get("WORK_DIR", "/home/worker/workDir"))
-    in_dir = Path(env.get("IN_DIR") or work / "inDir")
-    out_dir = Path(env.get("OUT_DIR") or work / "outDir")
+    in_dir = _in_dir(env)
+    out_dir = _out_dir(env)
     props = Path(env.get("WPS_PROPS") or work / "WPS-INPUT.properties")
-    res_roots = [Path(env.get("RESOURCES_DIR", "/home/worker/resources")), work / "resources"]
+    if not props.exists() and (work / "FSTEP-WPS-INPUT.properties").is_file():
+        props = work / "FSTEP-WPS-INPUT.properties"  # the name the Insula docs give the job's inputs file
+    res_roots = [Path(env.get("RESOURCES_DIR", "/home/worker/resources")), work / "resources", work]
     try:
         manifest = versions.load_manifest()
     except (OSError, ValueError):
@@ -141,8 +176,13 @@ def _run(cmd: str, env, log_holder: list) -> int:
     return runner.exit_code(rep)
 
 
-def _say(holder: list, msg: str) -> None:
-    (holder[0].info if holder[0] else print)(msg)
+def _say(holder: list, env, msg: str) -> None:
+    if holder[0]:
+        holder[0].info(msg)
+        return
+    print(msg)
+    if env.get("INTELLECT_OUTPUTS") == "1":  # no run.log yet: keep the reason for the job's report
+        _append(_out_dir(env) / "run.log", msg)
 
 
 def main(argv: list[str] | None = None, env=os.environ) -> int:
@@ -156,19 +196,26 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
     try:
         return _run(cmd, env, holder)
     except KeyboardInterrupt:
-        _say(holder, "Stopped. Rerun the same command to continue.")
-        work = Path(env.get("WORK_DIR", "/home/worker/workDir"))
-        _cleanup(Path(env.get("IN_DIR") or work / "inDir"))
+        _say(holder, env, "Stopped. Rerun the same command to continue.")
+        _cleanup(_in_dir(env))
         _hard_exit(130)
-    except KNOWN as e:
-        _say(holder, str(e))
+    except KNOWN as e:  # their messages never include the token
+        _say(holder, env, str(e))
         return 1
     except Exception as e:
         if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
-            # printed, not logged: run.log may be on the full disk; _hard_exit skips the prefetch thread
             where = f" (writing {e.filename})" if e.filename else ""
-            print(f"The disk is full{where}. Free space or move my-run to a bigger disk, "
-                  "then run the same command again; finished work is kept.")
+            if env.get("INTELLECT_OUTPUTS") == "1":
+                # the job's work folder is thrown away afterwards: drop the downloads to make room
+                # for the log line and the export, which _hard_exit would otherwise skip
+                shutil.rmtree(_in_dir(env) / "L1C", ignore_errors=True)
+                _say(holder, env, f"The disk is full{where}. Choose a smaller area, "
+                     "or ask the owner of the service to raise its Storage.")
+                _export(env)
+            else:
+                # printed, not logged: run.log may be on the full disk; _hard_exit skips the prefetch thread
+                print(f"The disk is full{where}. Free space or move my-run to a bigger disk, "
+                      "then run the same command again; finished work is kept.")
             _hard_exit(1)
         if holder[0]:
             holder[0].exception("Unexpected error")
@@ -180,6 +227,8 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
         return 1
     finally:
         signal.signal(signal.SIGTERM, old)
+        if env.get("INTELLECT_OUTPUTS") == "1" and cmd != "versions":
+            _export(env)  # not reached after _hard_exit (stop, disk full)
 
 
 if __name__ == "__main__":

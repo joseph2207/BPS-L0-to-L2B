@@ -12,13 +12,16 @@ class PreflightError(Exception):
 def find_resources(kind, roots):
     names = ["FNF", "LCM", "CAL_AB"] if kind == "AGB" else ["FNF"]
     for root in roots:
-        root = Path(root)
-        if all((root / n).is_dir() for n in names):
-            return {n: root / n for n in names}
+        try:  # names in any case: Intellect keeps them in the work folder as fnf, lcm, cal_ab
+            dirs = {p.name.upper(): p for p in Path(root).iterdir() if p.is_dir()}
+        except OSError:
+            continue
+        if all(n in dirs for n in names):
+            return {n: dirs[n] for n in names}
     layout = "\n".join(f"  bps-resources/{n}" for n in names)
     raise PreflightError(
         "Resource folders not found. Looked in: " + ", ".join(str(r) for r in roots)
-        + f"\nExpected layout:\n{layout}\n"
+        + f"\nExpected layout (folder names in upper or lower case):\n{layout}\n"
         "Mount it with: -v /path/to/bps-resources:/home/worker/resources:ro")
 
 

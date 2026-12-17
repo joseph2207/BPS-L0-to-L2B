@@ -4,6 +4,8 @@ This Docker image turns a polygon and a few settings into ESA BIOMASS **L2B** pr
 
 You do not need to know BPS, conda or JobOrder files. You write one small text file and run one command. The image finds and downloads the data from the MAAP catalogue, runs BPS, and writes the results to a folder on your computer.
 
+The same image also runs as a service on ESA MAAP Processing, where users fill in a form in the browser instead (see "Run on ESA MAAP Processing (Intellect)").
+
 Image: `ghcr.io/joseph2207/bps-multiversion` (tags like `2026.12.1`, and `latest`).
 Code: <https://github.com/joseph2207/BPS-multi-versions>
 
@@ -264,6 +266,47 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 
 ---
 
+## Run on ESA MAAP Processing (Intellect)
+
+On ESA MAAP Processing (Insula Intellect) the image runs as a processing service. The service is the two small files in `intellect/`, on top of the published image.
+
+### Set up the service (once, needs the Expert User role)
+
+1. In Intellect, open **Integrate your own algorithm**, then **Processing services**. Click **+**, then choose **Processor** and **Empty**. Give it a name of letters and numbers only, for example `BPSmultiversion`.
+2. In the **Sources** tab, create `Dockerfile` and `workflow.sh` with the contents of [`intellect/Dockerfile`](intellect/Dockerfile) and [`intellect/workflow.sh`](intellect/workflow.sh). Tick **Executable** for `workflow.sh`.
+3. Add these inputs. The IDs are the keys of the input file, so they must be written exactly like this.
+
+| ID | Type | Values (default) | Required |
+|---|---|---|---|
+| `aoi` | AOI | polygon drawn on the map | yes |
+| `bps_version` | enum | 4.4.2, 4.4.3, 4.4.4, 4.4.5 (4.4.5) | yes |
+| `mission_phase` | enum | INTERFEROMETRIC, TOMOGRAPHIC (INTERFEROMETRIC) | yes |
+| `desired_output` | enum | FH, FD, AGB (FH) | yes |
+| `token` | string | the user's MAAP offline token | yes |
+| `baseline` | string | two digits (02) | yes |
+| `global_coverage` | string | a whole number, 1 or more (1) | yes |
+| `plan_only` | enum | false, true (false) | no |
+| `max_download_gb` | number | (500) | no |
+
+`global_coverage` is a string input, like `baseline`, so the job gets exactly what the user typed (a number input could arrive as `1.0`, which is not accepted).
+
+4. Add two outputs, both with the format "Any other format": `products` (one zip per L2B product) and `report` (`run_report.json`, `plan.json`, `run.log` and the BPS logs).
+5. Under **Required resources**, set Memory and Storage. Both are set once for the service and apply to every job. Memory: 64 GB covers FH, FD and AGB; with 32 GB, FH and FD run normally and an AGB job runs with a low-memory warning. Storage must hold the disk needed that a `plan_only=true` job reports in `run.log` (it is there even when that job stops because the disk is too small), plus room for the products, which stay in the work folder and are zipped once more at the end of the job. Size it for the largest area your users will process.
+6. The BPS resource folders must be in the job's work folder: `/home/worker/workDir/fnf`, and for AGB also `lcm` and `cal_ab`. Upper or lower case both work.
+7. Click **Build**. It downloads the published image, so it takes a minute or two. If it stops because it cannot download `ghcr.io/joseph2207/bps-multiversion`, the Intellect builder cannot reach GitHub's registry: contact the maintainer.
+
+To move the service to a new release, change the tag in the service's `ARG BASE_IMAGE=...` line and click **Build** again.
+
+### For users of the service
+
+1. Open the service, draw your area on the map and fill in the form. Paste your MAAP offline token (see "Get your MAAP token").
+2. For a new area, run once with `plan_only=true`. Nothing is downloaded, and `run.log` in the `report` output lists the tiles, the stacks, the GB to download and the disk and memory needed.
+3. Run again with `plan_only=false`. The `products` output has one zip per L2B product. The `report` output has `run_report.json` (the status of each tile) and the logs.
+
+If a job fails, the reason is at the end of `run.log` in the `report` output.
+
+The token is a job input like the others, so it is saved with the job. It is never written to the outputs.
+
 ## For maintainers
 
 ### Layout
@@ -308,7 +351,7 @@ docker build -t bps-multiversion:dev .
 
 ### Release
 
-Push a tag of the form `YYYY.MM.N`:
+Push a tag of the form `YYYY.MM.N` (or create a release with that tag on GitHub):
 
 ```
 git tag 2026.12.1
@@ -317,10 +360,12 @@ git push origin 2026.12.1
 
 CI (`.github/workflows/image.yml`):
 
-- On every push and pull request it builds the image and runs the tests inside it, on **amd64 and arm64, each on its own native runner**.
+- On every push and pull request it builds the image and runs the tests inside it, on **amd64 and arm64, each on its own native runner**. It also builds `intellect/Dockerfile` on top of that image and runs it on a fake Intellect job folder.
 - On a tag push it then builds and publishes `linux/amd64` and `linux/arm64` (arm64 experimental until a validation run matches amd64) to `ghcr.io/joseph2207/bps-multiversion` as `YYYY.MM.N` and `latest`.
 - The free arm64 runners are free **only while the repository is public**. If the repository goes private, that job is billed or stops.
 - CI logs in to Docker Hub to avoid pull rate limits. It needs the repository secrets `DOCKERHUB_USER` and `DOCKERHUB_TOKEN` (Settings → Secrets and variables → Actions). A Docker Hub personal access token with **Public Repo Read-only** scope is enough, since CI only pulls from Docker Hub. Without the secrets CI still runs but may hit Docker Hub's rate limit.
+
+After a release, set the default tag in `intellect/Dockerfile` (`ARG BASE_IMAGE=...`) to the new tag, and change it in the Intellect service too (see "Run on ESA MAAP Processing (Intellect)").
 
 ### Make the package public (once)
 
