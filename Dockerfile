@@ -13,7 +13,7 @@ RUN --mount=type=secret,id=ca,required=false \
     case "$TARGETARCH" in amd64) P=linux-64;; arm64) P=linux-aarch64;; *) echo "unsupported arch $TARGETARCH" >&2; exit 1;; esac; \
     [ -f /run/secrets/ca ] && export MAMBA_SSL_VERIFY=/run/secrets/ca; \
     export MAMBA_ROOT_PREFIX=/opt/conda; \
-    for e in orchestrator bps-4.4.2 bps-4.4.3 bps-4.4.4 bps-4.4.5; do \
+    for e in orchestrator bps-4.4.2 bps-4.4.3 bps-4.4.4 bps-4.4.5 bps-4.5.0; do \
       micromamba create -y -p /opt/conda/envs/$e --file /opt/bps/locks/$e-$P.lock; \
     done; \
     micromamba clean -a -y
@@ -40,7 +40,7 @@ ENV PYTHONPATH=/opt/bps \
 
 ARG BUILD_DATE=unknown
 LABEL org.opencontainers.image.source="https://github.com/joseph2207/BPS-multi-versions" \
-      bps.versions="4.4.2,4.4.3,4.4.4,4.4.5" \
+      bps.versions="4.4.2,4.4.3,4.4.4,4.4.5,4.5.0" \
       org.opencontainers.image.created="$BUILD_DATE" \
       org.opencontainers.image.revision="$COMMIT"
 

@@ -81,6 +81,13 @@ def test_installed_envs_have_the_fixes(manifest):
             compile(text, str(bps_file(env, rel)), "exec")  # still valid Python (BPS envs run 3.12)
 
 
+def test_the_fixes_are_esas_own_code(manifest):
+    # the code each fix puts in is in BPS's release that fixed it, as it is
+    for _, fixed_in, rel, _, new in FIXES:
+        env = Path(manifest["versions"][fixed_in]["bin"]).parent
+        assert bps_file(env, rel).read_text().count(new) == 1, (fixed_in, rel)
+
+
 # Runs in a BPS env: BPS's own 4.4.x quick-look writers, with the mask computed by the code before
 # and after the fix, for a tile with 18 L2A inputs (as on ESA MAAP Processing) and with 1.
 WRITERS = r'''

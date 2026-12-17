@@ -1,4 +1,4 @@
-"""BPS's own check of an AUX file, run with the python of each installed BPS 4.4.x version."""
+"""BPS's own check of an AUX file, run with the python of each installed BPS version."""
 from pathlib import Path
 
 import pytest
@@ -51,9 +51,15 @@ def test_bps_44_rejects_the_450_aux_format(tmp_path, manifest, version):
     assert err == "'schemaVersion' attribute not allowed for element"
 
 
+def test_bps_450_reads_only_the_450_aux_format(tmp_path, manifest):
+    py = python(manifest, "4.5.0")
+    assert aux_error(py, "AUX_PP2_FH", fh_product(tmp_path / "new", ' schemaVersion="3.7.0"')) is None
+    assert aux_error(py, "AUX_PP2_FH", fh_product(tmp_path / "old")) == "missing required attribute 'schemaVersion'"
+
+
 def test_every_aux_check_exists_in_every_version(tmp_path, manifest):
     # an empty product fails on its missing data folder, after BPS's check was imported
-    for version in VERSIONS:
+    for version in [*VERSIONS, "4.5.0"]:
         for kind in AUX_CHECK:
             err = aux_error(python(manifest, version), kind, tmp_path)
             assert err.startswith("FileNotFoundError") and "/data" in err, (version, kind, err)

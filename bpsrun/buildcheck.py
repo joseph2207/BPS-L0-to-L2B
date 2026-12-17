@@ -34,10 +34,12 @@ def check_env(env: Path, version: str) -> None:
         if r.returncode or not out.endswith(f"version {version}"):
             raise RuntimeError(f"{version}: {exe.name} --version gave {out!r} "
                                f"(exit {r.returncode}), expected 'version {version}'")
-        code = f"from bps.{_PKG[kind]}.core.translate_job_order import EXPECTED_PROCESSOR_VERSION as v; print(v)"
+        # BPS 4.4.x rejects a JobOrder whose Processor_Version is not its tag; 4.5.0 checks no version ("-")
+        code = (f"import bps.{_PKG[kind]}.core.translate_job_order as m; "
+                "print(getattr(m, 'EXPECTED_PROCESSOR_VERSION', '-'))")
         r = subprocess.run([str(py), "-I", "-c", code], capture_output=True, text=True)
         got = r.stdout.strip()
-        if r.returncode or got != tag:
+        if r.returncode or got not in (tag, "-"):
             raise RuntimeError(f"{version}: {kind} EXPECTED_PROCESSOR_VERSION is {got!r}, "
                                f"expected {tag!r} {r.stderr.strip()[-200:]}")
         err = bps_parse(py, kind, render(kind, sample_values(kind, tag)))
