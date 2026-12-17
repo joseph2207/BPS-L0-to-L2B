@@ -41,6 +41,13 @@ def env(tmp_path, monkeypatch, manifest, stub_bin):
             "work": work, "plan_calls": []}
 
 
+def test_versions_table_names_the_fixes():
+    m = {"versions": {"4.4.4": {"tag": "04.44", "bin": "/b4", "fixes": ["A (from BPS 4.5.0)", "B (from BPS 4.5.0)"]},
+                      "4.5.0": {"tag": "04.50", "bin": "/b5", "fixes": []}}}
+    assert cli._versions_table(m).splitlines() == [
+        "4.4.4  04.44  /b4  with fixes: A (from BPS 4.5.0), B (from BPS 4.5.0)", "4.5.0  04.50  /b5"]
+
+
 def with_plan(env, monkeypatch, plan):
     def fake(cfg, out_dir):
         env["plan_calls"].append(1)
@@ -78,6 +85,14 @@ def test_bad_input_exit1_fast(env, monkeypatch, capsys):
 def test_check_stops_after_preflight(env, monkeypatch):
     with_plan(env, monkeypatch, {})
     assert go(env, "check") == 0 and not env["plan_calls"]
+
+
+def test_check_logs_the_bps_fixes(env, monkeypatch, capsys):
+    with_plan(env, monkeypatch, {})
+    assert go(env, "check") == 0
+    line = ("BPS 4.4.5 includes ESA's fixes from a later BPS release: "
+            "L2B FH quick-look mask (from BPS 4.5.0), L2B FD quick-look masks (from BPS 4.5.0)")
+    assert line in capsys.readouterr().out and line in (env["work"] / "outDir" / "run.log").read_text()
 
 
 def test_plan_only_no_download(env, monkeypatch, srv):

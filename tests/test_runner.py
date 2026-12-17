@@ -13,7 +13,7 @@ from shapely.geometry import box
 from bpsrun import download, runner
 from bpsrun.plan import _gb, remaining_gb
 from bpsrun.config import Config
-from bpsrun.runner import Context, RunError, exit_code, run_all, run_processor, ver_dir
+from bpsrun.runner import Context, RunError, exit_code, explain, run_all, run_processor, ver_dir
 from bpsrun.versions import tag_for
 from tests.fakeserver import serve
 
@@ -158,6 +158,7 @@ def test_fh_end_to_end(tmp_path, srv, stub_bin):
     assert rep["exit_code"] == exit_code(rep) == 0
     assert json.loads((ctx.out_dir / "run_report.json").read_text()) == rep
     assert rep["tag"] == "04.45" and rep["inputs"]["bps_version"] == "4.4.5"
+    assert rep["bps_fixes"] == ["L2B FH quick-look mask (from BPS 4.5.0)", "L2B FD quick-look masks (from BPS 4.5.0)"]
     vd = ver_dir(ctx)
     jos = sorted((vd / "joborders").glob("*.xml"))
     assert len(jos) == 4
@@ -201,6 +202,35 @@ def test_resume_after_kill(tmp_path, srv, stub_bin):
     assert (ver_dir(ctx) / "L2A" / "STACK_A" / ".complete").exists()
 
 
+BPS_LOG = """\
+2026-12-17T18:16:36.482000 node L2B_FH_P 04.44 L2B_FH_P [0000002601]: [I]     Output product heat map, COG MAX Z ERROR: 0.0001
+2026-12-17T18:16:36.785000 node L2B_FH_P 04.44 L2B_FH_P [0000002601]: [I]     Output product acquisition id image, COG compression factor: 5
+2026-12-17T18:16:37.062000 node L2B_FH_P 04.44 L2B_FH_P [0000002601]: [E] ValueError: could not broadcast input array from shape (601,601,18) into shape (601,601)
+2026-12-17T18:16:37.069000 node L2B_FH_P 04.44 L2B_FH_P [0000002601]: [E] Biomass L2b FH Processor abnormal termination
+
+"""
+
+
+def test_explain_shows_the_bps_error_lines(tmp_path):
+    # BPS marks errors with [E]; "COG MAX Z ERROR" is an info line
+    log = tmp_path / "L2B_FH_N04E010.log"
+    log.write_text(BPS_LOG)
+    assert explain(128, 0, log).splitlines() == [
+        f"BPS reported a failure; see {log}",
+        "ValueError: could not broadcast input array from shape (601,601,18) into shape (601,601)",
+        "Biomass L2b FH Processor abnormal termination"]
+
+
+def test_explain_without_bps_error_lines_shows_the_last_lines(tmp_path):
+    log = tmp_path / "x.log"
+    log.write_text("".join(f"line {i}\n" for i in range(9)) + "Traceback (most recent call last):\n"
+                   "  File \"x.py\", line 1\nMemoryError\n\n")
+    assert explain(1, 0, log).splitlines() == [
+        f"BPS exited with code 1; see {log}",
+        "line 7", "line 8", "Traceback (most recent call last):", '  File "x.py", line 1', "MemoryError"]
+    assert explain(1, 0, tmp_path / "missing.log") == f"BPS exited with code 1; see {tmp_path / 'missing.log'}"
+
+
 def test_failed_stack_fails_its_tiles_only(tmp_path, srv, stub_bin, monkeypatch):
     plan = make_plan(srv)
     monkeypatch.setenv("STUB_FAIL", plan["stacks"]["STACK_B"]["products"][1]["id"])
@@ -209,7 +239,7 @@ def test_failed_stack_fails_its_tiles_only(tmp_path, srv, stub_bin, monkeypatch)
     assert statuses(rep) == {"N05W061": "done", "N05W060": "failed"}
     b = rep["stacks"]["STACK_B"]
     assert b["status"] == "failed"
-    assert "BPS reported a failure" in b["message"] and "ERROR stub" in b["message"]
+    assert b["message"].splitlines()[1:] == ["stub: failing on request"]
     assert rep["exit_code"] == exit_code(rep) == 2
     assert (ctx.in_dir / "L1C" / "STACK_B").is_dir()  # kept for the rerun
     assert not (ver_dir(ctx) / "L2A" / "STACK_B" / ".complete").exists()

@@ -46,7 +46,7 @@ To see which BPS versions are inside, and the tag each one enforces:
 docker run --rm ghcr.io/joseph2207/bps-multiversion versions
 ```
 
-You should see four lines, one per version, such as `4.4.5  04.45  ...`.
+You should see four lines, one per version, such as `4.4.5  04.45  ...`. Each line ends with the fixes the image adds to that version (see [BPS fixes in this image](#bps-fixes-in-this-image)).
 
 ### 3. Make your two folders
 
@@ -219,7 +219,7 @@ At the end the run prints one line per tile (or per AGB block) and writes the sa
 | `no_data` | BPS finished with no output, for example no forest, or no stack covers this tile. For FD also: no stack of the tile has a previous FD. Not an error. If every tile is `no_data`, the run says "No product was made". |
 | `failed` | Something went wrong. The message says what. A tile is never built from a partial set of stacks, so if one of its stacks failed, the tile is `failed`. |
 
-The report also lists the BPS version and tag, the image tag, commit and lock hash, the AUX files used, the timings and your inputs (without the token).
+The report also lists the BPS version and tag, the image tag, commit and lock hash, the BPS fixes in the image (`bps_fixes`), the AUX files used, the timings and your inputs (without the token).
 
 ### Exit codes
 
@@ -229,6 +229,12 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 | 2 | Some tiles failed, and at least one is `done`. |
 | 1 | Setup, input or plan problem, or every tile with data failed. Also the exit code after writing the template. |
 | 130 | You stopped the run (Ctrl-C or `docker stop`). |
+
+## BPS fixes in this image
+
+BPS 4.4.2 to 4.4.5 stop at the very end of L2B FH and L2B FD when a tile has more than one L2A input, which is almost always the case. The error in the L2B log is `could not broadcast input array from shape (601,601,18) into shape (601,601)` (18 is the number of inputs). ESA fixed this in BPS 4.5.0.
+
+When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x versions. Only the mask that makes the quick-look PNGs transparent outside the data changes: a pixel is now shown when any input covers it. The measurement and annotation files are made by the unchanged 4.4.x code. `versions`, `run.log` and `run_report.json` list the fixes of the chosen version. The code is in `bpsrun/bpsfixes.py`.
 
 ## Common problems
 
@@ -256,7 +262,7 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 | `... is a folder, probably created by Docker ...` | You mounted the file, and it did not exist. Delete that folder and mount the whole `my-run` folder. |
 | `Could not download / could not process the first stack ..., so the run stops.` | The first stack is tried alone before the rest, so a version that cannot read the data fails after a few GB, not hundreds. Try another `bps_version`, and see `outDir/run.log`. |
 | `BPS ran out of memory (limit X GB, needs about Y GB); raise Docker's memory.` | Raise Docker's memory and run again. Finished work is kept. |
-| `BPS reported a failure; see ...` | BPS exited with code 128. The message shows the last error lines. The full log is in `outDir/v<version>/logs/`. |
+| `BPS reported a failure; see ...` | BPS exited with code 128. The message shows the error lines of the BPS log (the lines marked `[E]`), or its last lines if it has none. The full log is in `outDir/v<version>/logs/`. |
 | `Unexpected error, see outDir/run.log` | Something not planned for. Send the end of `run.log` (it has no token) to the maintainer. |
 
 ## Disk tips
@@ -340,7 +346,7 @@ Add the number everywhere the versions are listed:
 
 To find every place, run `grep -rn "4\.4\.5" .` and check each hit.
 
-The image build runs `bpsrun/buildcheck.py`. It fails unless each processor prints the expected `--version`, the tag the package enforces matches the tag rule, each JobOrder template passes that version's own parser, and BPS's own CRS helper works in the environment the runner gives the processors (`versions.bps_env`: the variables `conda activate` would set; without `PROJ_DATA`, PROJ cannot open its database and no GeoTIFF is written). The user-facing list of versions comes from the manifest this step writes (`/opt/bps/versions.json`), so there is no separate list in the code.
+The image build runs `bpsrun/buildcheck.py`. It first applies the fixes in `bpsrun/bpsfixes.py` to the versions released before each fix, and stops if a file does not contain the code a fix replaces (then check whether that version still needs the fix). Then it fails unless each processor prints the expected `--version`, the tag the package enforces matches the tag rule, each JobOrder template passes that version's own parser, and BPS's own CRS helper works in the environment the runner gives the processors (`versions.bps_env`: the variables `conda activate` would set; without `PROJ_DATA`, PROJ cannot open its database and no GeoTIFF is written). The user-facing list of versions comes from the manifest this step writes (`/opt/bps/versions.json`), so there is no separate list in the code.
 
 ### Build locally
 

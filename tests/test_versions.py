@@ -2,6 +2,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from bpsrun.bpsfixes import FIXES
 from bpsrun.buildcheck import CRS_CHECK
 from bpsrun.versions import bps_env, load_manifest, tag_for
 
@@ -28,16 +29,24 @@ def test_buildcheck_ok(envs_root, tmp_path):
     assert {v: e["tag"] for v, e in m["versions"].items()} == {
         "4.4.2": "04.42", "4.4.3": "04.43", "4.4.4": "04.44", "4.4.5": "04.45"}
     assert all(Path(e["bin"]).is_absolute() for e in m["versions"].values())
+    assert {v: e["fixes"] for v, e in m["versions"].items()} == {v: [
+        "L2B FH quick-look mask (from BPS 4.5.0)", "L2B FD quick-look masks (from BPS 4.5.0)"]
+        for v in ("4.4.2", "4.4.3", "4.4.4", "4.4.5")}
     assert len(m["image"]["lock_sha256"]) == 64
 
 
 def test_buildcheck_catches_bad_env(tmp_path):
-    exe = tmp_path / "envs" / "bps-4.4.5" / "bin" / "bps_l2a_processor"
+    env = tmp_path / "envs" / "bps-4.4.5"
+    for _, _, rel, _, new in FIXES:  # BPS code with the fixes already in, so the version check runs
+        f = env / "lib" / "python3.12" / "site-packages" / "bps" / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(new)
+    exe = env / "bin" / "bps_l2a_processor"
     exe.parent.mkdir(parents=True)
     exe.write_text("#!/bin/sh\necho 'bps_l2a_processor, version 4.4.4'\n")
     exe.chmod(0o755)
     r, out = run_buildcheck(tmp_path / "envs", tmp_path)
-    assert r.returncode != 0 and "4.4.5" in r.stderr + r.stdout
+    assert r.returncode != 0 and "4.4.5: bps_l2a_processor --version gave" in r.stderr
     assert not out.exists()
 
 

@@ -24,6 +24,7 @@ NEED_GB = {"L2A": 30, "FH": 30, "FD": 30, "AGB": 64}
 L2A_TYPES = ("FP_FH__L2A", "FP_GN__L2A", "FP_FD__L2A")  # FD only in INTERFEROMETRIC
 NEEDS = {"FH": "FP_FH__L2A", "FD": "FP_FD__L2A", "AGB": "FP_GN__L2A"}
 L2B_GLOB = {"FH": "BIO_FP_FH__L2B_*", "FD": "BIO_FP_FD__L2B_*", "AGB": "BIO_FP_AGB_L2B_*"}
+BPS_ERROR = "]: [E] "  # BPS's log marks ERROR and CRITICAL lines "... [pid]: [E] message"
 TILE_RE = re.compile(r"_T([NS]\d\d[EW]\d{3})_")
 AUX_CHECK = {  # BPS's own check of each AUX type: the XSD of the installed BPS version
     "AUX_PP2_2A": "l2a_processor.processor_interface.xsd_validation import validate_aux_pp2_2a",
@@ -83,14 +84,18 @@ def explain(code: int, ram_mb: int, log_path: Path, need_gb: int = 30) -> str:
     if code in (137, -9):  # -9: killed by SIGKILL, which is what the OOM killer sends
         return (f"BPS ran out of memory (limit {ram_mb / RAM_SHARE / 1024:.0f} GB, "
                 f"needs about {need_gb} GB); raise Docker's memory.")
-    errors: deque[str] = deque(maxlen=5)
+    errors: deque[str] = deque(maxlen=5)  # BPS's error lines, without their prefix
+    last: deque[str] = deque(maxlen=5)  # or else the last lines, e.g. a traceback
     try:
         with open(log_path, errors="replace") as f:
-            errors.extend(line.rstrip() for line in f if "ERROR" in line)
+            for line in filter(str.strip, f):
+                last.append(line.rstrip())
+                if BPS_ERROR in line:
+                    errors.append(line.split(BPS_ERROR, 1)[1].rstrip())
     except OSError:
         pass
     head = "BPS reported a failure" if code == 128 else f"BPS exited with code {code}"
-    return "\n".join([f"{head}; see {log_path}", *errors])
+    return "\n".join([f"{head}; see {log_path}", *(errors or last)])
 
 
 def _fresh(d: Path) -> None:
@@ -261,7 +266,8 @@ def _aux(ctx: Context, kind: str) -> dict:
 
 def run_all(ctx: Context) -> dict:
     cfg, plan = ctx.cfg, ctx.plan
-    image = versions.load_manifest().get("image", {})
+    manifest = versions.load_manifest()
+    image = manifest.get("image", {})
     start, secs, t = _now(), {}, time.monotonic()
     ctx.out_dir.mkdir(parents=True, exist_ok=True)
     download.cleanup_partial(ctx.in_dir / "AUX")
@@ -293,6 +299,7 @@ def run_all(ctx: Context) -> dict:
     targets = [l2b(ctx, tg, res) for tg in plan["targets"]]
     secs["l2b"] = round(time.monotonic() - t, 1)
     rep = {"bps_version": cfg.bps_version, "tag": ctx.tag, "image": image,
+           "bps_fixes": manifest["versions"].get(cfg.bps_version, {}).get("fixes", []),
            "inputs": cfg.public_dict(), "aux": {k: p["id"] for k, p in plan["aux"].items()},
            "stacks": res, "targets": targets,
            "timings": {"start": start, "end": _now(), "seconds": secs}}
