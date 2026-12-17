@@ -9,7 +9,7 @@ Code: <https://github.com/joseph2207/BPS-multi-versions>
 
 ## What you need
 
-- A computer with **Docker**: Docker Desktop on Mac and Windows, Docker Engine on Linux. The image runs on amd64 (Intel, AMD) and arm64 (Apple Silicon). arm64 is **experimental** until a validation run matches amd64.
+- A computer with **Docker**: Docker Desktop on Mac and Windows, Docker Engine on Linux. **Podman** works too (see "Your first run"). The image runs on amd64 (Intel, AMD) and arm64 (Apple Silicon). arm64 is **experimental** until a validation run matches amd64.
 - **Memory**: BPS needs at least 20 GB, and the run stops if Docker has less. Use 32 GB or more for FH and FD, and 64 GB for AGB.
 - **Disk**: the plan tells you how much before it downloads anything. A single stack is about 1.5 GB (INTERFEROMETRIC: about 3 products of about 0.5 GB) or 3.5 GB (TOMOGRAPHIC: about 7 products). One AGB block can need about 350 GB.
 - A **MAAP account** and its offline token (see below).
@@ -109,6 +109,19 @@ docker run --rm -it `
   -v "C:/path/to/bps-resources:/home/worker/resources:ro" `
   ghcr.io/joseph2207/bps-multiversion:latest
 ```
+
+**Podman** (for example the ESA MAAP JupyterHub terminal): use `podman` in place of `docker`, and `--userns=keep-id` in place of the `--user` line. Create `my-run` first:
+
+```
+mkdir -p my-run
+podman run --rm -it \
+  --userns=keep-id \
+  -v "$PWD/my-run:/home/worker/workDir" \
+  -v "/path/to/bps-resources:/home/worker/resources:ro" \
+  ghcr.io/joseph2207/bps-multiversion:latest
+```
+
+Without `--userns=keep-id`, rootless podman shows your folder to the container as owned by root, and the run stops because it cannot write to `my-run`. `--user` does not fix that under podman. If podman fails with an error about `slirp4netns`, `pasta` or `/dev/net/tun`, add `--network host`. Podman keeps images in your home folder (`~/.local/share/containers`), so leave about 3 GB free there for the image.
 
 The first time, `my-run/` has no input file. The image writes a template and stops:
 
@@ -225,7 +238,7 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 | `desired_output=FD needs mission_phase=INTERFEROMETRIC.` or `... needs global_coverage 2 or more` | FD is only for INTERFEROMETRIC and coverage 2 or more. |
 | `Docker has only 15.7 GB of memory; BPS needs at least 20 GB.` | Raise Docker's memory (Mac: Settings, Resources. Windows: `.wslconfig`, then `wsl --shutdown`). |
 | `Memory is 24.0 GB; 30 GB is recommended for FH ...` | A warning. The run continues, but may run out of memory. Below 30 GB for FH and FD, and below 64 GB for AGB (Docker's setting; the container sees a little less, which is allowed for), you get this warning. |
-| `Folder ... is not writable (Permission denied). On Linux add --user "$(id -u):$(id -g)" ...` | Add the `--user` line (Linux). If Docker created `my-run` because it did not exist, it belongs to root: delete it, create it yourself, and run again. |
+| `Folder ... is not writable (Permission denied). On Linux add --user "$(id -u):$(id -g)" ...` | Add the `--user` line (Linux). With podman, add `--userns=keep-id` instead. If Docker created `my-run` because it did not exist, it belongs to root: delete it, create it yourself, and run again. |
 | `Folder ... is not writable (Read-only file system). Remove :ro from the my-run mount ...` | Only the resources mount ends in `:ro`. Remove `:ro` from the `my-run` line. |
 | `Resource folders not found. Looked in: ...` | Mount `bps-resources` as in the run command, or put `FNF` (and `LCM`, `CAL_AB` for AGB) in `my-run/resources/`. |
 | `Your MAAP token is invalid or expired (HTTP ...)` | Get a new token at the MAAP portal (they last 90 days) and paste it into the input file. Make sure you pasted all of it. |
@@ -284,6 +297,14 @@ Add the number everywhere the versions are listed:
 To find every place, run `grep -rn "4\.4\.5" .` and check each hit.
 
 The image build runs `bpsrun/buildcheck.py`. It fails unless each processor prints the expected `--version`, the tag the package enforces matches the tag rule, each JobOrder template passes that version's own parser, and BPS's own CRS helper works in the environment the runner gives the processors (`versions.bps_env`: the variables `conda activate` would set; without `PROJ_DATA`, PROJ cannot open its database and no GeoTIFF is written). The user-facing list of versions comes from the manifest this step writes (`/opt/bps/versions.json`), so there is no separate list in the code.
+
+### Build locally
+
+```
+docker build -t bps-multiversion:dev .
+```
+
+`podman build -t bps-multiversion:dev .` works too (podman needs a lowercase name; add `--network host` if its network fails). Then use `bps-multiversion:dev` as the image name in the run commands.
 
 ### Release
 

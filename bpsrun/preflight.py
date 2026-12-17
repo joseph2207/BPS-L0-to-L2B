@@ -86,6 +86,7 @@ def check_writable(*dirs):
             if e.errno == errno.EROFS:
                 hint = "Remove :ro from the my-run mount (-v ...:/home/worker/workDir)."
             else:
-                hint = ('On Linux add --user "$(id -u):$(id -g)" to docker run, '
-                        "and create my-run yourself before docker run.")
+                hint = ('On Linux add --user "$(id -u):$(id -g)" to docker run '
+                        "(with podman: --userns=keep-id), "
+                        "and create my-run yourself before you start the container.")
             raise PreflightError(f"Folder {d} is not writable ({e.strerror}). {hint}") from None
