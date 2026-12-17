@@ -70,6 +70,27 @@ jobs:
           echo "$out"
           for v in 4.4.2 4.4.3 4.4.4 4.4.5; do echo "$out" | grep -qF "$v" || { echo "missing $v"; exit 1; }; done
           [ "$(echo "$out" | grep -oE '4\.4\.[0-9]+' | sort -u | wc -l)" = 4 ]
+      - name: Intellect service image
+        # inputs only in FSTEP-WPS-INPUT.properties, resources in workDir/fnf, as on ESA MAAP Processing.
+        # The run stops at the memory check (16 GB runners) or at the token exchange: exit 1 either way,
+        # after the inputs file and the resources were found, and report/run.log must be exported.
+        run: |
+          docker buildx build --builder default --load --build-arg BASE_IMAGE=bpsmv:ci -t bpsmv:intellect intellect
+          w=$(mktemp -d)
+          o=$(mktemp)
+          mkdir "$w/fnf"
+          printf '%s\n' 'aoi="POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))"' \
+            bps_version=4.4.5 mission_phase=INTERFEROMETRIC desired_output=FH token=not-a-real-token \
+            baseline=02 global_coverage=1 > "$w/FSTEP-WPS-INPUT.properties"
+          set +e
+          docker run --rm -v "$w:/home/worker/workDir" bpsmv:intellect > "$o" 2>&1
+          code=$?
+          set -e
+          cat "$o"
+          [ "$code" = 1 ] || { echo "expected exit code 1, got $code"; exit 1; }
+          if grep -qE "No input file found|Resource folders not found" "$o"; then exit 1; fi
+          test -s "$w/outDir/report/run.log"
+          test ! -e "$w/WPS-INPUT.properties"
 
   publish:
     needs: test
