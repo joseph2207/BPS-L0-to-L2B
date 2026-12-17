@@ -72,8 +72,9 @@ jobs:
           [ "$(echo "$out" | grep -oE '4\.4\.[0-9]+' | sort -u | wc -l)" = 4 ]
       - name: Intellect service image
         # inputs only in FSTEP-WPS-INPUT.properties, resources in workDir/fnf, as on ESA MAAP Processing.
-        # The run stops at the memory check (16 GB runners) or at the token exchange: exit 1 either way,
-        # after the inputs file and the resources were found, and report/run.log must be exported.
+        # The run stops at the memory check (16 GB runners) or at the token exchange, after the inputs file
+        # and the resources were found. The job must still end with exit code 0, since the platform saves
+        # the outputs only then, and report/run.log must be exported.
         # The extra argument stands for one the platform might add: the job must ignore it.
         run: |
           docker buildx build --builder default --load --build-arg BASE_IMAGE=bpsmv:ci -t bpsmv:intellect intellect
@@ -88,7 +89,7 @@ jobs:
           code=$?
           set -e
           cat "$o"
-          [ "$code" = 1 ] || { echo "expected exit code 1, got $code"; exit 1; }
+          [ "$code" = 0 ] || { echo "expected exit code 0, got $code"; exit 1; }
           if grep -qE "No input file found|Resource folders not found|Unknown command" "$o"; then exit 1; fi
           test -s "$w/outDir/report/run.log"
           test ! -e "$w/WPS-INPUT.properties"

@@ -303,7 +303,7 @@ To move the service to a new release, change the tag in the service's `ARG BASE_
 2. For a new area, run once with `plan_only=true`. Nothing is downloaded, and `run.log` in the `report` output lists the tiles, the stacks, the GB to download and the disk and memory needed.
 3. Run again with `plan_only=false`. The `products` output has one zip per L2B product. The `report` output has `run_report.json` (the status of each tile) and the logs.
 
-If a job fails, the reason is at the end of `run.log` in the `report` output.
+A job shows as successful in ESA MAAP Processing even when the processing failed, because the platform saves the outputs of successful jobs only. So always check the `report` output: `run_report.json` has the status of each tile, and if something failed, the reason is at the end of `run.log`. A job stopped from the platform saves no outputs.
 
 The token is a job input like the others, so it is saved with the job. It is never written to the outputs.
 
