@@ -1,6 +1,6 @@
 # ESA MAAP Processing (Insula Intellect) service image. Paste this file and workflow.sh into the
 # service's Sources tab (tick Executable for workflow.sh), then Build. README: "Run on ESA MAAP Processing".
-ARG BASE_IMAGE=ghcr.io/joseph2207/bps-multiversion:2026.12.3
+ARG BASE_IMAGE=ghcr.io/joseph2207/bps-multiversion:2026.12.4
 FROM ${BASE_IMAGE}
 USER root
 ENV INTELLECT_OUTPUTS=1
