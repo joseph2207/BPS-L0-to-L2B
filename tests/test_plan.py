@@ -21,7 +21,7 @@ def fake_search(collection, cql, bbox=None, url=None):
     import re
     if collection == "BiomassAux":
         t = re.search(r"product:type='(\w+)'", cql)[1]
-        return [{"id": f"BIO_AUX_{t[4:]}_20170101T000000_20991231T235959_T____F____05_AAAAAA",
+        return [{"id": f"BIO_AUX_{t[4:]}_20170101T000000_20991231T235959_05_AAAAAA",
                  "properties": {"start_datetime": "2017-01-01T00:00:00Z",
                                 "end_datetime": "2099-12-31T23:59:59Z"},
                  "assets": {"product": {"href": "https://example.test/aux.zip", "file:size": 10}}}]
