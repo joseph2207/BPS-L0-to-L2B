@@ -196,3 +196,43 @@ def test_fstep_inputs_file_is_used(env):
 def test_wps_props_wins_over_fstep(env):
     (env["work"] / "FSTEP-WPS-INPUT.properties").write_text("broken")
     assert go(env, "check") == 0
+
+
+def _report_products(work):
+    rep = json.loads((work / "outDir" / "run_report.json").read_text())
+    return [p for t in rep["targets"] if t["status"] == "done" for p in t["products"]]
+
+
+def test_intellect_full_run_exports(env, monkeypatch, srv, capsys):
+    with_plan(env, monkeypatch, make_plan(srv))
+    env["INTELLECT_OUTPUTS"] = "1"
+    assert go(env) == 0
+    out = env["work"] / "outDir"
+    zips = sorted(p.name for p in (out / "products").glob("*.zip"))
+    assert zips and zips == sorted(Path(p).name + ".zip" for p in _report_products(env["work"]))
+    assert (out / "report" / "run.log").is_file() and (out / "report" / "run_report.json").is_file()
+    assert f"Saved {len(zips)} product" in capsys.readouterr().out
+
+
+def test_intellect_failed_run_still_exports_log(env, monkeypatch):
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 8.0)
+    env["INTELLECT_OUTPUTS"] = "1"
+    assert go(env) == 1
+    assert "8.0 GB" in (env["work"] / "outDir" / "report" / "run.log").read_text()
+
+
+def test_intellect_export_error_keeps_exit_code(env, monkeypatch, srv, capsys):
+    def boom(out_dir):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr("bpsrun.intellect.export_outputs", boom)
+    with_plan(env, monkeypatch, make_plan(srv))
+    env["INTELLECT_OUTPUTS"] = "1"
+    assert go(env) == 0
+    assert "Could not save the Intellect outputs: [Errno 28] No space left on device" in capsys.readouterr().out
+
+
+def test_no_export_without_switch(env, monkeypatch, srv):
+    with_plan(env, monkeypatch, make_plan(srv))
+    assert go(env) == 0
+    out = env["work"] / "outDir"
+    assert not (out / "products").exists() and not (out / "report").exists()

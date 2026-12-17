@@ -10,7 +10,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bpsrun import catalogue, download, plan as plan_mod, preflight, runner, versions
+from bpsrun import catalogue, download, intellect, plan as plan_mod, preflight, runner, versions
 from bpsrun.auth import AuthError, Token
 from bpsrun.config import InputError, load_config, write_template
 
@@ -71,10 +71,27 @@ def _versions_table(m: dict) -> str:
     return "\n".join(f"{v}  {i['tag']}  {i['bin']}" for v, i in m["versions"].items())
 
 
+def _out_dir(env) -> Path:
+    return Path(env.get("OUT_DIR") or Path(env.get("WORK_DIR", "/home/worker/workDir")) / "outDir")
+
+
+def _export(env) -> None:
+    """Copy the results into the Intellect output folders; never changes the exit code."""
+    out = _out_dir(env)
+    try:
+        n = intellect.export_outputs(out)
+    except Exception as e:
+        print(f"Could not save the Intellect outputs: {e}")
+        return
+    if (out / "report").is_dir():
+        print(f"Saved {n} product{'' if n == 1 else 's'} to outDir/products "
+              "and the report to outDir/report.")
+
+
 def _run(cmd: str, env, log_holder: list) -> int:
     work = Path(env.get("WORK_DIR", "/home/worker/workDir"))
     in_dir = Path(env.get("IN_DIR") or work / "inDir")
-    out_dir = Path(env.get("OUT_DIR") or work / "outDir")
+    out_dir = _out_dir(env)
     props = Path(env.get("WPS_PROPS") or work / "WPS-INPUT.properties")
     if not props.exists() and (work / "FSTEP-WPS-INPUT.properties").is_file():
         props = work / "FSTEP-WPS-INPUT.properties"  # the name the Insula docs give the job's inputs file
@@ -182,6 +199,8 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
         return 1
     finally:
         signal.signal(signal.SIGTERM, old)
+        if env.get("INTELLECT_OUTPUTS") == "1" and cmd != "versions":
+            _export(env)  # not reached after _hard_exit (stop, disk full)
 
 
 if __name__ == "__main__":
