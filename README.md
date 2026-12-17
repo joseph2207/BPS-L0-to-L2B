@@ -147,7 +147,7 @@ Each line is `key=value`. Lines starting with `#` are comments. Quotes, spaces a
 | `mission_phase` | yes | `INTERFEROMETRIC` | `TOMOGRAPHIC` or `INTERFEROMETRIC` (`TOM` and `INT` also work). |
 | `desired_output` | yes | `FH` | `FH`, `FD` or `AGB`. FD needs INTERFEROMETRIC. |
 | `token` | yes | `<paste your MAAP token here>` | Your MAAP offline token. |
-| `baseline` | yes | `02` | One or two digits. `2` becomes `02`. The L1C products must have this baseline. For the AUX files, the newest one with this baseline is used, or the newest of another baseline if there is none (`run.log` says so). |
+| `baseline` | yes | `02` | One or two digits. `2` becomes `02`. The L1C products must have this baseline. For the AUX files, the newest one with this baseline is used, or the newest of another baseline if there is none (`run.log` says so). If the chosen BPS version cannot read that file (BPS 4.4.x cannot read AUX files made for BPS 4.5.0), the run uses the next newest one it can read, and `run.log` says which. |
 | `global_coverage` | yes | `2` | Whole number, 1 or more. FD needs 2 or more, because it compares with the coverage before. |
 | `plan_only` | no | `false` | `true` prints the plan and stops. Nothing is downloaded. |
 | `keep_l1c` | no | `false` | `false` deletes each stack's L1C download once its L2A is done, to save disk. Rerunning with another BPS version then downloads again. `true` keeps it. |
@@ -248,6 +248,7 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 | `The area of interest covers no BPS tile` | The grid covers latitude -70 to 70. Use an area inside it. |
 | `No INTERFEROMETRIC stacks found for global_coverage ... and baseline ... over the area of interest.` | There is no data for that phase, coverage and baseline here. Try other values. |
 | `No ... AUX file found in the catalogue.` | The MAAP catalogue has no AUX file of that type. Try again later. |
+| `BPS X cannot read any AUX_... file in the catalogue ...` | Usually all AUX files of that type are made for a newer BPS version. `run.log` gives BPS's reason for each file. The image needs a newer BPS version: tell the maintainer. |
 | `No previous FD found for any stack` | FD needs finished FD products from the coverage before. Check `global_coverage`. |
 | `The run needs to download X GB, more than max_download_gb=500.` | Choose a smaller area, or raise `max_download_gb`. |
 | `Not enough disk space: X GB needed, Y GB free on the input folder.` | Free space, or move `my-run/` to a bigger disk. |

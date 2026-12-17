@@ -25,6 +25,12 @@ L2A_TYPES = ("FP_FH__L2A", "FP_GN__L2A", "FP_FD__L2A")  # FD only in INTERFEROME
 NEEDS = {"FH": "FP_FH__L2A", "FD": "FP_FD__L2A", "AGB": "FP_GN__L2A"}
 L2B_GLOB = {"FH": "BIO_FP_FH__L2B_*", "FD": "BIO_FP_FD__L2B_*", "AGB": "BIO_FP_AGB_L2B_*"}
 TILE_RE = re.compile(r"_T([NS]\d\d[EW]\d{3})_")
+AUX_CHECK = {  # BPS's own check of each AUX type: the XSD of the installed BPS version
+    "AUX_PP2_2A": "l2a_processor.processor_interface.xsd_validation import validate_aux_pp2_2a",
+    "AUX_PP2_FH": "l2b_fh_processor.processor_interface.xsd_validation import validate_aux_pp2_fh",
+    "AUX_PP2_FD": "l2b_fd_processor.processor_interface.xsd_validation import validate_aux_pp2_fd",
+    "AUX_PP2_AB": "l2b_agb_processor.processor_interface.xsd_validation import validate_aux_pp2_agb",
+}
 
 
 class RunError(Exception):
@@ -221,6 +227,38 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def aux_error(python: Path, kind: str, product: Path) -> str | None:
+    """None if the BPS version of this python can read the AUX product, else BPS's reason."""
+    code = ("import sys; from pathlib import Path; "
+            "from bps.common import retrieve_aux_product_data_single_content as content; "
+            f"from bps.{AUX_CHECK[kind]} as check; check(content(Path(sys.argv[1])))")
+    r = subprocess.run([str(python), "-I", "-c", code, str(product)], capture_output=True, text=True)
+    if r.returncode == 0:
+        return None
+    last = [line for line in r.stderr.splitlines() if line.strip()][-1:] or [f"exit code {r.returncode}"]
+    return last[0].split("does not validate: ")[-1]
+
+
+def _aux(ctx: Context, kind: str) -> dict:
+    """The best AUX file of this kind that the chosen BPS version can read. Every AUX format
+    changed in BPS 4.5.0, so BPS 4.4.x cannot read the files made for 4.5.0 and later."""
+    dest, v, cands = ctx.in_dir / "AUX", ctx.cfg.bps_version, ctx.plan["aux_candidates"][kind]
+    for i, p in enumerate(cands):
+        try:
+            download.fetch(p, dest, ctx.token)
+        except download.DownloadError as e:
+            raise RunError(f"Could not download the AUX files: {e}") from None
+        err = aux_error(ctx.bin_dir / "python", kind, dest / p["id"])
+        if err is None:
+            if i:
+                ctx.log.warning("Using %s instead: BPS %s can read it.", p["id"], v)
+            return p
+        ctx.log.warning("BPS %s cannot read %s (%s), so the next %s file is tried.", v, p["id"], err, kind)
+        download.remove(dest, p["id"])
+    raise RunError(f"BPS {v} cannot read any {kind} file in the catalogue ({len(cands)} tried, see "
+                   "run.log): ask the image maintainer for a BPS version that can.")
+
+
 def run_all(ctx: Context) -> dict:
     cfg, plan = ctx.cfg, ctx.plan
     image = versions.load_manifest().get("image", {})
@@ -228,11 +266,7 @@ def run_all(ctx: Context) -> dict:
     ctx.out_dir.mkdir(parents=True, exist_ok=True)
     download.cleanup_partial(ctx.in_dir / "AUX")
     download.cleanup_partial(ctx.in_dir / "L2A_PREV")
-    try:
-        for p in plan["aux"].values():
-            download.fetch(p, ctx.in_dir / "AUX", ctx.token)
-    except download.DownloadError as e:
-        raise RunError(f"Could not download the AUX files: {e}") from None
+    plan["aux"] = {k: _aux(ctx, k) for k in plan["aux"]}  # job orders and report use these
     secs["aux"], t = round(time.monotonic() - t, 1), time.monotonic()
 
     order = sorted(plan["stacks"])

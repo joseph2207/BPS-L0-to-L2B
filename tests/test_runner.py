@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from shapely.geometry import box
 
-from bpsrun import download
+from bpsrun import download, runner
 from bpsrun.plan import _gb, remaining_gb
 from bpsrun.config import Config
 from bpsrun.runner import Context, RunError, exit_code, run_all, run_processor, ver_dir
@@ -26,6 +26,12 @@ FH_TARGETS = {"N05W061": ["STACK_A"], "N05W060": ["STACK_A", "STACK_B"]}
 @pytest.fixture(autouse=True)
 def no_delay(monkeypatch):
     monkeypatch.setattr(download, "BACKOFF", 0)
+
+
+@pytest.fixture(autouse=True)
+def aux_readable(monkeypatch):
+    """BPS's own AUX check needs a real AUX file (tests/test_auxcheck.py): here BPS reads them all."""
+    monkeypatch.setattr(runner, "aux_error", lambda python, kind, product: None)
 
 
 class FakeToken:
@@ -82,9 +88,9 @@ def make_plan(srv, output="FH", phase="I", targets=FH_TARGETS, prev=(), kind="ti
               for sid in sids}
     tl = [{"id": t, "kind": kind, "tiles": [t], "aoi_tiles": [t], "stacks": s}
           for t, s in targets.items()]
-    return {"schema": 1, "targets": tl, "stacks": stacks, "aoi_tiles": list(targets),
-            "aux": {"AUX_PP2_2A": srv.product("BIO_AUX_PP2_2A_X"),
-                    AUX[output]: srv.product(f"BIO_{AUX[output]}_X")},
+    aux = {"AUX_PP2_2A": srv.product("BIO_AUX_PP2_2A_X"), AUX[output]: srv.product(f"BIO_{AUX[output]}_X")}
+    return {"schema": 2, "targets": tl, "stacks": stacks, "aoi_tiles": list(targets),
+            "aux": aux, "aux_candidates": {k: [p] for k, p in aux.items()},
             "skipped_stacks": [], "warnings": [], "download_gb": 1.0}
 
 
@@ -105,6 +111,44 @@ def make_ctx(tmp_path, plan, bin_dir, version="4.4.5", output="FH", phase="I", k
 
 def statuses(rep):
     return {t["id"]: t["status"] for t in rep["targets"]}
+
+
+def test_aux_bps_cannot_read_is_replaced_by_an_older_one(tmp_path, srv, stub_bin, monkeypatch, caplog):
+    # AUX files made for BPS 4.5.0 fail the check of BPS 4.4.x: the run uses the next file it can read
+    plan = make_plan(srv)
+    for k in plan["aux"]:
+        plan["aux_candidates"][k] = [srv.product(f"BIO_{k}_NEW"), srv.product(f"BIO_{k}_OLD")]
+        plan["aux"][k] = plan["aux_candidates"][k][0]
+    calls = []
+
+    def check(python, kind, product):
+        calls.append((python, kind, product.name))
+        return "'schemaVersion' attribute not allowed for element" if product.name.endswith("_NEW") else None
+    monkeypatch.setattr(runner, "aux_error", check)
+    ctx = make_ctx(tmp_path, plan, stub_bin())
+    with caplog.at_level(logging.WARNING, logger="bpsrun.test"):
+        rep = run_all(ctx)
+    assert statuses(rep) == {"N05W061": "done", "N05W060": "done"}
+    assert rep["aux"] == {"AUX_PP2_2A": "BIO_AUX_PP2_2A_OLD", "AUX_PP2_FH": "BIO_AUX_PP2_FH_OLD"}
+    assert calls[:2] == [(ctx.bin_dir / "python", "AUX_PP2_2A", "BIO_AUX_PP2_2A_NEW"),
+                         (ctx.bin_dir / "python", "AUX_PP2_2A", "BIO_AUX_PP2_2A_OLD")]
+    assert sorted(p.name for p in (ctx.in_dir / "AUX").iterdir()) == [  # the NEW ones were removed
+        "BIO_AUX_PP2_2A_OLD", "BIO_AUX_PP2_2A_OLD.complete",
+        "BIO_AUX_PP2_FH_OLD", "BIO_AUX_PP2_FH_OLD.complete"]
+    jos = " ".join(j.read_text() for j in (ver_dir(ctx) / "joborders").glob("*.xml"))
+    assert "_OLD<" in jos and "_NEW" not in jos
+    assert ("BPS 4.4.5 cannot read BIO_AUX_PP2_FH_NEW ('schemaVersion' attribute not allowed for element), "
+            "so the next AUX_PP2_FH file is tried.") in caplog.text
+    assert "Using BIO_AUX_PP2_FH_OLD instead: BPS 4.4.5 can read it." in caplog.text
+
+
+def test_aux_none_readable_stops_before_the_stacks(tmp_path, srv, stub_bin, monkeypatch):
+    monkeypatch.setattr(runner, "aux_error", lambda *a: "'schemaVersion' attribute not allowed for element")
+    ctx = make_ctx(tmp_path, make_plan(srv), stub_bin())
+    with pytest.raises(RunError, match=r"^BPS 4\.4\.5 cannot read any AUX_PP2_2A file in the catalogue "
+                                       r"\(1 tried, see run\.log\)"):
+        run_all(ctx)
+    assert srv.hits == ["BIO_AUX_PP2_2A_X"] and not (ctx.in_dir / "AUX" / "BIO_AUX_PP2_2A_X").exists()
 
 
 def test_fh_end_to_end(tmp_path, srv, stub_bin):

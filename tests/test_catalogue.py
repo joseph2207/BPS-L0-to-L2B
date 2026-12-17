@@ -152,18 +152,22 @@ def _aux_item(name, start, end):
 
 
 def test_aux_newest_with_the_baseline(aux_search):
-    # as find_aux_files.py: the newest file with the requested baseline
-    p = catalogue.select_aux("AUX_PP2_2A", "02", IN_2017, search=aux_search)
-    assert p["id"].endswith("_02_AAAAAZ") and p["collection"] == "BiomassAux"  # ZZZZZZ is not valid in 2017
-    assert catalogue.select_aux("AUX_PP2_2A", "1", IN_2017, search=aux_search)["id"].endswith("_01_AAAAZZ")
+    # as find_aux_files.py: the newest file with the requested baseline comes first. The run tries
+    # the others in this order when the chosen BPS version cannot read it.
+    c = catalogue.aux_candidates("AUX_PP2_2A", "02", IN_2017, search=aux_search)
+    assert [p["id"][-9:] for p in c] == [  # ZZZZZZ is not valid in 2017
+        "02_AAAAAZ", "02_AAAAAB", "02_ZZZZZZ", "01_AAAAZZ", "01_AAAAAA"]
+    assert c[0]["collection"] == "BiomassAux"
+    c = catalogue.aux_candidates("AUX_PP2_2A", "1", IN_2017, search=aux_search)
+    assert c[0]["id"].endswith("_01_AAAAZZ")
 
 
 def test_aux_newest_other_baseline_when_missing(aux_search, caplog):
     # as find_aux_files.py: no file with baseline 03, so the newest file of any other baseline,
     # by creation date: 01_AAAAZZ is newer than every baseline-02 file valid in 2017
     with caplog.at_level(logging.WARNING, logger="bpsrun.catalogue"):
-        p = catalogue.select_aux("AUX_PP2_2A", "03", IN_2017, search=aux_search)
-    assert p["id"].endswith("_01_AAAAZZ")
+        c = catalogue.aux_candidates("AUX_PP2_2A", "03", IN_2017, search=aux_search)
+    assert c[0]["id"].endswith("_01_AAAAZZ") and len(c) == 5
     assert "No AUX_PP2_2A AUX file with baseline 03 (baselines in the catalogue: 01, 02)" in caplog.text
 
 
@@ -177,15 +181,16 @@ def test_aux_catalogue_names():
                        "2025-05-22T00:00:00Z", "2026-12-31T00:00:00Z")]
     with serve(stac_route({"BiomassAux": items})) as base:
         s = functools.partial(catalogue.search, url=base)
-        p = catalogue.select_aux("AUX_PP2_2A", "02", [datetime(2026, 1, 15, tzinfo=timezone.utc)], search=s)
-    assert p["id"].endswith("_02_E1DPJ4")
+        jan_2026 = [datetime(2026, 1, 15, tzinfo=timezone.utc)]
+        c = catalogue.aux_candidates("AUX_PP2_2A", "02", jan_2026, search=s)
+    assert [p["id"][-9:] for p in c] == ["02_E1DPJ4", "02_DQ9ISI", "01_DLY0A4"]
 
 
 def test_aux_none_found(caplog):
     with serve(stac_route({"BiomassAux": [_aux_item("BIO_AUX_PP2_2A_X", None, None)]})) as base:
         s = functools.partial(catalogue.search, url=base)
         with pytest.raises(CatalogueError, match="No AUX_PP2_2A AUX file found in the catalogue"):
-            catalogue.select_aux("AUX_PP2_2A", "02", IN_2017, search=s)
+            catalogue.aux_candidates("AUX_PP2_2A", "02", IN_2017, search=s)
     assert "dropping item with unrecognised id: BIO_AUX_PP2_2A_X" in caplog.text
 
 

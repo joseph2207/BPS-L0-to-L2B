@@ -32,6 +32,7 @@ def env(tmp_path, monkeypatch, manifest, stub_bin):
     monkeypatch.setattr(preflight, "memory_gb", lambda: 32.0)
     monkeypatch.setattr(Token, "bearer", lambda self: "tok")
     monkeypatch.setattr(download, "BACKOFF", 0)
+    monkeypatch.setattr(runner, "aux_error", lambda python, kind, product: None)  # stub AUX files
     work = tmp_path / "workDir"
     (work / "resources").mkdir(parents=True)
     for n in ("FNF", "LCM", "CAL_AB"):

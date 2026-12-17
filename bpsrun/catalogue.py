@@ -165,9 +165,10 @@ def _aux_name(product_id: str) -> tuple[int, int]:
     return int(parts[-2]), int(parts[-1], 36)
 
 
-def select_aux(product_type, baseline, acq_times, search=search):
-    """As find_aux_files.py: the newest file with the requested baseline, or else the newest file
-    of the other baselines. Files valid on every acquisition date come first."""
+def aux_candidates(product_type, baseline, acq_times, search=search) -> list[dict]:
+    """The AUX files of this type, best first. The first is find_aux_files.py's choice: the newest
+    file with the requested baseline, or else the newest file of the other baselines, with files
+    valid on every acquisition date first. The run uses the first one its BPS version can read."""
     items = []
     for it in search("BiomassAux", aux_filter(product_type)):
         try:
@@ -176,20 +177,18 @@ def select_aux(product_type, baseline, acq_times, search=search):
             log.warning("dropping item with unrecognised id: %s", it.get("id"))
     if not items:
         raise CatalogueError(f"No {product_type} AUX file found in the catalogue.")
-    pick = [x for x in items if x[0] == int(baseline)]
-    if not pick:
+    if not any(x[0] == int(baseline) for x in items):
         have = ", ".join(f"{b:02d}" for b in sorted({x[0] for x in items}))
         log.warning("No %s AUX file with baseline %s (baselines in the catalogue: %s): "
                     "using the newest file of another baseline.", product_type, baseline, have)
-        pick = items
     times = [_utc(t.isoformat()) for t in acq_times]
 
     def covers(i):
         p = i["properties"]
-        return (p.get("start_datetime") and p.get("end_datetime")
-                and all(_utc(p["start_datetime"]) <= t <= _utc(p["end_datetime"]) for t in times))
-    best = max([x for x in pick if covers(x[2])] or pick, key=lambda x: x[1])
-    return _product(best[2], "BiomassAux")
+        return bool(p.get("start_datetime") and p.get("end_datetime")
+                    and all(_utc(p["start_datetime"]) <= t <= _utc(p["end_datetime"]) for t in times))
+    items.sort(key=lambda x: (x[0] == int(baseline), covers(x[2]), x[1]), reverse=True)
+    return [_product(x[2], "BiomassAux") for x in items]
 
 
 def previous_fd(stack, phase, coverage, search=search):
