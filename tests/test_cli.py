@@ -184,3 +184,15 @@ def test_resources_in_work_folder(env):
     # Intellect keeps the resources in the work folder itself, in lower case (work/fnf)
     (env["work"] / "resources" / "FNF").rename(env["work"] / "fnf")
     assert go(env, "check") == 0
+
+
+def test_fstep_inputs_file_is_used(env):
+    # the Insula docs name the job's inputs file FSTEP-WPS-INPUT.properties
+    (env["work"] / "FSTEP-WPS-INPUT.properties").write_text(PROPS)
+    assert go(env, "check", props=None) == 0
+    assert not (env["work"] / "WPS-INPUT.properties").exists()  # no template written
+
+
+def test_wps_props_wins_over_fstep(env):
+    (env["work"] / "FSTEP-WPS-INPUT.properties").write_text("broken")
+    assert go(env, "check") == 0

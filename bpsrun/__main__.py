@@ -76,6 +76,8 @@ def _run(cmd: str, env, log_holder: list) -> int:
     in_dir = Path(env.get("IN_DIR") or work / "inDir")
     out_dir = Path(env.get("OUT_DIR") or work / "outDir")
     props = Path(env.get("WPS_PROPS") or work / "WPS-INPUT.properties")
+    if not props.exists() and (work / "FSTEP-WPS-INPUT.properties").is_file():
+        props = work / "FSTEP-WPS-INPUT.properties"  # the name the Insula docs give the job's inputs file
     res_roots = [Path(env.get("RESOURCES_DIR", "/home/worker/resources")), work / "resources", work]
     try:
         manifest = versions.load_manifest()
