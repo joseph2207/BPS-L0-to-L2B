@@ -158,21 +158,38 @@ def _utc(s):
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
+def _aux_name(product_id: str) -> tuple[int, int]:
+    """Baseline and creation date (base 36) of BIO_AUX_<type>_<start>_<stop>_<baseline>_<created>,
+    read as find_aux_files.py of the old deployment reads them."""
+    parts = product_id.split("_")
+    return int(parts[-2]), int(parts[-1], 36)
+
+
 def select_aux(product_type, baseline, acq_times, search=search):
-    items = _valid(search("BiomassAux", aux_filter(product_type)))
-    ok = [i for i in items if id_tail(i["id"])["baseline"] == baseline]
-    if not ok:
-        have = sorted({b for i in items if (b := id_tail(i["id"])["baseline"])})
-        raise CatalogueError(f"no {product_type} AUX with baseline {baseline}; "
-                             f"baselines available: {', '.join(have) or 'none'}")
+    """As find_aux_files.py: the newest file with the requested baseline, or else the newest file
+    of the other baselines. Files valid on every acquisition date come first."""
+    items = []
+    for it in search("BiomassAux", aux_filter(product_type)):
+        try:
+            items.append((*_aux_name(it["id"]), it))
+        except (ValueError, IndexError):
+            log.warning("dropping item with unrecognised id: %s", it.get("id"))
+    if not items:
+        raise CatalogueError(f"No {product_type} AUX file found in the catalogue.")
+    pick = [x for x in items if x[0] == int(baseline)]
+    if not pick:
+        have = ", ".join(f"{b:02d}" for b in sorted({x[0] for x in items}))
+        log.warning("No %s AUX file with baseline %s (baselines in the catalogue: %s): "
+                    "using the newest file of another baseline.", product_type, baseline, have)
+        pick = items
     times = [_utc(t.isoformat()) for t in acq_times]
 
     def covers(i):
         p = i["properties"]
         return (p.get("start_datetime") and p.get("end_datetime")
                 and all(_utc(p["start_datetime"]) <= t <= _utc(p["end_datetime"]) for t in times))
-    best = max(([i for i in ok if covers(i)] or ok), key=lambda i: id_tail(i["id"])["gen"])
-    return _product(best, "BiomassAux")
+    best = max([x for x in pick if covers(x[2])] or pick, key=lambda x: x[1])
+    return _product(best[2], "BiomassAux")
 
 
 def previous_fd(stack, phase, coverage, search=search):

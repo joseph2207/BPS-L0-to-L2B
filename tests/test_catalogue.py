@@ -1,5 +1,6 @@
 import functools
 import json
+import logging
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -97,7 +98,6 @@ def test_retry_then_fail(failures, ok):
 def test_id_tail():
     t = catalogue.id_tail("BIO_S1_STA__1S_20170101T060307_20170101T060332_I_G03_M03_C03_T000_F003_05_D4XNNT")
     assert t == {"track": "000", "frame": "003", "baseline": "05", "gen": int("D4XNNT", 36)}
-    assert catalogue.id_tail(load("aux")[0]["id"])["track"] is None
     with pytest.raises(ValueError):
         catalogue.id_tail("garbage")
 
@@ -136,14 +136,57 @@ def test_membership_area(l1c_search):
     assert m == {"N10E020": ["STK_AB"], "N10E021": ["STK_AB"], "N10E022": [], "N11E020": []}
 
 
-def test_aux_baseline_required():
+@pytest.fixture
+def aux_search():
     with serve(stac_route({"BiomassAux": load("aux")})) as base:
+        yield functools.partial(catalogue.search, url=base)
+
+
+IN_2017 = [datetime(2017, 6, 1, tzinfo=timezone.utc)]
+
+
+def _aux_item(name, start, end):
+    return {"id": name, "geometry": None,
+            "properties": {"product:type": "AUX_PP2_2A", "start_datetime": start, "end_datetime": end},
+            "assets": {"product": {"href": f"https://example.test/{name}.zip", "file:size": 1}}}
+
+
+def test_aux_newest_with_the_baseline(aux_search):
+    # as find_aux_files.py: the newest file with the requested baseline
+    p = catalogue.select_aux("AUX_PP2_2A", "02", IN_2017, search=aux_search)
+    assert p["id"].endswith("_02_AAAAAZ") and p["collection"] == "BiomassAux"  # ZZZZZZ is not valid in 2017
+    assert catalogue.select_aux("AUX_PP2_2A", "1", IN_2017, search=aux_search)["id"].endswith("_01_AAAAZZ")
+
+
+def test_aux_newest_other_baseline_when_missing(aux_search, caplog):
+    # as find_aux_files.py: no file with baseline 03, so the newest file of any other baseline,
+    # by creation date: 01_AAAAZZ is newer than every baseline-02 file valid in 2017
+    with caplog.at_level(logging.WARNING, logger="bpsrun.catalogue"):
+        p = catalogue.select_aux("AUX_PP2_2A", "03", IN_2017, search=aux_search)
+    assert p["id"].endswith("_01_AAAAZZ")
+    assert "No AUX_PP2_2A AUX file with baseline 03 (baselines in the catalogue: 01, 02)" in caplog.text
+
+
+def test_aux_catalogue_names():
+    # the three AUX_PP2_2A files the MAAP catalogue returned to the first job on ESA MAAP Processing
+    items = [_aux_item("BIO_AUX_PP2_2A_20250522T000000_20261231T000000_01_DLY0A4",
+                       "2025-05-22T00:00:00Z", "2026-12-31T00:00:00Z"),
+             _aux_item("BIO_AUX_PP2_2A_20250522T000000_20270410T000000_02_E1DPJ4",
+                       "2025-05-22T00:00:00Z", "2027-04-10T00:00:00Z"),
+             _aux_item("BIO_AUX_PP2_2A_20250522T000000_20261231T000000_02_DQ9ISI",
+                       "2025-05-22T00:00:00Z", "2026-12-31T00:00:00Z")]
+    with serve(stac_route({"BiomassAux": items})) as base:
         s = functools.partial(catalogue.search, url=base)
-        t = [datetime(2017, 6, 1, tzinfo=timezone.utc)]
-        with pytest.raises(CatalogueError, match="01, 02"):
-            catalogue.select_aux("AUX_PP1", "03", t, search=s)
-        p = catalogue.select_aux("AUX_PP1", "02", t, search=s)
-    assert p["id"].endswith("_02_AAAAAZ") and p["collection"] == "BiomassAux"  # ZZZZZZ does not cover 2017
+        p = catalogue.select_aux("AUX_PP2_2A", "02", [datetime(2026, 1, 15, tzinfo=timezone.utc)], search=s)
+    assert p["id"].endswith("_02_E1DPJ4")
+
+
+def test_aux_none_found(caplog):
+    with serve(stac_route({"BiomassAux": [_aux_item("BIO_AUX_PP2_2A_X", None, None)]})) as base:
+        s = functools.partial(catalogue.search, url=base)
+        with pytest.raises(CatalogueError, match="No AUX_PP2_2A AUX file found in the catalogue"):
+            catalogue.select_aux("AUX_PP2_2A", "02", IN_2017, search=s)
+    assert "dropping item with unrecognised id: BIO_AUX_PP2_2A_X" in caplog.text
 
 
 def test_previous_fd_match(l1c_search):
