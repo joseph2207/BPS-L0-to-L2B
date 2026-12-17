@@ -69,7 +69,9 @@ def _table(rep: dict) -> str:
 
 
 def _versions_table(m: dict) -> str:
-    return "\n".join(f"{v}  {i['tag']}  {i['bin']}" for v, i in m["versions"].items())
+    return "\n".join(f"{v}  {i['tag']}  {i['bin']}"
+                     + (f"  with fixes: {', '.join(i['fixes'])}" if i.get("fixes") else "")
+                     for v, i in m["versions"].items())
 
 
 def _in_dir(env) -> Path:
@@ -149,6 +151,8 @@ def _run(cmd: str, env, log_holder: list) -> int:
     image = manifest.get("image", {})
     log.info("bpsrun: BPS %s, tag %s, image %s (%s)", v, info["tag"],
              image.get("tag"), image.get("commit"))
+    if info.get("fixes"):
+        log.info("BPS %s includes ESA's fixes from a later BPS release: %s", v, ", ".join(info["fixes"]))
     log.info("Inputs: %s", cfg.public_dict())
     for w in warns:
         log.info("Warning: %s", w)

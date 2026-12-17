@@ -36,6 +36,12 @@ def names(kind, root, bl):
             for a in (-1, 0, 1) for b in (-1, 0, 1)]
 
 
+def error(msg):
+    """An error line as BPS's logger writes it."""
+    print(f"2026-01-01T00:00:00.000000 stub {sys.argv[1]} 00.00 {sys.argv[1]} [0000000001]: [E] {msg}",
+          file=sys.stderr)
+
+
 def main(argv):
     kind = argv[1]
     if "--version" in argv:
@@ -48,13 +54,13 @@ def main(argv):
     if os.environ.get("STUB_EXIT"):
         return int(os.environ["STUB_EXIT"])
     if os.environ.get("STUB_FAIL") and os.environ["STUB_FAIL"] in xml:
-        print("ERROR stub: failing on request", file=sys.stderr)
+        error("stub: failing on request")
         return 128
     mod, fn = PARSERS[kind].split(":")
     try:
         getattr(importlib.import_module(mod), fn)(xml)
     except Exception as e:
-        print(f"ERROR stub: JobOrder rejected: {e}", file=sys.stderr)
+        error(f"stub: JobOrder rejected: {e}")
         return 128
     print(f"stub {kind}: JobOrder accepted")
     if os.environ.get("STUB_NO_OUTPUT") == "1":
