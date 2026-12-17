@@ -94,7 +94,7 @@ def test_writable_creates(tmp_path):
 
 @pytest.mark.parametrize("err,hint", [(errno.EROFS, "Remove :ro from the my-run mount"),
                                       (errno.EACCES, "create my-run yourself"),
-                                      (errno.EACCES, "with podman: --userns=keep-id")])
+                                      (errno.EACCES, "with podman: --user 0:0")])
 def test_not_writable_says_why(tmp_path, monkeypatch, err, hint):
     def fail(self, *a, **k):
         raise OSError(err, os.strerror(err), str(self))

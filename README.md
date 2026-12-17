@@ -110,18 +110,18 @@ docker run --rm -it `
   ghcr.io/joseph2207/bps-multiversion:latest
 ```
 
-**Podman** (for example the ESA MAAP JupyterHub terminal): use `podman` in place of `docker`, and `--userns=keep-id` in place of the `--user` line. Create `my-run` first:
+**Podman** (for example the ESA MAAP JupyterHub terminal): use `podman` in place of `docker`, and `--user 0:0` in place of the `--user` line. Create `my-run` first:
 
 ```
 mkdir -p my-run
 podman run --rm -it \
-  --userns=keep-id \
+  --user 0:0 \
   -v "$PWD/my-run:/home/worker/workDir" \
   -v "/path/to/bps-resources:/home/worker/resources:ro" \
   ghcr.io/joseph2207/bps-multiversion:latest
 ```
 
-Without `--userns=keep-id`, rootless podman shows your folder to the container as owned by root, and the run stops because it cannot write to `my-run`. `--user` does not fix that under podman. If podman fails with an error about `slirp4netns`, `pasta` or `/dev/net/tun`, add `--network host`. Podman keeps images in your home folder (`~/.local/share/containers`), so leave about 3 GB free there for the image.
+Rootless podman runs root inside the container as your own user, so with `--user 0:0` the run writes to `my-run` as you, and the files belong to you. Without it, the image's own user cannot write to `my-run` and the run stops. `--userns=keep-id` works too, but the first run of each image then waits a minute or more, with nothing printed, while podman copies the image. If podman fails with an error about `slirp4netns`, `pasta` or `/dev/net/tun`, add `--network host`. Podman keeps images in your home folder (`~/.local/share/containers`), so leave about 3 GB free there for the image.
 
 The first time, `my-run/` has no input file. The image writes a template and stops:
 
@@ -238,7 +238,7 @@ The report also lists the BPS version and tag, the image tag, commit and lock ha
 | `desired_output=FD needs mission_phase=INTERFEROMETRIC.` or `... needs global_coverage 2 or more` | FD is only for INTERFEROMETRIC and coverage 2 or more. |
 | `Docker has only 15.7 GB of memory; BPS needs at least 20 GB.` | Raise Docker's memory (Mac: Settings, Resources. Windows: `.wslconfig`, then `wsl --shutdown`). |
 | `Memory is 24.0 GB; 30 GB is recommended for FH ...` | A warning. The run continues, but may run out of memory. Below 30 GB for FH and FD, and below 64 GB for AGB (Docker's setting; the container sees a little less, which is allowed for), you get this warning. |
-| `Folder ... is not writable (Permission denied). On Linux add --user "$(id -u):$(id -g)" ...` | Add the `--user` line (Linux). With podman, add `--userns=keep-id` instead. If Docker created `my-run` because it did not exist, it belongs to root: delete it, create it yourself, and run again. |
+| `Folder ... is not writable (Permission denied). On Linux add --user "$(id -u):$(id -g)" ...` | Add the `--user` line (Linux). With podman, add `--user 0:0` instead. If Docker created `my-run` because it did not exist, it belongs to root: delete it, create it yourself, and run again. |
 | `Folder ... is not writable (Read-only file system). Remove :ro from the my-run mount ...` | Only the resources mount ends in `:ro`. Remove `:ro` from the `my-run` line. |
 | `Resource folders not found. Looked in: ...` | Mount `bps-resources` as in the run command, or put `FNF` (and `LCM`, `CAL_AB` for AGB) in `my-run/resources/`. |
 | `Your MAAP token is invalid or expired (HTTP ...)` | Get a new token at the MAAP portal (they last 90 days) and paste it into the input file. Make sure you pasted all of it. |
