@@ -15,7 +15,7 @@ Code: <https://github.com/joseph2207/BPS-multi-versions>
 - **Memory**: BPS needs at least 20 GB, and the run stops if Docker has less. Use 32 GB or more for FH and FD, and 64 GB for AGB.
 - **Disk**: the plan tells you how much before it downloads anything. A single stack is about 1.5 GB (INTERFEROMETRIC: about 3 products of about 0.5 GB) or 3.5 GB (TOMOGRAPHIC: about 7 products). One AGB block can need about 350 GB.
 - A **MAAP account** and its offline token (see below).
-- The **BPS resource folders** `FNF`, and for AGB also `LCM` and `CAL_AB`. They are not inside the image. Get them from ESA.
+- The **BPS resource folders** `FNF`, and for AGB also `LCM` and `CAL_AB`. They are not inside the image. Get them from ESA. `LCM` and `CAL_AB` each hold the unzipped AUX product folder (`BIO_AUX_L2_LCM_...`, `BIO_AUX_CAL_AB_...`).
 
 ## One-time setup
 
@@ -54,8 +54,8 @@ You should see five lines, one per version, such as `4.4.5  04.45  ...`. The 4.4
 my-run/            your working folder (you create it)
 bps-resources/     the ESA resource folders (you put them here)
 ├── FNF/
-├── LCM/           only needed for AGB
-└── CAL_AB/        only needed for AGB
+├── LCM/           only needed for AGB, holds BIO_AUX_L2_LCM_<dates>_<version>/
+└── CAL_AB/        only needed for AGB, holds BIO_AUX_CAL_AB_<dates>_<version>/
 ```
 
 The image fills `my-run/` with `WPS-INPUT.properties` (the file you write), `inDir/` (downloads, deleted after each stack unless `keep_l1c=true`) and `outDir/` (results, logs, report).
@@ -249,6 +249,7 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `Folder ... is not writable (Permission denied). On Linux add --user "$(id -u):$(id -g)" ...` | Add the `--user` line (Linux). With podman, add `--user 0:0` instead. If Docker created `my-run` because it did not exist, it belongs to root: delete it, create it yourself, and run again. |
 | `Folder ... is not writable (Read-only file system). Remove :ro from the my-run mount ...` | Only the resources mount ends in `:ro`. Remove `:ro` from the `my-run` line. |
 | `Resource folders not found. Looked in: ...` | Mount `bps-resources` as in the run command, or put `FNF` (and `LCM`, `CAL_AB` for AGB) in `my-run/resources/`. |
+| `No CAL_AB product in ...` or `No LCM product in ...` | BPS reads the AUX product folder itself, so put the unzipped `BIO_AUX_CAL_AB_...` folder inside `CAL_AB` and `BIO_AUX_L2_LCM_...` inside `LCM`. If a folder holds several, the run takes the one valid until the latest date. `run.log` names the folders it uses. |
 | `Your MAAP token is invalid or expired (HTTP ...)` | Get a new token at the MAAP portal (they last 90 days) and paste it into the input file. Make sure you pasted all of it. |
 | `MAAP IAM could not be reached. Check your internet connection.` | Check your network, proxy or VPN, and try again. |
 | `The area of interest covers no BPS tile` | The grid covers latitude -70 to 70. Use an area inside it. |
@@ -297,9 +298,9 @@ On ESA MAAP Processing (Insula Intellect) the image runs as a processing service
 
 `global_coverage` is a string input, like `baseline`, so the job gets exactly what the user typed (a number input could arrive as `1.0`, which is not accepted).
 
-4. Add two outputs, both with the format "Any other format": `products` (one zip per L2B product) and `report` (`run_report.json`, `plan.json`, `run.log` and the BPS logs).
+4. Add two outputs, both with the format "Any other format": `products` (one zip per L2B product) and `report` (one zip, `BPS_report_<UTC date and time>.zip`, with `run_report.json`, `plan.json`, `run.log` and the BPS logs).
 5. Under **Required resources**, set Memory and Storage. Both are set once for the service and apply to every job. Memory: 64 GB covers FH, FD and AGB; with 32 GB, FH and FD run normally and an AGB job runs with a low-memory warning. Storage must hold the disk needed that a `plan_only=true` job reports in `run.log` (it is there even when that job stops because the disk is too small), plus room for the products, which stay in the work folder and are zipped once more at the end of the job. Size it for the largest area your users will process.
-6. The BPS resource folders must be in the job's work folder: `/home/worker/workDir/fnf`, and for AGB also `lcm` and `cal_ab`. Upper or lower case both work.
+6. The BPS resource folders must be in the job's work folder: `/home/worker/workDir/fnf`, and for AGB also `lcm` and `cal_ab`, each with its unzipped AUX product folder inside (`lcm/BIO_AUX_L2_LCM_...`, `cal_ab/BIO_AUX_CAL_AB_...`). Upper or lower case both work. `run.log` lists the folders the job used.
 7. Click **Build**. It downloads the published image, so it takes a minute or two. If it stops because it cannot download `ghcr.io/joseph2207/bps-multiversion`, the Intellect builder cannot reach GitHub's registry: contact the maintainer.
 
 To move the service to a new release, change the tag in the service's `ARG BASE_IMAGE=...` line and click **Build** again.
@@ -307,10 +308,10 @@ To move the service to a new release, change the tag in the service's `ARG BASE_
 ### For users of the service
 
 1. Open the service, draw your area on the map and fill in the form. Paste your MAAP offline token (see "Get your MAAP token").
-2. For a new area, run once with `plan_only=true`. Nothing is downloaded, and `run.log` in the `report` output lists the tiles, the stacks, the GB to download and the disk and memory needed.
-3. Run again with `plan_only=false`. The `products` output has one zip per L2B product. The `report` output has `run_report.json` (the status of each tile) and the logs.
+2. For a new area, run once with `plan_only=true`. Nothing is downloaded, and `run.log` in the `report` zip lists the tiles, the stacks, the GB to download and the disk and memory needed.
+3. Run again with `plan_only=false`. The `products` output has one zip per L2B product. The `report` output is one zip with `run_report.json` (the status of each tile), `plan.json` and all the logs.
 
-A job shows as successful in ESA MAAP Processing even when the processing failed, because the platform saves the outputs of successful jobs only. So always check the `report` output: `run_report.json` has the status of each tile, and if something failed, the reason is at the end of `run.log`. A job stopped from the platform saves no outputs.
+A job shows as successful in ESA MAAP Processing even when the processing failed, because the platform saves the outputs of successful jobs only. So always open the `report` zip: `run_report.json` has the status of each tile, and if something failed, the reason is at the end of `run.log`. A job stopped from the platform saves no outputs.
 
 The token is a job input like the others, so it is saved with the job. It is never written to the outputs.
 

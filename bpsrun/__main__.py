@@ -92,18 +92,22 @@ def _append(path: Path, msg: str) -> None:
 
 
 def _export(env) -> None:
-    """Copy the results into the Intellect output folders; never changes the exit code."""
+    """Zip the results into the Intellect output folders; never changes the exit code."""
     out = _out_dir(env)
     try:
-        n = intellect.export_outputs(out)
+        n, rep = intellect.export_outputs(out)
     except Exception as e:
         msg = f"Could not save the Intellect outputs: {e}"
         print(msg)
-        _append(out / "report" / "run.log", msg)
+        _append(out / "run.log", msg)
+        try:  # the report zip is small: there may still be room for it, now with the reason
+            intellect.export_report(out)
+        except Exception:
+            pass
         return
-    if (out / "report" / "run.log").is_file():
+    if rep:
         print(f"Saved {n} product{'' if n == 1 else 's'} to outDir/products "
-              "and the report to outDir/report.")
+              f"and the report to outDir/report/{rep.name}.")
 
 
 def _run(cmd: str, env, log_holder: list) -> int:
@@ -154,6 +158,7 @@ def _run(cmd: str, env, log_holder: list) -> int:
     if info.get("fixes"):
         log.info("BPS %s includes ESA's fixes from a later BPS release: %s", v, ", ".join(info["fixes"]))
     log.info("Inputs: %s", cfg.public_dict())
+    log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
     for w in warns:
         log.info("Warning: %s", w)
     token = Token(cfg.token)

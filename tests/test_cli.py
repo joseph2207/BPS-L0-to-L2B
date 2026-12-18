@@ -9,6 +9,7 @@ import pytest
 from bpsrun import __main__ as cli
 from bpsrun import download, plan as plan_mod, preflight, runner
 from bpsrun.auth import Token
+from tests.test_intellect import all_bytes, report_text
 from tests.test_runner import make_plan, srv  # noqa: F401  (srv is a fixture)
 
 PROPS = """aoi=POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))
@@ -205,6 +206,21 @@ def test_resources_in_work_folder(env):
     # Intellect keeps the resources in the work folder itself, in lower case (work/fnf)
     (env["work"] / "resources" / "FNF").rename(env["work"] / "fnf")
     assert go(env, "check") == 0
+    assert f"Resources: FNF={env['work'] / 'fnf'}" in (env["work"] / "outDir" / "run.log").read_text()
+
+
+def test_agb_resources_in_work_folder(env, monkeypatch):
+    # as on ESA MAAP Processing: work/fnf, work/lcm and work/cal_ab, each AUX product folder inside
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 64.0)
+    w = env["work"]
+    lcm = w / "lcm" / "BIO_AUX_L2_LCM_20200101T000000_20201231T000000_AFRS00"
+    cal = w / "cal_ab" / "BIO_AUX_CAL_AB_20190417T000000_20230316T000000_AFRS01"
+    for d in (w / "fnf", lcm, cal):
+        d.mkdir(parents=True)
+    for n in ("FNF", "LCM", "CAL_AB"):
+        (w / "resources" / n).rmdir()
+    assert go(env, "check", props=PROPS.replace("desired_output=FH", "desired_output=AGB")) == 0
+    assert f"Resources: FNF={w / 'fnf'}, LCM={lcm}, CAL_AB={cal}" in (w / "outDir" / "run.log").read_text()
 
 
 def test_fstep_inputs_file_is_used(env):
@@ -231,15 +247,16 @@ def test_intellect_full_run_exports(env, monkeypatch, srv, capsys):
     out = env["work"] / "outDir"
     zips = sorted(p.name for p in (out / "products").glob("*.zip"))
     assert zips and zips == sorted(Path(p).name + ".zip" for p in _report_products(env["work"]))
-    assert (out / "report" / "run.log").is_file() and (out / "report" / "run_report.json").is_file()
-    assert f"Saved {len(zips)} product" in capsys.readouterr().out
+    assert "bpsrun: BPS 4.4.5" in report_text(out) and json.loads(report_text(out, "run_report.json"))["targets"]
+    assert f"Saved {len(zips)} product{'' if len(zips) == 1 else 's'} to outDir/products and the report " \
+        "to outDir/report/BPS_report_" in capsys.readouterr().out
 
 
 def test_intellect_failed_run_still_exports_log(env, monkeypatch):
     monkeypatch.setattr(preflight, "memory_gb", lambda: 8.0)
     env["INTELLECT_OUTPUTS"] = "1"
     assert go(env) == 1
-    assert "8.0 GB" in (env["work"] / "outDir" / "report" / "run.log").read_text()
+    assert "8.0 GB" in report_text(env["work"] / "outDir")
 
 
 def test_intellect_export_error_keeps_exit_code(env, monkeypatch, srv, capsys):
@@ -249,7 +266,9 @@ def test_intellect_export_error_keeps_exit_code(env, monkeypatch, srv, capsys):
     with_plan(env, monkeypatch, make_plan(srv))
     env["INTELLECT_OUTPUTS"] = "1"
     assert go(env) == 0
-    assert "Could not save the Intellect outputs: [Errno 28] No space left on device" in capsys.readouterr().out
+    msg = "Could not save the Intellect outputs: [Errno 28] No space left on device"
+    assert msg in capsys.readouterr().out
+    assert msg in report_text(env["work"] / "outDir")  # the small report zip is tried again, with the reason
 
 
 def test_no_export_without_switch(env, monkeypatch, srv):
@@ -263,8 +282,8 @@ def test_intellect_bad_input_reason_is_saved(env):
     env["INTELLECT_OUTPUTS"] = "1"
     assert go(env, props=PROPS.replace("POLYGON((-60.5", "POLYGON((x")) == 1
     out = env["work"] / "outDir"
-    assert "aoi is not valid WKT" in (out / "report" / "run.log").read_text()
-    assert not any("SECRET123" in f.read_text(errors="ignore") for f in out.rglob("*") if f.is_file())
+    assert "aoi is not valid WKT" in report_text(out)
+    assert not any(b"SECRET123" in b for b in all_bytes(out))
 
 
 def test_intellect_no_saved_message_without_log(env, capsys):
@@ -281,22 +300,23 @@ def test_intellect_export_error_is_in_report_log(env, monkeypatch, srv):
     with_plan(env, monkeypatch, make_plan(srv))
     env["INTELLECT_OUTPUTS"] = "1"
     assert go(env) == 0
-    log = (env["work"] / "outDir" / "report" / "run.log").read_text()
-    assert "Could not save the Intellect outputs: [Errno 28] No space left on device" in log
+    out = env["work"] / "outDir"
+    assert "Could not save the Intellect outputs: [Errno 28] No space left on device" in report_text(out)
+    assert not list((out / "products").iterdir())  # no half-written zip
 
 
 def test_intellect_disk_full_saves_report(env, monkeypatch):
     l1c = env["work"] / "inDir" / "L1C" / "STACK_A"
     l1c.mkdir(parents=True)
     (l1c / "x.zip").write_text("x")
-    log = env["work"] / "outDir" / "report" / "run.log"
+    out = env["work"] / "outDir"
     seen = {}
 
     def full(cfg, out_dir):
         raise OSError(errno.ENOSPC, "No space left on device", "/w/inDir/L1C/x.zip.part")
 
     def hard(c):  # the real os._exit skips the finally: look before the process would end
-        seen["log"] = log.read_text() if log.is_file() else ""
+        seen["log"] = report_text(out) if list(out.glob("report/*.zip")) else ""
         seen["l1c"] = l1c.exists()
         raise SystemExit(c)
     monkeypatch.setattr(plan_mod, "load_or_build", full)

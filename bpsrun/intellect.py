@@ -1,12 +1,13 @@
 """Results for ESA MAAP Processing (Insula Intellect).
 
 Intellect saves only the folders in outDir named after an output ID, so the run's results are
-copied into outDir/products (one zip per L2B product) and outDir/report (report, plan and logs).
+zipped into outDir/products (one zip per L2B product) and outDir/report (one zip with the report,
+the plan and all the logs).
 """
 from __future__ import annotations
 
 import json
-import shutil
+import time
 import zipfile
 from pathlib import Path
 
@@ -23,33 +24,53 @@ def _done_products(out_dir: Path) -> list[Path]:
             for p in t.get("products", [])]
 
 
-def _zip_folder(folder: Path, dest: Path) -> None:
+def _zip(entries, dest: Path, method: int) -> None:
     tmp = dest.with_name(dest.name + ".part")
-    try:  # stored, not compressed: the rasters are compressed already
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
-            for f in sorted(p for p in folder.rglob("*") if p.is_file()):
-                z.write(f, f"{folder.name}/{f.relative_to(folder).as_posix()}")
+    try:
+        with zipfile.ZipFile(tmp, "w", method) as z:
+            for f, name in entries:
+                z.write(f, name)
     except BaseException:
         tmp.unlink(missing_ok=True)  # never leave a broken zip where Intellect would save it
         raise
     tmp.replace(dest)
 
 
-def export_outputs(out_dir: Path) -> int:
-    """Copy the report and logs to out_dir/report and zip each L2B product of a done tile
-    into out_dir/products. Returns the number of product zips written."""
+def _zip_folder(folder: Path, dest: Path) -> None:
+    # stored, not compressed: the rasters are compressed already
+    files = sorted(p for p in folder.rglob("*") if p.is_file())
+    _zip(((f, f"{folder.name}/{f.relative_to(folder).as_posix()}") for f in files), dest, zipfile.ZIP_STORED)
+
+
+def export_report(out_dir: Path) -> Path | None:
+    """Zip run_report.json, plan.json, run.log and the BPS logs into
+    out_dir/report/BPS_report_<UTC time>.zip, the only file there. None if there is nothing to save."""
+    out_dir = Path(out_dir)
+    files = [f for f in [out_dir / n for n in REPORT_FILES] + sorted(out_dir.glob("v*/logs/*.log"))
+             if f.is_file()]
+    report = out_dir / "report"
+    report.mkdir(exist_ok=True)
+    for old in report.iterdir():  # an earlier export of the same outDir
+        old.unlink()
+    if not files:
+        return None
+    stem = time.strftime("BPS_report_%Y%m%dT%H%M%SZ", time.gmtime())
+    dest = report / f"{stem}.zip"
+    _zip(((f, f"{stem}/{f.relative_to(out_dir).as_posix()}") for f in files), dest, zipfile.ZIP_DEFLATED)
+    return dest
+
+
+def export_outputs(out_dir: Path) -> tuple[int, Path | None]:
+    """Zip each L2B product of a done tile into out_dir/products, then the report into
+    out_dir/report. Returns the number of product zips and the report zip (None if nothing to save)."""
     out_dir = Path(out_dir)
     if not out_dir.is_dir():
-        return 0
-    report, products = out_dir / "report", out_dir / "products"
-    report.mkdir(exist_ok=True)
+        return 0, None
+    products = out_dir / "products"
     products.mkdir(exist_ok=True)
-    for f in [out_dir / n for n in REPORT_FILES] + sorted(out_dir.glob("v*/logs/*.log")):
-        if f.is_file():
-            shutil.copy2(f, report / f.name)
     n = 0
     for prod in _done_products(out_dir):
         if prod.is_dir():  # one file per product: a product is a folder tree
             _zip_folder(prod, products / f"{prod.name}.zip")
             n += 1
-    return n
+    return n, export_report(out_dir)
