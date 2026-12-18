@@ -16,6 +16,10 @@ def fake_root(tmp_path, **files):
     return tmp_path
 
 
+LCM = "BIO_AUX_L2_LCM_20200101T000000_20201231T000000_AFRS00"
+CAL_AB = "BIO_AUX_CAL_AB_20190417T000000_20230316T000000_AFRS01"
+
+
 def test_resources_fallback_and_missing(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     (b / "FNF").mkdir(parents=True)
@@ -30,7 +34,17 @@ def test_resources_fallback_and_missing(tmp_path):
     assert "-v /path/to/bps-resources:/home/worker/resources:ro" in msg
     (b / "LCM").mkdir()
     (b / "CAL_AB").mkdir()
-    assert set(find_resources("AGB", [a, b])) == {"FNF", "LCM", "CAL_AB"}
+    with pytest.raises(PreflightError) as e:  # BPS needs the AUX product folder inside each
+        find_resources("AGB", [a, b])
+    assert str(e.value) == (f"No LCM product in {b / 'LCM'}.\nPut the unzipped AUX product folder "
+                            "(BIO_AUX_..._LCM_<start>_<end>_...) inside it.")
+    (b / "LCM" / LCM).mkdir()
+    with pytest.raises(PreflightError) as e:
+        find_resources("AGB", [a, b])
+    assert str(e.value).startswith(f"No CAL_AB product in {b / 'CAL_AB'}.")
+    (b / "CAL_AB" / CAL_AB).mkdir()
+    assert find_resources("AGB", [a, b]) == {
+        "FNF": b / "FNF", "LCM": b / "LCM" / LCM, "CAL_AB": b / "CAL_AB" / CAL_AB}
 
 
 def test_memory_v2(tmp_path):
@@ -106,7 +120,17 @@ def test_not_writable_says_why(tmp_path, monkeypatch, err, hint):
 
 
 def test_resources_lower_and_mixed_case(tmp_path):
-    for n in ("fnf", "Lcm", "cal_ab"):
-        (tmp_path / n).mkdir()
+    for n in ("fnf", f"Lcm/{LCM}", f"cal_ab/{CAL_AB}"):
+        (tmp_path / n).mkdir(parents=True)
     assert find_resources("AGB", [tmp_path / "none", tmp_path]) == {
-        "FNF": tmp_path / "fnf", "LCM": tmp_path / "Lcm", "CAL_AB": tmp_path / "cal_ab"}
+        "FNF": tmp_path / "fnf", "LCM": tmp_path / "Lcm" / LCM, "CAL_AB": tmp_path / "cal_ab" / CAL_AB}
+
+
+def test_resources_aux_product_valid_latest(tmp_path):
+    (tmp_path / "FNF").mkdir()
+    (tmp_path / "LCM" / LCM).mkdir(parents=True)
+    cal = tmp_path / "CAL_AB"
+    for n in (CAL_AB, "BIO_AUX_CAL_AB_20200101T000000_20220101T000000_AFRS02", "notes"):
+        (cal / n).mkdir(parents=True)
+    (cal / "BIO_AUX_CAL_AB_20240101T000000_20250101T000000_AFRS03.zip").write_bytes(b"zip")  # not unzipped
+    assert find_resources("AGB", [tmp_path])["CAL_AB"] == cal / CAL_AB  # valid until 2023, the other 2022

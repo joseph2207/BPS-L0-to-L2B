@@ -2,6 +2,7 @@
 import errno
 import math
 import os
+import re
 from pathlib import Path
 
 
@@ -17,12 +18,26 @@ def find_resources(kind, roots):
         except OSError:
             continue
         if all(n in dirs for n in names):
-            return {n: dirs[n] for n in names}
+            return {n: dirs[n] if n == "FNF" else _aux_product(dirs[n], n) for n in names}
     layout = "\n".join(f"  bps-resources/{n}" for n in names)
     raise PreflightError(
         "Resource folders not found. Looked in: " + ", ".join(str(r) for r in roots)
         + f"\nExpected layout (folder names in upper or lower case):\n{layout}\n"
         "Mount it with: -v /path/to/bps-resources:/home/worker/resources:ro")
+
+
+def _aux_product(folder, name):
+    """BPS takes LCM and CAL_AB as the AUX product folder itself (BIO_AUX_..._CAL_AB_<start>_<end>_...),
+    not the folder that holds it. With several, the one valid until the latest date."""
+    pat = re.compile(rf"BIO_AUX_.*{name}_(\d{{8}}T\d{{6}})_(\d{{8}}T\d{{6}})_")
+    try:
+        found = sorted((m[2], m[1], p.name, p) for p in folder.iterdir() if p.is_dir() and (m := pat.match(p.name)))
+    except OSError:
+        found = []
+    if not found:
+        raise PreflightError(f"No {name} product in {folder}.\nPut the unzipped AUX product folder "
+                             f"(BIO_AUX_..._{name}_<start>_<end>_...) inside it.")
+    return found[-1][3]
 
 
 def _read(path):

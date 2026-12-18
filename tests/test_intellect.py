@@ -1,7 +1,33 @@
 import json
+import re
 import zipfile
 
 from bpsrun.intellect import export_outputs
+
+REPORT_ZIP = re.compile(r"BPS_report_\d{8}T\d{6}Z\.zip")
+
+
+def report_zip(out):
+    """The report zip, checked to be the only file in out/report."""
+    files = list((out / "report").iterdir())
+    assert len(files) == 1 and REPORT_ZIP.fullmatch(files[0].name), files
+    return files[0]
+
+
+def report_text(out, name="run.log"):
+    z = report_zip(out)
+    with zipfile.ZipFile(z) as zf:
+        return zf.read(f"{z.stem}/{name}").decode()
+
+
+def all_bytes(folder):
+    """Every file under folder, and every member of each zip in it."""
+    for p in folder.rglob("*"):
+        if p.is_file():
+            yield p.read_bytes()
+            if p.suffix == ".zip":
+                with zipfile.ZipFile(p) as z:
+                    yield from (z.read(n) for n in z.namelist())
 
 
 def fake_run(tmp_path):
@@ -31,7 +57,7 @@ def fake_run(tmp_path):
 
 def test_export_zips_done_products_only(tmp_path):
     out, good = fake_run(tmp_path)
-    assert export_outputs(out) == 1
+    assert export_outputs(out)[0] == 1
     assert [p.name for p in (out / "products").iterdir()] == ["BIO_FP_FH__L2B_GOOD.zip"]
     with zipfile.ZipFile(out / "products" / "BIO_FP_FH__L2B_GOOD.zip") as z:
         assert sorted(z.namelist()) == ["BIO_FP_FH__L2B_GOOD/a.tif", "BIO_FP_FH__L2B_GOOD/sub/b.xml"]
@@ -39,33 +65,36 @@ def test_export_zips_done_products_only(tmp_path):
         assert z.read("BIO_FP_FH__L2B_GOOD/a.tif") == b"tif" * 100
 
 
-def test_export_report_files_flat(tmp_path):
+def test_export_report_is_one_zip(tmp_path):
     out, _ = fake_run(tmp_path)
-    export_outputs(out)
-    assert sorted(p.name for p in (out / "report").iterdir()) == [
-        "L2A_S1.log", "plan.json", "run.log", "run_report.json"]
+    _, rep = export_outputs(out)
+    assert rep == report_zip(out)
+    with zipfile.ZipFile(rep) as z:
+        assert sorted(z.namelist()) == [f"{rep.stem}/{n}" for n in (
+            "plan.json", "run.log", "run_report.json", "v4.4.5/logs/L2A_S1.log")]
+        assert all(i.compress_type == zipfile.ZIP_DEFLATED for i in z.infolist())
+        assert z.read(f"{rep.stem}/v4.4.5/logs/L2A_S1.log") == b"bps log"
+    assert report_text(out) == "log"
 
 
 def test_export_never_copies_token(tmp_path):
     out, _ = fake_run(tmp_path)
     export_outputs(out)
-    exported = [p for d in ("products", "report") for p in (out / d).rglob("*") if p.is_file()]
-    assert exported and not [p for p in exported if p.suffix == ".properties"]
-    for p in exported:
-        assert b"SECRET123" not in p.read_bytes()
-        if p.suffix == ".zip":
-            with zipfile.ZipFile(p) as z:
-                assert all(b"SECRET123" not in z.read(n) for n in z.namelist())
+    exported = list(all_bytes(out / "products")) + list(all_bytes(out / "report"))
+    assert len(exported) == 8  # 2 zips with 2 and 4 files
+    assert not any(b"SECRET123" in b for b in exported)
 
 
 def test_export_twice_replaces(tmp_path):
     out, _ = fake_run(tmp_path)
     export_outputs(out)
-    assert export_outputs(out) == 1
+    (out / "report" / "BPS_report_20000101T000000Z.zip").write_bytes(b"older run")
+    assert export_outputs(out)[0] == 1
     zips = list((out / "products").iterdir())
     assert len(zips) == 1
     with zipfile.ZipFile(zips[0]) as z:
         assert z.testzip() is None and len(z.namelist()) == 2
+    assert report_text(out) == "log"
 
 
 def test_export_product_dicts_and_missing_folders(tmp_path):
@@ -73,18 +102,27 @@ def test_export_product_dicts_and_missing_folders(tmp_path):
     rep = {"targets": [{"status": "done", "products": [{"path": str(good)},
                                                        str(good.parent / "BIO_FP_FH__L2B_GONE")]}]}
     (out / "run_report.json").write_text(json.dumps(rep))
-    assert export_outputs(out) == 1
+    assert export_outputs(out)[0] == 1
 
 
-def test_export_without_report_still_copies_log(tmp_path):
+def test_export_without_report_still_saves_log(tmp_path):
     out = tmp_path / "outDir"
     out.mkdir()
     (out / "run.log").write_text("Docker has only 8.0 GB of memory")
-    assert export_outputs(out) == 0
-    assert [p.name for p in (out / "report").iterdir()] == ["run.log"]
+    n, rep = export_outputs(out)
+    assert n == 0 and rep == report_zip(out)
+    with zipfile.ZipFile(rep) as z:
+        assert z.namelist() == [f"{rep.stem}/run.log"]
     assert (out / "products").is_dir() and not list((out / "products").iterdir())
 
 
+def test_export_nothing_to_save(tmp_path):
+    out = tmp_path / "outDir"
+    out.mkdir()
+    assert export_outputs(out) == (0, None)
+    assert not list((out / "report").iterdir()) and not list((out / "products").iterdir())
+
+
 def test_export_missing_out_dir(tmp_path):
-    assert export_outputs(tmp_path / "nope") == 0
+    assert export_outputs(tmp_path / "nope") == (0, None)
     assert not (tmp_path / "nope").exists()
