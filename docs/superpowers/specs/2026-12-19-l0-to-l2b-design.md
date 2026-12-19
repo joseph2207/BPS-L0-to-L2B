@@ -58,6 +58,7 @@ Anti-goals (a failure even if the rest works):
 | 6 | Products delivered | Every product of the output level, one zip each. |
 | 7 | force_l0 | Yes: an optional input, false by default. |
 | 8 | Repository | BPS-L0-to-L2B, seeded from BPS-multi-versions with its history. Image ghcr.io/joseph2207/bps-l0-l2b. |
+| 9 | L0 access | Not every MAAP account may download L0, but every BPS user (whoever runs the job) may. |
 
 ### Calls I made (for Joseph to check)
 
@@ -73,7 +74,8 @@ Anti-goals (a failure even if the rest works):
    fails (6.8).
 8. A failed L1 date drops out of its stack; the stack goes ahead with 2 or more dates (6.8).
 9. Memory: refuse under 20 GB and warn below ESA's container figures (64 GB for stacking), as today (6.8).
-10. When a run needs L0, the job checks at the start that the account may download it (6.8).
+10. No separate L0 access check, given decision 9: a refused L0 download stops the run with a message that
+    the account can't download Biomass L0 (6.8).
 11. One product per frame and cycle; the first date is the reference for the 0.7 overlap (6.4).
 12. The stack JobOrder gets the stack's real global coverage, cycle and grid values (6.5).
 
@@ -286,7 +288,7 @@ desired_output is L2A, the run stops after L2A and delivers every L2A product of
 - **Unit of work:** the stack (for desired_output L1, the frame with all its dates). A stack's inputs come
   from an L1C download, an L1A download, or its L0 group: framing once per RAW_0S of the group (about 20 s
   each), then L1 for that frame's dates.
-- **Order:** the AUX checks and the L0 access check first. Then the first stack of each start level in the
+- **Order:** the AUX checks first. Then the first stack of each start level in the
   plan, L1C first, then L1A, then L0; each runs to its last step (L2A, or the requested output) before the
   next starts. Then the other stacks, then L2B per target. While BPS works on one stack, the next stack's
   downloads run, as today's one-worker prefetch does. (My call: a level-by-level order would run hours of
@@ -300,9 +302,8 @@ desired_output is L2A, the run stops after L2A and delivers every L2A product of
 - **Later failures:** a stack that fails is marked failed, the run goes on, and run_report.json lists it.
   L2B keeps today's rule that a target is never made from a partial set of its stacks. Exit codes as
   today.
-- **L0 access:** when the plan needs L0, the job opens one L0 download with the token right after the AUX
-  checks and reads only its status. If MAAP refuses, the run stops with a message that the account can't
-  download Biomass L0, before any large download.
+- **L0 access:** BPS users may download L0 (decision 9). If MAAP still refuses an L0 download (HTTP 401 or
+  403), the run stops with a message that the account can't download Biomass L0.
 - **Disk:** a unit's inputs are deleted once its outputs exist: L0 after every frame of its group that the
   run needs, L1 after stacking (unless they are the output), L1C after L2A (unless keep_l1c or they are the
   output).
@@ -390,8 +391,6 @@ Each delivery is one pull request to main with green CI, followed by a release J
 - Catalogue fields for L0 and L1A are known only from ESA's scripts until the catalogue check cell runs.
   In particular, ESA's scripts never filter L0 or L1A by eofeos:mission_phase; if those items lack it, the
   job filters on the phase letter in the product id instead.
-- Whether every MAAP user may download L0. If not, runs that need L0 stop at the start with a clear
-  message (6.8), and FH runs that work in BPS-multi-versions today stop too whenever a stack lacks L1C.
 - What /home/worker/workDir/dem, gmf and iri contain: the job checks that they exist, not their coverage.
 - How much memory stacking really uses: the JobOrder declares 57 GB and ESA's containers allow 64 GB. The
   first stacking gate shows it early if the service has too little.
