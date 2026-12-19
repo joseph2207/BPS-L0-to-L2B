@@ -59,6 +59,24 @@ Anti-goals (a failure even if the rest works):
 | 7 | force_l0 | Yes: an optional input, false by default. |
 | 8 | Repository | BPS-L0-to-L2B, seeded from BPS-multi-versions with its history. Image ghcr.io/joseph2207/bps-l0-l2b. |
 
+### Calls I made (for Joseph to check)
+
+1. Decision 4 read as: for FH, FD and AGB a stack without L1C still falls back to L1A, then L0, and covers
+   the whole tile or block (6.2).
+2. L1, L1C and L2A outputs cover the stacks and frames that touch the AOI itself; tiles stay for L2B (6.2).
+3. Catalogue L1C stacks are used as they are; only L1A is compared with L0 for missing dates (6.2).
+4. With force_l0, catalogue L1A and L1C only tell the job frame numbers and footprints (6.2).
+5. AUX_INS and AUX_PP1 are chosen per L0 product and AUX_PPS per stack, by validity, taking the newest file
+   the chosen version can read, as ESA's JOBuilder does (6.3, 6.6).
+6. Cycles whose L1 inputs aren't all in the catalogue are left out and don't count against L1A (6.3).
+7. The run goes stack by stack, and the first stack of each start level is a gate that stops the run if it
+   fails (6.8).
+8. A failed L1 date drops out of its stack; the stack goes ahead with 2 or more dates (6.8).
+9. Memory: refuse under 20 GB and warn below ESA's container figures (64 GB for stacking), as today (6.8).
+10. When a run needs L0, the job checks at the start that the account may download it (6.8).
+11. One product per frame and cycle; the first date is the reference for the 0.7 overlap (6.4).
+12. The stack JobOrder gets the stack's real global coverage, cycle and grid values (6.5).
+
 ## 4. Constraints
 
 - **Platform:** linux/amd64 only. The compiled parts of bps-l1_framing_processor, bps-l1_processor and
@@ -149,9 +167,9 @@ desired_output is L1 or L1C.
 - **L1C is used as today:** a stack that the L1C search finds is used as it is (2 to 8 dates), without
   comparing it with L0. This keeps the L1C to L2B behaviour of BPS-multi-versions.
 - **L1A in full:** a stack's L1A is in full when it has a product for every repeat cycle in which L0 has a
-  RAW_0S over that stack (same global coverage, major cycle and track, with an L0 footprint that
-  intersects the stack's footprint). A cycle missing in L0 too doesn't count. L1A that isn't in full is not
-  used at all: the whole stack is made from L0 (decision 2).
+  complete L1 input set over that stack (6.3 step 5; same global coverage, major cycle and track, with an
+  L0 footprint that intersects the stack's footprint). A cycle the job couldn't make from L0 either doesn't
+  count. L1A that isn't in full is not used at all: the whole stack is made from L0 (decision 2).
 - Stacks can start at different levels in the same run. run.log and run_report.json say where each one
   started and, for a catalogue start, that the levels below came from ESA's processing.
 
@@ -177,10 +195,16 @@ is all that plan_only runs.
    cover its start and end times, the longest when several do.
 5. **Start levels.** Stacks found at L1C start there. Stacks found at L1A start there when in full, else
    from L0. Areas that L0 covers but no L1C or L1A stack does start from L0; their stacks become known
-   after framing (6.4). force_l0 sends everything to L0.
-6. **AUX candidates.** As today for AUX_PP2_2A and the L2B type. Also AUX_PPS when any stack starts below
-   L1C, and AUX_INS and AUX_PP1 when anything starts from L0. Candidates are the files valid over the
-   acquisition times, ordered as today (the chosen baseline first, then the most recent).
+   after framing (6.4). force_l0 sends everything to L0. A cycle counts as available in L0 only when its
+   whole L1 input set is in the catalogue (RAW_0S, RAW_0M, AUX_ORB, AUX_ATT, AUX_TEC). Cycles without it
+   are left out of stacks made from L0, don't count against L1A in full, and plan_only lists them (my
+   call).
+6. **AUX candidates.** As today for AUX_PP2_2A and the L2B type. AUX_INS and AUX_PP1 are chosen per L0
+   product, from the files valid over its sensing times, as ESA's JOBuilder does (find_matching). AUX_PPS
+   is chosen per stack, from the files valid over all its dates. Candidates are ordered as today (the
+   chosen baseline first, then the most recent), and the version check in 6.6 picks among them. (My call:
+   per acquisition rather than one file per run, so no date is processed with a file that isn't valid for
+   it. One global coverage can span several major cycles and months.)
 7. **plan_only** prints, as today plus: stacks per start level, dates, L0 products, the estimated number of
    L1 runs, download size and an estimated time. L1 runs for frames the catalogue knows (from L1A or L1C)
    are exact; for other L0 coverage the job estimates them from the L0 footprint and the 20 s frame
@@ -238,7 +262,9 @@ AUX_INS, AUX_PP1 and AUX_PPS change format between versions, like AUX_PP2 did: t
 AUX_PPS schema and the AUX_INS models are the same in 4.4.2 and 4.4.4 but differ in 4.5.0 (compared in the
 conda packages on 19 Dec). So the job treats them like AUX_PP2 today (runner._aux): try the candidates
 newest first, download each, check it with the chosen version's own reader, keep the first one it reads, and
-stop at the start of the run, before any L0 download, when none is readable. The readers:
+stop at the start of the run, before any L0 download, when none is readable. This runs at the start for
+every L0 product and stack in the plan; the distinct files are few and small. If any of them has no
+readable valid file, the run stops at the start and names the type, the version and the dates. The readers:
 
 - AUX_PP1: `bps.l1_processor.processor_interface.xsd_validation.validate_aux_pp1(<main XML file of the
   product>)`, present in 4.4.2, 4.4.4 and 4.5.0.
@@ -257,27 +283,44 @@ desired_output is L2A, the run stops after L2A and delivers every L2A product of
 
 ### 6.8 Run order, disk and failures
 
-- **Order:** AUX checks first; then each L0 group (download, framing, L1); then each stack (download L1A or
-  L1C when needed, stacking, L2A); then L2B per target. While BPS works on one unit, the next unit's download
-  runs, as today's one-worker prefetch does.
-- **First-unit gate:** as today's first-stack gate, if the first L0 group or the first stack fails, the run
-  stops with BPS's reason instead of failing the same way for hours.
-- **Later failures:** that unit is marked failed, the run goes on, and run_report.json lists it. Exit codes
-  as today.
-- **Disk:** a unit's inputs are deleted once its outputs exist: L0 after L1, L1 after stacking (unless they
-  are the output), L1C after L2A (unless keep_l1c or they are the output).
+- **Unit of work:** the stack (for desired_output L1, the frame with all its dates). A stack's inputs come
+  from an L1C download, an L1A download, or its L0 group: framing once per RAW_0S of the group (about 20 s
+  each), then L1 for that frame's dates.
+- **Order:** the AUX checks and the L0 access check first. Then the first stack of each start level in the
+  plan, L1C first, then L1A, then L0; each runs to its last step (L2A, or the requested output) before the
+  next starts. Then the other stacks, then L2B per target. While BPS works on one stack, the next stack's
+  downloads run, as today's one-worker prefetch does. (My call: a level-by-level order would run hours of
+  L1 before the first stacking or L2A could fail.)
+- **Gates:** each of those first stacks is a gate, like today's first-stack gate: if it fails, the run stops
+  with BPS's reason. A version that can't read ESA's L1C, an L1 input problem or a stacking memory problem
+  shows up within the first hour.
+- **Dates the job can't make:** an L1 run that fails drops that date from its stack, with BPS's reason in
+  the report. The stack goes ahead when 2 or more dates remain, like catalogue stacks with a missing cycle
+  today; otherwise it fails. (My call.)
+- **Later failures:** a stack that fails is marked failed, the run goes on, and run_report.json lists it.
+  L2B keeps today's rule that a target is never made from a partial set of its stacks. Exit codes as
+  today.
+- **L0 access:** when the plan needs L0, the job opens one L0 download with the token right after the AUX
+  checks and reads only its status. If MAAP refuses, the run stops with a message that the account can't
+  download Biomass L0, before any large download.
+- **Disk:** a unit's inputs are deleted once its outputs exist: L0 after every frame of its group that the
+  run needs, L1 after stacking (unless they are the output), L1C after L2A (unless keep_l1c or they are the
+  output).
 - **Reruns:** today's done-markers extend to framing, L1 and stack outputs, so a rerun with the same inputs
   skips finished work.
-- **Memory:** today's memory check extends with the JobOrder figures: 10 GB for framing and L1, 57 GB for
-  stacking. BPS gets the container's memory times RAM_SHARE, as today.
+- **Memory:** today's rule stays: under 20 GB the run is refused; below the recommended figure it warns and
+  continues. The recommended figures come from ESA's own container limits for BPS
+  (CONFIGURATION_FILE/set_environment.bash): 2 GB for framing, 26 GB for L1, 64 GB for stacking, and today's
+  figures for L2A and L2B. So a run that stacks recommends 64 GB. BPS gets the container's memory times
+  RAM_SHARE, as today.
 
 ### 6.9 Outputs and report
 
 - outDir/products: one zip per product of the output level (section 6.2).
 - outDir/report: one zip, as today, with run_report.json, plan.json, run.log and every BPS log.
 - run_report.json adds, per stack: the start level, where each input level came from (a catalogue id or
-  made by the job) and the BPS version of each step; per L0 group: frames found, frames processed, frames
-  dropped and why.
+  made by the job), the BPS version of each step, and the dates dropped and why; per L0 group: frames
+  found, frames processed, frames dropped and why.
 - run.log says it plainly when a stack started from catalogue products, for example: "Stack X starts from
   catalogue L1A, made by ESA's processing; stacking and the later steps use BPS 4.4.4."
 
@@ -306,15 +349,18 @@ desired_output is L2A, the run stops after L2A and delivers every L2A product of
   For runs that start from L0 it reads the chosen AUX_PP1 with the version's own reader and checks the
   exact DEM folder BPS will open (section 4), unless AUX_PP1 allows the ellipsoid, and GMF and IRI only
   when the ionospheric calibration is on.
-- README: the levels, the new input, the resources, the outputs, and the time per step.
+- README: the levels, the new input, the resources, the outputs, the time per step, and the Memory to set
+  (64 GB when a run may stack).
 
 ### 6.12 Testing
 
 - **Unit tests, no network:** catalogue grouping for L0 and L1A on recorded items (from the catalogue check
   cell; synthetic items with ESA's property names until then); start levels for every desired_output, with
   and without force_l0, as a table-driven test; the in-full rule; frame footprints from a synthetic RAW_0S
-  footprint, frame times and orbit; stack grouping with the 0.7 overlap; plan_only output; outputs per level;
-  the report fields; the token never in any output (today's tests extended).
+  footprint and frame times; stack grouping with the 0.7 overlap; plan_only output; outputs per level; the
+  report fields; the token never in any output (today's tests extended); the run order and its gates; AUX
+  chosen per L0 product and per stack; a failed L1 date dropping out of its stack and the 2-date floor; the
+  message when MAAP refuses L0.
 - **In the image, per version:** JobOrder templates read by each version; each AUX reader accepts a file in
   that version's format and refuses one in the other format.
 - **CI smoke test:** the Intellect workflow with plan_only on recorded catalogue answers, as today.
@@ -344,6 +390,8 @@ Each delivery is one pull request to main with green CI, followed by a release J
 - Catalogue fields for L0 and L1A are known only from ESA's scripts until the catalogue check cell runs.
   In particular, ESA's scripts never filter L0 or L1A by eofeos:mission_phase; if those items lack it, the
   job filters on the phase letter in the product id instead.
-- Whether every MAAP user may download L0.
+- Whether every MAAP user may download L0. If not, runs that need L0 stop at the start with a clear
+  message (6.8), and FH runs that work in BPS-multi-versions today stop too whenever a stack lacks L1C.
 - What /home/worker/workDir/dem, gmf and iri contain: the job checks that they exist, not their coverage.
-- If stacking really needs its declared 57 GB, runs that stack need Intellect Memory of 64 GB or more.
+- How much memory stacking really uses: the JobOrder declares 57 GB and ESA's containers allow 64 GB. The
+  first stacking gate shows it early if the service has too little.
