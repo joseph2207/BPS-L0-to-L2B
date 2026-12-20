@@ -1,3 +1,4 @@
+from pathlib import Path
 import subprocess
 import sys
 from pathlib import Path
@@ -56,3 +57,10 @@ def test_bps_env_lets_bps_make_a_crs(envs_root):
         r = subprocess.run([str(env / "bin" / "python"), "-I", "-c", CRS_CHECK],
                            env=bps_env(env), capture_output=True, text=True)
         assert r.returncode == 0, f"{env.name}: {r.stderr[-300:]}"
+
+
+def test_bps_env_puts_the_framing_libraries_first(monkeypatch):
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/x")
+    assert bps_env(Path("/e"))["LD_LIBRARY_PATH"] == "/e/lib/bps-l1-framing-processor-libs:/x"
+    monkeypatch.delenv("LD_LIBRARY_PATH")
+    assert bps_env(Path("/e"))["LD_LIBRARY_PATH"] == "/e/lib/bps-l1-framing-processor-libs"

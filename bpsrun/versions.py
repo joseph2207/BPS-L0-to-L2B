@@ -7,7 +7,9 @@ from pathlib import Path
 
 PROCESSORS = {"L2A": "bps_l2a_processor", "FH": "bps_l2b_fh_processor",
               "FD": "bps_l2b_fd_processor", "AGB": "bps_l2b_agb_processor",
-              "L1F": "bps_l1_framing_processor", "L1": "bps_l1_processor"}
+              "L1F": "bps_l1_framing_processor", "L1": "bps_l1_processor",
+              "STA": "bps_stack_processor"}
+FRAMING_LIBS = Path("lib") / "bps-l1-framing-processor-libs"
 
 
 def tag_for(version: str) -> str:
@@ -25,7 +27,8 @@ def bps_env(prefix: Path) -> dict[str, str]:
     """Environment for a process of the BPS env at prefix: what `conda activate` would set.
     Without PROJ_DATA, PROJ cannot open its database and BPS writes no GeoTIFF."""
     p = Path(prefix)
-    return {**os.environ, "CONDA_PREFIX": str(p),
+    ld = os.pathsep.join([str(p / FRAMING_LIBS)] + ([os.environ["LD_LIBRARY_PATH"]] if os.environ.get("LD_LIBRARY_PATH") else []))
+    return {**os.environ, "LD_LIBRARY_PATH": ld, "CONDA_PREFIX": str(p),
             "PATH": os.pathsep.join([str(p / "bin"), os.environ.get("PATH", "")]),
             "PROJ_DATA": str(p / "share" / "proj"), "PROJ_NETWORK": "OFF",
             "GDAL_DATA": str(p / "share" / "gdal"), "GDAL_DRIVER_PATH": str(p / "lib" / "gdalplugins"),
