@@ -54,7 +54,8 @@ def _setup_log(out_dir: Path) -> logging.Logger:
 
 
 def _cleanup(in_dir: Path) -> None:
-    for d in (in_dir / "AUX", in_dir / "L2A_PREV", *sorted((in_dir / "L1C").glob("*"))):
+    for d in (in_dir / "AUX", in_dir / "L2A_PREV", *sorted((in_dir / "L1C").glob("*")),
+              *sorted((in_dir / "L0").glob("*"))):
         download.cleanup_partial(d)
 
 
@@ -147,7 +148,7 @@ def _run(cmd: str, env, log_holder: list) -> int:
         raise InputError(f"BPS {v} is not installed correctly in this image.")
     preflight.check_writable(in_dir, out_dir)
     log = log_holder[0] = _setup_log(out_dir)
-    resources = preflight.find_resources("AGB" if cfg.desired_output == "AGB" else "FH", res_roots)
+    resources = preflight.find_resources({"AGB": "AGB", "L1": "L1"}.get(cfg.desired_output, "FH"), res_roots)
     gb = preflight.memory_gb()
     warns += preflight.check_memory(cfg.desired_output, gb)
     cpu = preflight.cpus()
@@ -177,10 +178,13 @@ def _run(cmd: str, env, log_holder: list) -> int:
     _cleanup(in_dir)
     ctx = runner.Context(cfg=cfg, plan=plan, in_dir=in_dir, out_dir=out_dir, resources=resources,
                          bin_dir=Path(info["bin"]), tag=info["tag"], cpu=cpu,
-                         ram_mb=int(gb * 1024 * runner.RAM_SHARE), token=token, log=log)
+                         ram_mb=int(gb * 1024 * runner.RAM_SHARE), token=token, log=log,
+                         work_root=work / "work", export=env.get("INTELLECT_OUTPUTS") == "1")
     rep = runner.run_all(ctx)
     log.info("Results:\n%s", _table(rep))
-    if all(t["status"] == "no_data" for t in rep["targets"]):
+    if cfg.desired_output == "L1" and not rep["targets"]:
+        log.info("No L1 frame over the area of interest: nothing was made.")
+    elif all(t["status"] == "no_data" for t in rep["targets"]):
         log.info("No product was made: every tile is no_data.")
     return runner.exit_code(rep)
 
