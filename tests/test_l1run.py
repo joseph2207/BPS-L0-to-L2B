@@ -1,3 +1,4 @@
+import copy
 import dataclasses
 import json
 import logging
@@ -115,12 +116,12 @@ def test_cycles_without_tec_are_dropped_when_iono_is_on(ctx):
     ctx.plan["passes"]["P"]["cycles"][1]["cycle"] = 2
     ctx.plan["passes"]["P"]["cycles"][0]["cycle"] = 1
     for e in ctx.plan["passes"]["P"]["cycles"]:
-        e["raw0s"]["frame"] = 4
+        e["l0_frame"] = 4
     kept = {"iono": False}
     assert drop_cycles_without_tec(ctx.plan, {R1: kept, R2: kept}) == []
     rows = drop_cycles_without_tec(ctx.plan, {R1: {"iono": True}, R2: {"iono": True}})
     assert [e["raw0s"]["id"] for e in ctx.plan["passes"]["P"]["cycles"]] == [R1]
-    assert rows == [{"pass": "P", "l0_frame": R2, "cycle": 2,
+    assert rows == [{"pass": "P", "l0_frame": 4, "cycle": 2,
                      "reason": "no AUX_TEC, which AUX_PP1 needs for the ionospheric calibration"}]
 
 
@@ -388,6 +389,28 @@ def test_a_pass_left_without_cycles_is_skipped_and_reported(l1ctx, monkeypatch):
     assert [(x["pass"], x["cycle"]) for x in rep["left_out"]] == [(P1, 1), (P1, 2), (P2, 1), (P2, 2)]
     assert json.loads((l1ctx.out_dir / "run_report.json").read_text()) == rep
     assert not (ver_dir(l1ctx) / "framing").exists() and not (ver_dir(l1ctx) / "L1").exists()
+
+
+def test_a_pass_with_cycles_dropped_for_tec_is_done_for_the_plan(l1ctx, monkeypatch, count):
+    l1ctx.resources |= {"GMF": l1ctx.resources["DEM"], "IRI": l1ctx.resources["DEM"]}
+    monkeypatch.setattr(l1run, "choose_aux", lambda ctx: given_choices(ctx, iono=True))
+    l1ctx.plan["passes"][P1]["cycles"][1]["tec"] = []
+    full = copy.deepcopy(l1ctx.plan)
+    rep = run_l1(l1ctx)
+    assert [(x["pass"], x["cycle"]) for x in rep["left_out"]] == [(P1, 2)] and rep["exit_code"] == 0
+    assert all(l0plan._done(l1ctx.out_dir, "4.4.5", pid, ps["cycles"]) for pid, ps in full["passes"].items())
+    assert l0plan.remaining_l1_gb(full, l1ctx.out_dir, "4.4.5") == 0
+    n = len(count())
+    run_l1(l1ctx)
+    assert len(count()) == n
+
+
+def test_a_bad_valid_time_fails_that_entry_alone(l1ctx):
+    (l1ctx.in_dir / "L0" / P1 / raw_id(P1, 1) / "annotation.xml").write_text(VALID.format("", ""))
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    bad = r["results"][0]
+    assert bad["status"] == "failed" and "annotation.xml" in bad["message"] and raw_id(P1, 1) in bad["message"]
+    assert [u["id"] for u in r["results"][1:]] == [f"{P1}_F017_C02", f"{P1}_F018_C02"]
 
 
 def test_run_all_hands_l1_to_run_l1(ctx, monkeypatch):

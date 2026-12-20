@@ -108,6 +108,9 @@ def read_valid_time(raw0s: Path) -> tuple[str, str]:
     for f in sorted(Path(raw0s).glob("*.xml")):
         p = ET.parse(f).getroot().find(".//{*}validTime/{*}TimePeriod")
         if p is not None:
-            return tuple(datetime.fromisoformat(p.findtext(f"{{*}}{k}Position")).strftime(_FMT)
-                         for k in ("begin", "end"))
+            try:
+                return tuple(datetime.fromisoformat(p.findtext(f"{{*}}{k}Position", "").strip()).strftime(_FMT)
+                             for k in ("begin", "end"))
+            except ValueError as x:
+                raise ValueError(f"bad validTime in {f}: {x}") from x
     raise ValueError(f"no validTime in {raw0s}")

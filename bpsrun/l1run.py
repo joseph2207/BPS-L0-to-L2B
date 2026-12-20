@@ -88,9 +88,10 @@ def drop_cycles_without_tec(plan: dict, choices: dict) -> list[dict]:
     rows = []
     for pid, ps in plan["passes"].items():
         keep = []
+        ps.setdefault("all_cycles", ps["cycles"])  # the plan's entries, which the pass marker's inputs follow
         for e in ps["cycles"]:
             if choices[e["raw0s"]["id"]]["iono"] and not e["tec"]:
-                rows.append({"pass": pid, "l0_frame": e["raw0s"]["id"], "cycle": e.get("cycle"),
+                rows.append({"pass": pid, "l0_frame": e["l0_frame"], "cycle": e.get("cycle"),
                              "reason": "no AUX_TEC, which AUX_PP1 needs for the ionospheric calibration"})
             else:
                 keep.append(e)
@@ -118,9 +119,10 @@ def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
 
 def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
     """The pass marker and what it must hold to count (l0plan._done reads its inputs, version and tag)."""
-    entries = ctx.plan["passes"][pid]["cycles"]
+    ps = ctx.plan["passes"][pid]
     return (ver_dir(ctx) / "L1" / f".pass_{pid}.complete",
-            _stamp(ctx, sorted(l0plan._l0_products(entries)), aux=_aux_ids(entries, choices)))
+            _stamp(ctx, sorted(l0plan._l0_products(ps.get("all_cycles", ps["cycles"]))),
+                   aux=_aux_ids(ps["cycles"], choices)))
 
 
 def _failed(uid: str, message: str) -> dict:

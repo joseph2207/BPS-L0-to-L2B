@@ -113,3 +113,13 @@ def test_scs_footprint_zero_area_is_none(tmp_path):
 def test_read_valid_time(tmp_path):
     shutil.copy(FIXTURES / "raw0s" / "annotation.xml", tmp_path / "bio_s3_raw__0s_x.xml")
     assert read_valid_time(tmp_path) == ("2026-10-27T23:56:42.000000", "2026-10-27T23:58:36.000000")
+
+
+@pytest.mark.parametrize("begin,end", [("", "2026-10-27T23:58:36"), ("2026-10-27T23:56:42", "x"), (None, None)])
+def test_read_valid_time_bad_time_is_a_value_error_naming_the_file(tmp_path, begin, end):
+    b = f"<gml:beginPosition>{begin}</gml:beginPosition>" if begin is not None else ""
+    e = f"<gml:endPosition>{end}</gml:endPosition>" if end is not None else ""
+    (tmp_path / "a.xml").write_text('<eop:E xmlns:eop="urn:e" xmlns:om="urn:o" xmlns:gml="urn:g"><om:validTime>'
+                                    f"<gml:TimePeriod>{b}{e}</gml:TimePeriod></om:validTime></eop:E>")
+    with pytest.raises(ValueError, match="a.xml"):
+        read_valid_time(tmp_path)
