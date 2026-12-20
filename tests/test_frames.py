@@ -106,6 +106,11 @@ def test_scs_footprint_null_footprint_is_none(tmp_path):
     assert scs_footprint(scs_with_footprint(tmp_path, "0 0 0 0 0 0 0 0")) is None
 
 
+def test_scs_footprint_crossing_the_date_line_is_none(tmp_path):
+    # a frame from 179.8E to 179.7W would wrap into a band round the globe: no usable polygon
+    assert scs_footprint(scs_with_footprint(tmp_path, "-16.5 179.8 -16.5 -179.7 -16.3 -179.7 -16.3 179.8")) is None
+
+
 def test_scs_footprint_zero_area_is_none(tmp_path):
     assert scs_footprint(scs_with_footprint(tmp_path, "9.1 -79.7 9.1 -79.6 9.1 -79.5")) is None
 

@@ -290,6 +290,14 @@ def test_frame_outside_the_aoi_after_l1_is_dropped_not_exported(l1ctx, monkeypat
     assert not [p for u in r["results"] for p in u["products"] if Path(p).exists()]  # zipped, then deleted
 
 
+def test_frames_with_an_unusable_footprint_are_kept(l1ctx, monkeypatch):
+    monkeypatch.setenv("STUB_FOOTPRINT", "0 0 0 0 0 0 0 0")  # BPS's null footprint: no evidence the frame misses the area
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert all(u["status"] == "done" for u in r["results"]) and len(r["results"]) == len(UNITS)
+    assert r["info"]["dropped"] == []
+    assert all(Path(p).exists() for u in r["results"] for p in u["products"])
+
+
 def test_wgs84_fallback_fails_the_unit(l1ctx, monkeypatch):
     monkeypatch.setenv("STUB_WGS84", "1")
     r = run_pass(l1ctx, P1, given_choices(l1ctx))
