@@ -103,9 +103,10 @@ Anti-goals (a failure even if the rest works):
 - **Platform:** linux/amd64 only. The compiled parts of bps-l1_framing_processor, bps-l1_processor and
   bps-stack_processor exist only for linux-64.
 - **Environments:** one micromamba lockfile per version: python=3.12 plus the seven processors pinned
-  to that version, channels biomass-bps then conda-forge, platform linux-64. Dry-run solves on 19 Dec:
-  323 packages for 4.4.2 to 4.4.5 and 324 for 4.5.0. Today's locks have 283 packages (Python 3.12.16,
-  numpy 2.5.5, GDAL 3.10.3, numba 0.68.1, scipy 1.18.1).
+  to that version, channels biomass-bps then conda-forge, platform linux-64. Today's locks have 283
+  packages (Python 3.12.16, numpy 2.5.5, GDAL 3.10.3, numba 0.68.1, scipy 1.18.1). Solves on 20 Dec
+  with those 283 pinned to their exact builds, plus the framing libraries for 4.4.x: 324 packages for
+  every version, none of the 283 changed and 41 added.
 - **Framing libraries (checked 20 Dec):** every version's framing opens ESA's EOCFI libraries with
   ctypes when its orbit module loads (`orbit/loader.py`: libproj.so.14, libgeotiff.so.2, libCfiEECommon,
   libCfiFileHandling, libCfiDataHandling, libCfiLib, libCfiOrbit, libCfiPointing).
@@ -236,9 +237,11 @@ desired_output is L1 or L1C.
   L1A baseline is the chosen one if that L1A is in full, else the most recent baseline that is in full;
   otherwise the stack starts from L0.
 - **Complete major cycles only below L1C** (decision 11): stacks start from L1A or L0 only for major
-  cycles that are complete, meaning the catalogue holds L0 of a later major cycle or a later global
-  coverage in the same mission phase (section 4). Otherwise FH would change every few days as dates
-  arrive. plan_only lists the major cycles left out.
+  cycles that are complete. A group's major cycle is complete when it has all its nominal cycles (7 in
+  TOMOGRAPHIC, 3 in INTERFEROMETRIC), or when the catalogue holds any L0 acquired 24 days (TOMOGRAPHIC)
+  or 12 days (INTERFEROMETRIC) after the group's newest acquisition. A later major cycle alone (section
+  4) would never complete the last major cycle of a phase. Otherwise FH would change every few days as
+  dates arrive. plan_only lists the major cycles left out.
 - **Collections:** levels are searched in BiomassLevel0, BiomassLevel1a and BiomassLevel1c only, as today's
   L1C search does; the IOC twins hold commissioning products, which the mission phase input leaves out.
   AUX types are searched in all three AUX collections (6.3 step 6).
@@ -525,6 +528,8 @@ Each delivery is one pull request to main with green CI, followed by a release J
    framing, frame choice, L1 and desired_output=L1, per-version storage, per-unit results and per-product
    export. Joseph tests L1 over a small area such as Gamboa with 4.5.0 and with one 4.4.x version, and
    compares the 4.4.x frame ids and times with ESA's catalogue L1A. Also the "as today" check of 6.7.
+   Delivery 1 has no L1A search, so every frame starts from an estimated footprint and the real SCS__1S
+   footprints decide after L1.
 2. **L1C:** the L1A search, the in-full rule, the stack step with its memory forecast, desired_output=L1C
    and force_l0. Joseph tests L1C over an area with L1A and over one without, in TOM and in INT.
 3. **L2A and L2B from any level:** the L2A output and the fallback for L2A, FH, FD and AGB, with the
@@ -543,10 +548,10 @@ Each delivery is one pull request to main with green CI, followed by a release J
 ### 6.15 Open risks
 
 - Catalogue content is known only from ESA's scripts until the catalogue check cell runs: the L0 and L1A
-  fields and their value types (quoted or not), whether L0 and L1A items carry eofeos:mission_phase (if
-  not, the job filters on the phase letter in the id), whether their geometry follows the swath (if not,
+  fields and their value types (quoted or not), whether their geometry follows the swath (if not,
   L0 is found by key and by time around the L1A dates), which collection holds AUX_INS, AUX_PP1 and
-  AUX_PPS, whether INTERFEROMETRIC ids carry the letter I, and whether any TOMOGRAPHIC or INTERFEROMETRIC
+  AUX_PPS, whether INTERFEROMETRIC ids carry the letter I (the job filters L0 and L1A on the phase
+  letter in the id, not on eofeos:mission_phase), and whether any TOMOGRAPHIC or INTERFEROMETRIC
   product sits only in an IOC collection.
 - Whether 4.4.x framing with the 4.5.0 libraries gives the same frames as ESA's 4.4.x processing: the
   calling code is identical, and delivery 1 compares frame ids and times with ESA's L1A.
