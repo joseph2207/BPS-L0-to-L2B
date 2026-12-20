@@ -109,3 +109,13 @@ def test_token_shaped_text_never_echoed(tmp_path):
     with pytest.raises(InputError) as e:
         load(tmp_path, bps_version="SECRET123")
     assert "SECRET123" not in str(e.value)
+
+
+def test_l1_is_a_desired_output(tmp_path):
+    cfg, _ = load(tmp_path, desired_output="l1")
+    assert cfg.desired_output == "L1"
+
+
+def test_l1c_is_not_yet_accepted(tmp_path):
+    with pytest.raises(InputError, match="L1, FH, FD or AGB"):
+        load(tmp_path, desired_output="L1C")

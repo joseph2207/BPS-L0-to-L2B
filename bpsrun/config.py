@@ -39,6 +39,7 @@ REQUIRED = ["aoi", "bps_version", "mission_phase", "desired_output", "token",
 PHASES = {"TOM": "TOMOGRAPHIC", "TOMOGRAPHIC": "TOMOGRAPHIC",
           "INT": "INTERFEROMETRIC", "INTERFEROMETRIC": "INTERFEROMETRIC"}
 BOOLS = {"true": True, "yes": True, "1": True, "false": False, "no": False, "0": False}
+OUTPUTS = ("L1", "FH", "FD", "AGB")
 
 
 def _unquote(v: str) -> str:
@@ -124,8 +125,9 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
         raise InputError("mission_phase must be TOMOGRAPHIC (or TOM) or "
                          "INTERFEROMETRIC (or INT).")
     out = raw["desired_output"].upper()
-    if out not in ("FH", "FD", "AGB"):
-        raise InputError("desired_output must be FH, FD or AGB.")
+    if out not in OUTPUTS:
+        raise InputError("desired_output must be L1, FH, FD or AGB (L1C and L2A "
+                         "come in the next releases).")
     try:
         cov = int(raw["global_coverage"])
         if cov < 1:
@@ -168,7 +170,7 @@ aoi=POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))
 bps_version=4.4.5
 # TOMOGRAPHIC (TOM) or INTERFEROMETRIC (INT)
 mission_phase=INTERFEROMETRIC
-# FH, FD (INTERFEROMETRIC, global_coverage 2 or more) or AGB
+# L1, FH, FD or AGB. L1: every L1 product over the area, made from L0
 desired_output=FH
 # MAAP offline token (keep it secret)
 token=
