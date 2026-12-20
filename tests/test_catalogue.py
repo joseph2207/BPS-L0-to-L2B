@@ -11,7 +11,8 @@ from shapely import wkt
 from shapely.geometry import box, shape
 
 from bpsrun import catalogue
-from bpsrun.catalogue import CatalogueError
+from bpsrun.catalogue import (CatalogueError, aux_items, any_l0_after, l0_filter, parse_id, search)
+from tests.catitems import FakeCatalogue, aux_id, item, level_id
 from tests.fakeserver import serve
 
 FIX = Path(__file__).parent / "fixtures" / "stac"
@@ -232,3 +233,70 @@ def test_stack_requery_filter_is_pinned(l1c_search):
     for part in ("stack_id='STK_AB'", "product:type='S1_STA__1S'", "mission_phase='INTERFEROMETRIC'",
                  "global_coverage_id='2'", "version='05'"):
         assert part in cql
+
+
+RAW0S = "BIO_S3_RAW__0S_20261027T235642_20261027T235836_T_G01_M05_C01_T030_F004_01_DZZH7V"
+RAW0M = "BIO_S3_RAW__0M_20261027T235642_20261028T000156_T_G01_M05_C01_T030_F____01_E005BJ"
+
+
+def test_parse_id_reads_every_field():
+    p = parse_id(RAW0S)
+    assert (p["swath"], p["ptype"], p["phase"], p["gc"], p["mc"], p["cycle"], p["track"], p["frame"], p["baseline"]) == \
+        ("S3", "RAW__0S", "T", 1, 5, 1, 30, 4, "01")
+    assert p["start"] == datetime(2026, 10, 27, 23, 56, 42, tzinfo=timezone.utc) and p["gen"] == int("DZZH7V", 36)
+    assert parse_id(RAW0M)["frame"] is None
+    assert parse_id(RAW0S.replace("_T_G01_", "_I_G01_"))["phase"] == "I"
+    with pytest.raises(ValueError):
+        parse_id("BIO_AUX_ORB____20261027T235627_20261028T000156_01_E005HC")
+
+
+def test_builders_reproduce_the_notebook_ids():
+    assert level_id() == RAW0S
+    assert level_id(ptype="RAW__0M", stop="20261028T000156", frame=None, gen="E005BJ") == RAW0M
+    assert aux_id("AUX_ORB___", "20261027T235627", "20261028T000156") == \
+        "BIO_AUX_ORB____20261027T235627_20261028T000156_01_E005HC"
+
+
+def test_search_sends_collections_and_time_and_stops_at_max_items():
+    seen = []
+
+    def handler(h):
+        q = parse_qs(urlsplit(h.path).query)
+        seen.append(q)
+        nxt = f"http://{h.headers['Host']}/search?page=2"
+        body = json.dumps({"features": [{"id": "a"}], "links": [{"rel": "next", "href": nxt}]})
+        h.send_response(200)
+        h.end_headers()
+        h.wfile.write(body.encode())
+    with serve({("GET", "/search"): handler}) as base:
+        out = search(["BiomassAux", "BiomassAuxIOC"], None, url=base,
+                     datetime="2026-10-27T00:00:00+00:00/..", max_items=1)
+    assert out == [{"id": "a"}] and len(seen) == 1
+    assert seen[0]["collections"] == ["BiomassAux,BiomassAuxIOC"] and "filter" not in seen[0]
+    assert seen[0]["datetime"] == ["2026-10-27T00:00:00+00:00/.."] and seen[0]["limit"] == ["1"]
+
+
+def test_l0_filter_uses_unquoted_integers():
+    assert l0_filter("S3", 1, 5, 30, 4) == ("product:type='S3_RAW__0S' and eofeos:global_coverage_id=1 "
+                                            "and eofeos:major_cycle_id=5 and track=30 and frame=4")
+    assert l0_filter("S1", 2, ptype="RAW__0M") == "product:type='S1_RAW__0M' and eofeos:global_coverage_id=2"
+
+
+def test_aux_items_merge_collections_and_keep_the_newest_creation():
+    a1 = item(aux_id("AUX_PP1___", "20260101T000000", "20270101T000000", "02", "E00001"))
+    a2 = item(aux_id("AUX_PP1___", "20260101T000000", "20270101T000000", "02", "E00002"))
+    cat = FakeCatalogue({"BiomassAux": [a1], "BiomassAuxRest": [a1, a2]})
+    assert [p["id"] for p in aux_items("AUX_PP1___", search=cat.search)] == [a2["id"]]
+
+
+def test_any_l0_after():
+    cat = FakeCatalogue({"BiomassLevel0": [item(level_id(start="20261130T000000", stop="20261130T000157"))]})
+    assert any_l0_after(datetime(2026, 11, 1, tzinfo=timezone.utc), search=cat.search)
+    assert not any_l0_after(datetime(2026, 12, 1, tzinfo=timezone.utc), search=cat.search)
+
+
+def test_fake_catalogue_route_serves_the_same_answers():
+    cat = FakeCatalogue({"BiomassLevel0": [item(RAW0S), item(level_id(track=31, frame=5))]})
+    with serve({("GET", "/search"): cat.route()}) as base:
+        out = search("BiomassLevel0", l0_filter("S3", 1, 5, 30), url=base)
+    assert [i["id"] for i in out] == [RAW0S]

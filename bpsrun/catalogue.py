@@ -45,6 +45,34 @@ def fd_filter(phase: str, coverage: int) -> str:
             f"and eofeos:global_coverage_id='{coverage}'")
 
 
+ID = re.compile(r"^BIO_(S[123])_([A-Z0-9_]{7})_(\d{8}T\d{6})_(\d{8}T\d{6})_([TI])_G(\d\d)_M(\d\d)_C(\d\d)"
+                r"_T(\d{3})_F(\d{3}|___)_(\d\d)_([0-9A-Z]{6})$")
+AUX_TAIL = re.compile(r"_(\d{8}T\d{6})_(\d{8}T\d{6})_(\d\d)_([0-9A-Z]{6})$")
+AUX_COLLECTIONS = ["BiomassAux", "BiomassAuxIOC", "BiomassAuxRest"]
+
+
+def _stamp(s):
+    return datetime.strptime(s, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+
+
+def parse_id(pid: str) -> dict:
+    m = ID.match(pid)
+    if not m:
+        raise ValueError(f"unrecognised product id: {pid}")
+    sw, pt, a, b, ph, gc, mc, cy, tr, fr, bl, gen = m.groups()
+    return {"swath": sw, "ptype": pt, "start": _stamp(a), "stop": _stamp(b), "phase": ph,
+            "gc": int(gc), "mc": int(mc), "cycle": int(cy), "track": int(tr),
+            "frame": None if fr == "___" else int(fr), "baseline": bl, "gen": int(gen, 36)}
+
+
+def l0_filter(swath, coverage, major=None, track=None, frame=None, ptype="RAW__0S") -> str:
+    f = f"product:type='{swath}_{ptype}' and eofeos:global_coverage_id={coverage}"
+    for k, v in (("eofeos:major_cycle_id", major), ("track", track), ("frame", frame)):
+        if v is not None:
+            f += f" and {k}={v}"
+    return f
+
+
 def _get(url, params=None):
     last = "no attempt"
     for n in range(RETRIES + 1):
@@ -64,15 +92,23 @@ def _get(url, params=None):
     raise CatalogueError(f"catalogue unreachable after {RETRIES + 1} attempts ({last}): {url}")
 
 
-def search(collection, cql, bbox=None, url=None):
+def search(collection, cql, bbox=None, url=None, datetime=None, max_items=None):
     base = (url or os.environ.get("BPSRUN_STAC_URL") or DEFAULT_URL).rstrip("/")
-    params = {"collections": collection, "filter": cql, "filter-lang": "cql2-text", "limit": 100}
+    if not isinstance(collection, str):
+        collection = ",".join(collection)
+    params = {"collections": collection, "limit": min(100, max_items or 100)}
+    if cql is not None:
+        params.update({"filter": cql, "filter-lang": "cql2-text"})
+    if datetime:
+        params["datetime"] = datetime
     if bbox:
         params["bbox"] = ",".join(str(v) for v in bbox)
     items, page, nxt = [], _get(base + "/search", params), True
     while nxt:
         items += page.get("features", [])
         nxt = next((l["href"] for l in page.get("links", []) if l.get("rel") == "next"), None)
+        if max_items and len(items) >= max_items:
+            return items[:max_items]
         if nxt:
             page = _get(nxt)
     return items
@@ -113,7 +149,8 @@ def _product(item, collection):
     p = item["properties"]
     return {"id": item["id"], "href": item["assets"]["product"]["href"],
             "size": item["assets"]["product"].get("file:size"),
-            "collection": collection, "start": p.get("start_datetime") or p.get("datetime")}
+            "collection": collection, "start": p.get("start_datetime") or p.get("datetime"),
+            "end": p.get("end_datetime")}
 
 
 def find_stacks(search_tiles, phase, coverage, baseline, search=search):
@@ -158,37 +195,59 @@ def _utc(s):
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
-def _aux_name(product_id: str) -> tuple[int, int]:
-    """Baseline and creation date (base 36) of BIO_AUX_<type>_<start>_<stop>_<baseline>_<created>,
-    read as find_aux_files.py of the old deployment reads them."""
-    parts = product_id.split("_")
-    return int(parts[-2]), int(parts[-1], 36)
+def _aux_all(product_type, collections, search, datetime=None) -> list[dict]:
+    kw = {"datetime": datetime} if datetime else {}
+    out = {}
+    for it in search(collections[0] if len(collections) == 1 else collections, aux_filter(product_type), **kw):
+        m = AUX_TAIL.search(it["id"])
+        if not m:
+            log.warning("dropping item with unrecognised id: %s", it.get("id"))
+            continue
+        p = _product(it, it.get("collection") or collections[0])
+        p["start"] = p["start"] or _stamp(m[1]).isoformat()
+        p["end"] = p["end"] or _stamp(m[2]).isoformat()
+        p["baseline"], p["created"] = int(m[3]), int(m[4], 36)
+        out[it["id"]] = p
+    return sorted(out.values(), key=lambda p: p["id"])
+
+
+def aux_items(product_type, collections=AUX_COLLECTIONS, search=search, datetime=None) -> list[dict]:
+    """One entry per (type, start, stop, baseline): the newest creation, by id."""
+    best = {}
+    for p in _aux_all(product_type, collections, search, datetime):
+        k = p["id"][:-7]
+        if k not in best or p["created"] > best[k]["created"]:
+            best[k] = p
+    return sorted(best.values(), key=lambda p: p["id"])
+
+
+def rank_aux(items, baseline, times) -> list[dict]:
+    times = [_utc(t.isoformat()) for t in times]
+
+    def covers(p):
+        return all(_utc(p["start"]) <= t <= _utc(p["end"]) for t in times)
+    # stable: ties stay in id order
+    return sorted(sorted(items, key=lambda p: p["id"]),
+                  key=lambda p: (p["baseline"] == int(baseline), covers(p), p["created"]), reverse=True)
 
 
 def aux_candidates(product_type, baseline, acq_times, search=search) -> list[dict]:
     """The AUX files of this type, best first. The first is find_aux_files.py's choice: the newest
     file with the requested baseline, or else the newest file of the other baselines, with files
     valid on every acquisition date first. The run uses the first one its BPS version can read."""
-    items = []
-    for it in search("BiomassAux", aux_filter(product_type)):
-        try:
-            items.append((*_aux_name(it["id"]), it))
-        except (ValueError, IndexError):
-            log.warning("dropping item with unrecognised id: %s", it.get("id"))
+    # every creation stays a candidate (the run uses the first one its BPS version can read)
+    items = _aux_all(product_type, ["BiomassAux"], search)
     if not items:
         raise CatalogueError(f"No {product_type} AUX file found in the catalogue.")
-    if not any(x[0] == int(baseline) for x in items):
-        have = ", ".join(f"{b:02d}" for b in sorted({x[0] for x in items}))
+    if not any(x["baseline"] == int(baseline) for x in items):
+        have = ", ".join(f"{b:02d}" for b in sorted({x["baseline"] for x in items}))
         log.warning("No %s AUX file with baseline %s (baselines in the catalogue: %s): "
                     "using the newest file of another baseline.", product_type, baseline, have)
-    times = [_utc(t.isoformat()) for t in acq_times]
+    return rank_aux(items, baseline, acq_times)
 
-    def covers(i):
-        p = i["properties"]
-        return bool(p.get("start_datetime") and p.get("end_datetime")
-                    and all(_utc(p["start_datetime"]) <= t <= _utc(p["end_datetime"]) for t in times))
-    items.sort(key=lambda x: (x[0] == int(baseline), covers(x[2]), x[1]), reverse=True)
-    return [_product(x[2], "BiomassAux") for x in items]
+
+def any_l0_after(t, search=search) -> bool:
+    return bool(search("BiomassLevel0", None, datetime=f"{t.isoformat()}/..", max_items=1))
 
 
 def previous_fd(stack, phase, coverage, search=search):
