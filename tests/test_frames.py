@@ -85,6 +85,31 @@ def test_scs_footprint_reads_lat_lon_pairs(tmp_path):
     assert scs_footprint(tmp_path) is None
 
 
+def scs_with_footprint(tmp_path, text):
+    d = tmp_path / "BIO_S3_SCS__1S_X" / "annotation"
+    d.mkdir(parents=True)
+    xml = (FIXTURES / "scs" / "annotation.xml").read_text()
+    footprint = "9.10 -79.70 9.10 -79.60 9.20 -79.60 9.20 -79.70"
+    (d / "bio_s3_scs__1s_x_annot.xml").write_text(xml.replace(footprint, text))
+    return d.parent
+
+
+def test_scs_footprint_garbage_text_is_none(tmp_path):
+    assert scs_footprint(scs_with_footprint(tmp_path, "9.10 abc 9.10 -79.60 9.20 -79.60")) is None
+
+
+def test_scs_footprint_two_pairs_is_none(tmp_path):
+    assert scs_footprint(scs_with_footprint(tmp_path, "9.10 -79.70 9.20 -79.60")) is None
+
+
+def test_scs_footprint_null_footprint_is_none(tmp_path):
+    assert scs_footprint(scs_with_footprint(tmp_path, "0 0 0 0 0 0 0 0")) is None
+
+
+def test_scs_footprint_zero_area_is_none(tmp_path):
+    assert scs_footprint(scs_with_footprint(tmp_path, "9.1 -79.7 9.1 -79.6 9.1 -79.5")) is None
+
+
 def test_read_valid_time(tmp_path):
     shutil.copy(FIXTURES / "raw0s" / "annotation.xml", tmp_path / "bio_s3_raw__0s_x.xml")
     assert read_valid_time(tmp_path) == ("2026-10-27T23:56:42.000000", "2026-10-27T23:58:36.000000")
