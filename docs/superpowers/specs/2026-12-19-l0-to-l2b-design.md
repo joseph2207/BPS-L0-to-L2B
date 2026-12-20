@@ -432,13 +432,14 @@ image, expecting the same statuses and identical L2A and L2B checksums.
   and version skips finished work.
 - **Time:** a tomographic tile from L0 takes about 14 to 20 hours (126 L1 runs of about 4.4 minutes, 18
   stacks of 8 to 30 minutes, 18 L2A runs of about 7 minutes). On Intellect, finished products survive a
-  stopped job because they are exported as they're made (6.9).
+  failed or disk-full job because they are exported as they're made (6.9); the platform saves outputs only
+  after a normal exit, so a job stopped from the platform saves none.
 
 ### 6.9 Outputs and report
 
 - outDir/products: one zip per product of the output level (section 6.2). When INTELLECT_OUTPUTS=1, each
   product is zipped as soon as it is final and its folder deleted, so the disk never holds two copies and
-  a stopped job keeps what it finished.
+  a job that fails or runs out of disk keeps what it finished.
 - outDir/report: one zip, as today, with run_report.json, plan.json, run.log, every BPS log and every
   JobOrder (they hold no token).
 - run_report.json adds the image name and tag, and, per stack: the start level, where each input level came from (a catalogue id or

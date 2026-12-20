@@ -230,7 +230,7 @@ def _unit(ctx: Context, pid: str, sw: str, l0: Path, r: dict, choices: dict) -> 
 
 
 def run_pass(ctx: Context, pid: str, choices: dict) -> dict:
-    """One pass: download, framing of every RAW_0S, frame choice, L1 per frame and date, real footprints, export,
+    """One pass: download, framing of every RAW_0S, frame choice, L1 per frame and date, real footprints, export of each frame's products,
     then its L0 is deleted and its marker written, unless a result failed (a rerun retries those)."""
     path, want = _pass_key(ctx, pid, choices)
     if (m := _marker(path, want)):
@@ -278,11 +278,10 @@ def run_pass(ctx: Context, pid: str, choices: dict) -> dict:
             ctx.log.info("%s frame %03d: dropped, its L1 footprint is outside the area", pid, fr)
         else:
             results += units
-
-    if ctx.export:
-        for prod in [Path(p) for u in results if u["status"] == "done" for p in u["products"]]:
-            if prod.is_dir():  # an earlier run of this pass may have exported it
-                intellect.export_product(prod, ctx.out_dir)
+            if ctx.export:  # as soon as they are final: a later error keeps them
+                for prod in [Path(p) for u in units if u["status"] == "done" for p in u["products"]]:
+                    if prod.is_dir():  # an earlier run of this pass may have exported it
+                        intellect.export_product(prod, ctx.out_dir)
     info = {"frames_found": len(by_frame), "frames_processed": len(kept), "dropped": dropped, "framing": notes}
     if not any(u["status"] == "failed" for u in results):
         shutil.rmtree(l0, ignore_errors=True)

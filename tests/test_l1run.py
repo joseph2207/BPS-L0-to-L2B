@@ -292,6 +292,21 @@ def test_frame_outside_the_aoi_after_l1_is_dropped_not_exported(l1ctx, monkeypat
     assert not [p for u in r["results"] for p in u["products"] if Path(p).exists()]  # zipped, then deleted
 
 
+def test_an_error_in_a_later_frame_keeps_the_products_exported_so_far(l1ctx, monkeypatch):
+    l1ctx.export = True
+    real = l1run._unit
+
+    def unit(ctx, pid, sw, l0, r, choices):
+        if r["frame"] == 18:
+            raise OSError(28, "No space left on device")
+        return real(ctx, pid, sw, l0, r, choices)
+    monkeypatch.setattr(l1run, "_unit", unit)
+    with pytest.raises(OSError):
+        run_pass(l1ctx, P1, given_choices(l1ctx))
+    zips = sorted((l1ctx.out_dir / "products").glob("*.zip"))
+    assert len(zips) == 6  # frame 17: two dates x SCS__1S, SCS__1M, DGM__1S
+
+
 def test_frames_with_an_unusable_footprint_are_kept(l1ctx, monkeypatch):
     monkeypatch.setenv("STUB_FOOTPRINT", "0 0 0 0 0 0 0 0")  # BPS's null footprint: no evidence the frame misses the area
     r = run_pass(l1ctx, P1, given_choices(l1ctx))
