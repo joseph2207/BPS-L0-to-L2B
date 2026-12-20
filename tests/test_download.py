@@ -98,6 +98,36 @@ def test_html_200_rejected(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def fetch_from(handler, dest):
+    with serve({("GET", "/f.zip"): handler}) as base:
+        return fetch(prod(base, b"x"), dest, FakeToken())
+
+
+def always(status, body=b"no", ctype="text/plain"):
+    return lambda r: send(r, status, body, ctype)
+
+
+def test_403_is_refused(tmp_path):
+    with pytest.raises(download.Refused, match="HTTP 403"):
+        fetch_from(always(403), tmp_path)
+
+
+def test_login_page_is_refused(tmp_path):
+    with pytest.raises(download.Refused, match="login page"):
+        fetch_from(always(200, b"<html>", "text/html"), tmp_path)
+
+
+def test_double_401_is_refused(tmp_path):
+    with pytest.raises(download.Refused, match="rejected twice"):
+        fetch_from(always(401), tmp_path)
+
+
+def test_404_is_not_refused(tmp_path):
+    with pytest.raises(DownloadError) as e:
+        fetch_from(always(404), tmp_path)
+    assert not isinstance(e.value, download.Refused)
+
+
 def test_truncated(tmp_path):
     data = make_zip({"x": "1"})
     n = []

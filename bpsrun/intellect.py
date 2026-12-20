@@ -7,6 +7,7 @@ the plan and all the logs).
 from __future__ import annotations
 
 import json
+import shutil
 import time
 import zipfile
 from pathlib import Path
@@ -42,12 +43,22 @@ def _zip_folder(folder: Path, dest: Path) -> None:
     _zip(((f, f"{folder.name}/{f.relative_to(folder).as_posix()}") for f in files), dest, zipfile.ZIP_STORED)
 
 
+def export_product(product: Path, out_dir: Path) -> Path:
+    """Zip one final product into out_dir/products/<name>.zip, then delete its folder."""
+    products = Path(out_dir) / "products"
+    products.mkdir(parents=True, exist_ok=True)
+    dest = products / f"{product.name}.zip"
+    _zip_folder(product, dest)
+    shutil.rmtree(product)
+    return dest
+
+
 def export_report(out_dir: Path) -> Path | None:
-    """Zip run_report.json, plan.json, run.log and the BPS logs into
+    """Zip run_report.json, plan.json, run.log, the BPS logs and the JobOrders into
     out_dir/report/BPS_report_<UTC time>.zip, the only file there. None if there is nothing to save."""
     out_dir = Path(out_dir)
     files = [f for f in [out_dir / n for n in REPORT_FILES] + sorted(out_dir.glob("v*/logs/*.log"))
-             if f.is_file()]
+             + sorted(out_dir.glob("v*/joborders/*.xml")) if f.is_file()]
     report = out_dir / "report"
     report.mkdir(exist_ok=True)
     for old in report.iterdir():  # an earlier export of the same outDir
@@ -68,9 +79,8 @@ def export_outputs(out_dir: Path) -> tuple[int, Path | None]:
         return 0, None
     products = out_dir / "products"
     products.mkdir(exist_ok=True)
-    n = 0
     for prod in _done_products(out_dir):
         if prod.is_dir():  # one file per product: a product is a folder tree
             _zip_folder(prod, products / f"{prod.name}.zip")
-            n += 1
+    n = len(list(products.glob("*.zip")))  # includes products exported one by one during the run
     return n, export_report(out_dir)
