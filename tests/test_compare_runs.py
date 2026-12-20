@@ -8,11 +8,16 @@ _s.loader.exec_module(cr)
 compare, main = cr.compare, cr.main
 
 
-def outdir(root, tif, xml, code="AAAAAA", status="done", zipped=False):
+def outdir(root, tif, xml, code="AAAAAA", status="done", zipped=False, maap=False):
     """A finished FH run: one L2A product and one L2B product, named with the given creation code."""
     (root / "products").mkdir(parents=True)
-    (root / "run_report.json").write_text(json.dumps(
-        {"stacks": {"S1": {"status": "done"}}, "targets": [{"id": "S04W049", "status": status}]}))
+    report = json.dumps({"stacks": {"S1": {"status": "done"}}, "targets": [{"id": "S04W049", "status": status}]})
+    if maap:  # a MAAP download: the run report is only inside report/BPS_report_<time>.zip
+        (root / "report").mkdir()
+        with zipfile.ZipFile(root / "report" / "BPS_report_20261220T101500Z.zip", "w") as z:
+            z.writestr("BPS_report_20261220T101500Z/run_report.json", report)
+    else:
+        (root / "run_report.json").write_text(report)
     for sub, name in (("v4.5.0/L2A/S1", f"BIO_FP_GN__L2A_X_{code}"), ("v4.5.0/L2B_FH/S04W049", f"BIO_FP_FH__L2B_X_{code}")):
         files = {f"measurement/{name}_fh.tif": tif, f"annotation/{name}.xml": xml.encode()}
         for rel, data in files.items():
@@ -56,3 +61,20 @@ def test_a_file_missing_on_one_side_is_different(tmp_path):
     a, b = outdir(tmp_path / "a", tif=b"1", xml="t"), outdir(tmp_path / "b", tif=b"1", xml="t")
     next(b.rglob("*.tif")).unlink()
     assert main([str(a), str(b)]) == 1
+
+
+def test_maap_download_reads_the_run_report_from_the_report_zip(tmp_path):
+    a = outdir(tmp_path / "a", tif=b"1", xml="t", zipped=True, maap=True)
+    b = outdir(tmp_path / "b", tif=b"1", xml="t", code="BBBBBB", zipped=True, maap=True)
+    assert not (a / "run_report.json").exists() and compare(a, b)["statuses_match"] and main([str(a), str(b)]) == 0
+    c = outdir(tmp_path / "c", tif=b"1", xml="t", status="failed", zipped=True, maap=True)
+    assert not compare(a, c)["statuses_match"] and main([str(a), str(c)]) == 1
+
+
+def test_no_run_report_anywhere_is_a_readable_error(tmp_path, capsys):
+    a = outdir(tmp_path / "a", tif=b"1", xml="t")
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert main([str(a), str(empty)]) == 1
+    out = capsys.readouterr().out
+    assert "empty" in out and "run_report.json" in out and "Traceback" not in out and len(out.strip().splitlines()) == 1

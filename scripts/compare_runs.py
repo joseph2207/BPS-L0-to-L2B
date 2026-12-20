@@ -2,6 +2,7 @@
 
     python3 scripts/compare_runs.py <old outDir> <new outDir>
 
+run_report.json is read from the outDir, else from the newest report/BPS_report_*.zip (a MAAP download).
 Products are read from the v<version>/L2A and v<version>/L2B_* folders, or, when there are none (a MAAP
 Processing outDir), from the zips in products/. Files are matched by their path from the product folder
 on, with the 6-character creation code removed, and compared by sha256. Exit 0 when the statuses match and
@@ -18,7 +19,18 @@ CODE = re.compile(r"_[0-9A-Z]{6}(?=[/._]|$)")
 
 
 def statuses(out):
-    r = json.loads((out / "run_report.json").read_text())
+    if (out / "run_report.json").is_file():
+        text = (out / "run_report.json").read_text()
+    else:  # a MAAP download: run_report.json is inside the newest report/BPS_report_<time>.zip
+        reports = sorted((out / "report").glob("BPS_report_*.zip"))
+        if not reports:
+            raise FileNotFoundError(f"{out}: no run_report.json, and no report/BPS_report_*.zip to read it from")
+        with zipfile.ZipFile(reports[-1]) as zf:
+            name = next((n for n in zf.namelist() if n.endswith("/run_report.json")), None)
+            if name is None:
+                raise FileNotFoundError(f"{reports[-1]}: no run_report.json inside")
+            text = zf.read(name).decode()
+    r = json.loads(text)
     return ({f"stack {k}": v["status"] for k, v in r.get("stacks", {}).items()}
             | {f"{t.get('kind', 'target')} {t['id']}": t["status"] for t in r.get("targets", [])})
 
@@ -58,7 +70,11 @@ def main(argv):
     if len(argv) != 2:
         print(__doc__)
         return 1
-    r = compare(*argv)
+    try:
+        r = compare(*argv)
+    except FileNotFoundError as e:
+        print(e)
+        return 1
     print(f"Statuses match: {r['statuses_match']}")
     print(f"Identical ({len(r['identical'])}):", *r["identical"], sep="\n  ")
     print(f"Different ({len(r['different'])}):", *r["different"], sep="\n  ")

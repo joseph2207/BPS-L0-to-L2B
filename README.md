@@ -421,7 +421,7 @@ Real runs need MAAP access and a large machine, so CI cannot do them. Before eac
 ### Check that the new image gives the same FH results as today ("as today")
 
 1. Run the same FH job, over an area with L1C, in the old MAAP Processing service (`BPSmultiversion`, image release 2026.12.7) and in the new one (same inputs, same `bps_version`).
-2. Download both `outDir` folders.
+2. From each job, download the `products` output and the `report` output into one folder per job (for example `old/products/*.zip` and `old/report/BPS_report_<time>.zip`, and the same under `new/`). The script reads the run report from the report zip.
 3. Run `python3 scripts/compare_runs.py <old outDir> <new outDir>` (Python 3 only, nothing to install).
 
-It prints whether the status of every stack and target is the same, and lists the files of the L2A and L2B products that are identical and those that are different. Files are matched with the 6-character creation code removed from their names, and compared by sha256, in the folders under `v<version>/` or in the zips in `products/`. XML annotations are expected to differ, because they hold creation times. The exit code is 0 when the statuses match and every `.tif` is identical, otherwise 1.
+It prints whether the status of every stack and target is the same, and lists the product files that are identical and those that are different. Files are matched with the 6-character creation code removed from their names, and compared by sha256. On MAAP downloads the comparison covers the L2B product zips in `products/` (only L2B is zipped); the L2A files are compared only when `v<version>/L2A` folders are present, as in a local run. The run report is read from `run_report.json` in the folder, or else from the newest `report/BPS_report_*.zip`. XML annotations are expected to differ, because they hold creation times. The exit code is 0 when the statuses match and every `.tif` is identical, otherwise 1.
