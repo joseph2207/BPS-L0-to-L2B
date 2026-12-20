@@ -78,3 +78,53 @@ def test_no_run_report_anywhere_is_a_readable_error(tmp_path, capsys):
     assert main([str(a), str(empty)]) == 1
     out = capsys.readouterr().out
     assert "empty" in out and "run_report.json" in out and "Traceback" not in out and len(out.strip().splitlines()) == 1
+
+
+def make_tif(pixels, datetime=b"2026:12:20 10:00:00\0", desc=b"run 1\0", big=False, e="<", tiled=False):
+    """A one-strip (or one-tile) TIFF: the image data, a DateTime and an ImageDescription, as BPS writes them."""
+    import struct
+    o_t, o_c = (324, 325) if tiled else (273, 279)
+    fmt = e + ("Q" if big else "I")
+    ent = 20 if big else 12
+    tags = sorted([(270, 2, desc), (306, 2, datetime), (o_t, 4, None), (o_c, 4, struct.pack(e + "I", len(pixels)))])
+    base = (16 if big else 8) + (8 if big else 2) + ent * len(tags) + (8 if big else 4)
+    extra, rows = b"", []
+    for tag, typ, val in tags:
+        if tag == o_t:
+            val = struct.pack(e + "I", 0)  # patched below, once the data's place is known
+        inline = 8 if big else 4
+        if len(val) > inline:
+            ptr, extra = base + len(extra), extra + val
+            body = struct.pack(fmt, len(val) if typ == 2 else 1) + struct.pack(fmt, base - base + ptr)
+        else:
+            body = struct.pack(fmt, len(val) if typ == 2 else 1) + val.ljust(inline, b"\0")
+        rows.append((tag, typ, body))
+    data_at = base + len(extra)
+    rows = [(t, ty, struct.pack(fmt, 1) + struct.pack(e + "I", data_at).ljust(8 if big else 4, b"\0")) if t == o_t else (t, ty, b) for t, ty, b in rows]
+    ifd = struct.pack(e + ("Q" if big else "H"), len(rows)) + b"".join(struct.pack(e + "HH", t, ty) + b for t, ty, b in rows)
+    ifd += struct.pack(fmt, 0)
+    head = (b"II" if e == "<" else b"MM") + struct.pack(e + "H", 43 if big else 42)
+    head += struct.pack(e + "HH", 8, 0) + struct.pack(e + "Q", 16) if big else struct.pack(e + "I", 8)
+    return head + ifd + extra + pixels
+
+
+def _tif_pair(tmp_path, a, b):
+    return (outdir(tmp_path / "a", tif=a, xml="t"), outdir(tmp_path / "b", tif=b, xml="t"))
+
+
+def test_tifs_differing_only_in_datetime_and_description_are_identical(tmp_path):
+    a, b = _tif_pair(tmp_path, make_tif(b"PIXELS!!"), make_tif(b"PIXELS!!", datetime=b"2026:12:21 11:11:11\0", desc=b"run two, longer text\0"))
+    assert make_tif(b"PIXELS!!") != make_tif(b"PIXELS!!", datetime=b"2026:12:21 11:11:11\0")
+    assert compare(a, b)["different"] == [n for n in compare(a, b)["different"] if n.endswith(".xml")] and main([str(a), str(b)]) == 0
+
+
+def test_tifs_differing_in_one_image_byte_are_different(tmp_path):
+    a, b = _tif_pair(tmp_path, make_tif(b"PIXELS!!"), make_tif(b"PIXELS!?"))
+    assert any(n.endswith(".tif") for n in compare(a, b)["different"]) and main([str(a), str(b)]) == 1
+
+
+def test_bigtiff_and_big_endian_tifs_compare_by_image_data(tmp_path):
+    for kw in ({"big": True}, {"e": ">"}, {"big": True, "e": ">"}, {"tiled": True}):
+        a, b = _tif_pair(tmp_path / str(kw), make_tif(b"PIXELS!!", **kw), make_tif(b"PIXELS!!", datetime=b"2026:12:21 11:11:11\0", **kw))
+        c = _tif_pair(tmp_path / ("c" + str(kw)), make_tif(b"PIXELS!!", **kw), make_tif(b"PIXELS!?", **kw))
+        assert main([str(a), str(b)]) == 0 and main([str(c[0]), str(c[1])]) == 1, kw

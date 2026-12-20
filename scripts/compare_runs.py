@@ -5,12 +5,15 @@
 run_report.json is read from the outDir, else from the newest report/BPS_report_*.zip (a MAAP download).
 Products are read from the v<version>/L2A and v<version>/L2B_* folders, or, when there are none (a MAAP
 Processing outDir), from the zips in products/. Files are matched by their path from the product folder
-on, with the 6-character creation code removed, and compared by sha256. Exit 0 when the statuses match and
+on, with the 6-character creation code removed, and compared by sha256. A .tif is compared by its image data
+only (the strips or tiles its IFDs point to), because BPS writes the processing time into its tags
+(TIFFTAG_DATETIME); a file that is not a readable TIFF is compared whole. Exit 0 when the statuses match and
 every .tif is identical; XML annotations are expected to differ (they hold creation times).
 """
 import hashlib
 import json
 import re
+import struct
 import sys
 import zipfile
 from pathlib import Path
@@ -35,6 +38,50 @@ def statuses(out):
             | {f"{t.get('kind', 'target')} {t['id']}": t["status"] for t in r.get("targets", [])})
 
 
+TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1, 7: 1, 8: 2, 9: 4, 10: 8, 11: 4, 12: 8, 16: 8, 17: 8, 18: 8}
+TYPE_FMT = {3: "H", 4: "I", 16: "Q"}  # the types of the offsets and byte counts
+DATA_TAGS = ((273, 279), (324, 325))  # (offsets, byte counts) of strips, of tiles
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def tif_sha(data):
+    """sha256 of the image data of a classic TIFF or BigTIFF: the bytes StripOffsets/StripByteCounts or
+    TileOffsets/TileByteCounts point to, IFD by IFD. Any other file is hashed whole."""
+    try:
+        e = {b"II": "<", b"MM": ">"}[data[:2]]
+        big = {42: False, 43: True}[struct.unpack(e + "H", data[2:4])[0]]
+        off = struct.unpack(e + "Q", data[8:16])[0] if big else struct.unpack(e + "I", data[4:8])[0]
+        head, entry, inline, cfmt, ofmt = (8, 20, 8, "Q", "Q") if big else (2, 12, 4, "H", "I")
+        h, seen = hashlib.sha256(), set()
+        while off and off not in seen:
+            seen.add(off)
+            n = struct.unpack(e + cfmt, data[off:off + head])[0]
+            tags = {}
+            for i in range(n):
+                at = off + head + i * entry
+                tag, typ = struct.unpack(e + "HH", data[at:at + 4])
+                count = struct.unpack(e + ("Q" if big else "I"), data[at + 4:at + (12 if big else 8)])[0]
+                at += 12 if big else 8
+                if typ in TYPE_FMT and tag in sum(DATA_TAGS, ()):
+                    if count * TYPE_SIZE[typ] > inline:
+                        at = struct.unpack(e + ofmt, data[at:at + inline])[0]
+                    tags[tag] = struct.unpack(f"{e}{count}{TYPE_FMT[typ]}", data[at:at + count * TYPE_SIZE[typ]])
+            for offs, lens in DATA_TAGS:
+                for o, n_ in zip(tags.get(offs, ()), tags.get(lens, ())):
+                    h.update(struct.pack("<Q", n_) + data[o:o + n_])
+            off = struct.unpack(e + ofmt, data[off + head + n * entry:off + head + n * entry + inline])[0]
+        return h.hexdigest()
+    except (KeyError, struct.error):
+        return sha(data)
+
+
+def _file_sha(path, data):
+    return tif_sha(data) if path.lower().endswith((".tif", ".tiff")) else sha(data)
+
+
 def _key(path):
     parts = path.split("/")
     i = next((i for i, p in enumerate(parts) if p.startswith("BIO_")), 0)
@@ -47,13 +94,13 @@ def hashes(out):
     found = {}
     if folders:
         for f in (f for d in folders for f in sorted(d.rglob("*")) if f.is_file()):
-            found[_key(f.relative_to(out).as_posix())] = hashlib.sha256(f.read_bytes()).hexdigest()
+            found[_key(f.relative_to(out).as_posix())] = _file_sha(f.name, f.read_bytes())
     else:
         for z in sorted((out / "products").glob("*.zip")):
             with zipfile.ZipFile(z) as zf:
                 for n in zf.namelist():
                     if not n.endswith("/"):
-                        found[_key(n)] = hashlib.sha256(zf.read(n)).hexdigest()
+                        found[_key(n)] = _file_sha(n, zf.read(n))
     return found
 
 
