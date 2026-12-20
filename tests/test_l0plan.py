@@ -128,6 +128,17 @@ def test_tec_for_a_slice_across_midnight_takes_both_days():
     assert [t["id"][15:23] for t in match_tec(raw, [TEC_27, TEC_28, TEC_29], "01")] == ["20261027", "20261028"]
 
 
+def test_aux_times_come_from_the_ids_not_the_catalogue():
+    # a daily file whose catalogue times are 23:59:59.999, or the next 00:00:00, still matches (ESA's JOBuilder reads the ids)
+    raw = span("2026-10-27T10:00:00", "2026-10-27T10:01:57")
+    for start, stop in (("2026-10-27T00:00:00.000Z", "2026-10-27T23:59:59.999Z"),
+                        ("2026-10-27T00:00:00.000Z", "2026-10-28T00:00:00Z")):
+        for t in ("AUX_ORB___", "AUX_TEC___"):
+            f = aux_items(t, search=FakeCatalogue({"BiomassAux": [item(aux_id(t, "20261027T000000", "20261027T235959"),
+                                                                       start=start, stop=stop)]}).search)
+            assert match_covering(raw, f, "01") if t == "AUX_ORB___" else match_tec(raw, f, "01"), (t, start, stop)
+
+
 def test_cycle_without_raw0m_is_left_out_with_its_reason():
     out = passes(complete(1) + [raw0s(2)])
     assert out["left_out"] == [{"pass": PID, "l0_frame": 4, "cycle": 2, "reason": "no RAW_0M"}]

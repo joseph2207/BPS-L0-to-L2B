@@ -67,16 +67,22 @@ def match_raw0m(raw: dict, raw0ms: list[dict]) -> dict | None:
     return min(ok, key=lambda m: (-m["gen"], m["id"]), default=None)
 
 
+def _span(f) -> tuple[datetime, datetime]:
+    """An AUX file's start and stop from its id, as ESA's JOBuilder does: the catalogue's times may differ by a ms."""
+    m = catalogue.AUX_TAIL.search(f["id"])
+    return catalogue._stamp(m[1]), catalogue._stamp(m[2])
+
+
 def match_covering(raw: dict, files: list[dict], baseline: str) -> dict | None:
     """The AUX_ORB or AUX_ATT file (aux_items products) that contains the RAW_0S, with ESA's JOBuilder margins:
     10 s, except at a 00:00:00 start and a 23:59:59 stop. By _order, the start closest to the RAW_0S's first."""
     start, stop, margin = _t(raw["start"]), _t(raw["stop"]), timedelta(seconds=AUX_MARGIN_S)
 
     def covers(f):
-        a, b = _t(f["start"]), _t(f["end"])
+        a, b = _span(f)
         return ((a if a.time() == MIDNIGHT else a - margin) <= start
                 and stop <= (b if b.time() == LAST_SECOND else b + margin))
-    return min((f for f in files if covers(f)), key=lambda f: _order(f, baseline, abs(_t(f["start"]) - start)),
+    return min((f for f in files if covers(f)), key=lambda f: _order(f, baseline, abs(_span(f)[0] - start)),
                default=None)
 
 
@@ -84,8 +90,8 @@ def match_tec(raw: dict, files: list[dict], baseline: str) -> list[dict]:
     """Every daily AUX_TEC file that overlaps the RAW_0S, the first per day by _order, at most 2, by start."""
     start, stop = _t(raw["start"]), _t(raw["stop"])
     days = {}
-    for f in sorted(files, key=lambda f: (_t(f["start"]), _order(f, baseline))):
-        a, b = _t(f["start"]), _t(f["end"])
+    for f in sorted(files, key=lambda f: (_span(f)[0], _order(f, baseline))):
+        a, b = _span(f)
         if a.time() == MIDNIGHT and b.time() == LAST_SECOND and a <= stop and start <= b:
             days.setdefault(a.date(), f)
     return list(days.values())[:2]
