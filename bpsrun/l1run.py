@@ -63,8 +63,9 @@ def choose_aux(ctx: Context) -> dict[str, dict]:
                                "run.log): ask the image maintainer for a BPS version that can.")
             c[kind] = p
             if not all(catalogue._utc(p["start"]) <= t <= catalogue._utc(p["end"]) for t in times):
-                c["warnings"].append(f"{p['id']} is not valid on {times[0].date()}: BPS {v} can read no {kind} "
-                                     "file valid then, so the newest one it can read is used.")
+                c["warnings"].append(f"{p['id']} is not valid on {times[0].date()}; it is the best {kind} file "
+                                     f"BPS {v} can read (chosen baseline first, then validity), so it is used.")
+                ctx.log.warning(c["warnings"][-1])
             if kind == "AUX_PP1___":
                 c.update({k: r[k] for k in ("iono", "dem", "dem_missing")})
         out[rid] = c
@@ -85,6 +86,7 @@ def check_l1_resources(choices: dict, resources: dict) -> None:
 
 
 def drop_cycles_without_tec(plan: dict, choices: dict) -> list[dict]:
+    """Takes the cycles AUX_PP1 cannot calibrate out of the plan; the rows say which and why."""
     rows = []
     for pid, ps in plan["passes"].items():
         keep = []
@@ -298,7 +300,10 @@ def run_l1(ctx: Context) -> dict:
     download.cleanup_partial(ctx.in_dir / "AUX")
     choices = choose_aux(ctx)
     check_l1_resources(choices, ctx.resources)
-    left_out = plan["left_out"] + drop_cycles_without_tec(plan, choices)
+    dropped = drop_cycles_without_tec(plan, choices)
+    for x in dropped:
+        ctx.log.info("Left out: %s L0 frame %s cycle %s: %s", x["pass"], x["l0_frame"], x["cycle"], x["reason"])
+    left_out = plan["left_out"] + dropped
     secs["aux"], t = round(time.monotonic() - t, 1), time.monotonic()
 
     order = sorted(pid for pid, ps in plan["passes"].items() if ps["cycles"])  # a pass may have lost every cycle

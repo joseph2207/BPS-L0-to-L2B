@@ -88,12 +88,14 @@ def test_no_readable_candidate_stops_the_run(ctx, fake_fetch, answers):
         choose_aux(ctx)
 
 
-def test_a_file_outside_its_validity_is_used_with_a_warning(ctx, fake_fetch, answers):
+def test_a_file_outside_its_validity_is_used_with_a_warning(ctx, fake_fetch, answers, caplog):
     late = aux_p("AUX_PP1___", "E00C", "2026-11-01T00:00:00+00:00", "2027-01-01T00:00:00+00:00")
     ctx.plan["aux_candidates"]["AUX_PP1___"] = [late]
     ch = choose_aux(ctx)
-    assert ch[R1]["warnings"] == [f"{late['id']} is not valid on 2026-10-27: BPS 4.4.4 can read no AUX_PP1___ "
-                                  "file valid then, so the newest one it can read is used."]
+    msg = (f"{late['id']} is not valid on 2026-10-27; it is the best AUX_PP1___ file BPS 4.4.4 can read "
+           "(chosen baseline first, then validity), so it is used.")
+    assert ch[R1]["warnings"] == [msg]
+    assert msg in caplog.text
 
 
 def test_missing_dem_folder_is_named():
@@ -384,7 +386,8 @@ def test_l0_is_deleted_after_a_clean_pass_and_kept_after_a_failure(l1ctx, monkey
     assert not (ver_dir(l1ctx) / "L1" / f".pass_{P2}.complete").exists()  # a rerun retries the failed unit
 
 
-def test_a_pass_left_without_cycles_is_skipped_and_reported(l1ctx, monkeypatch):
+def test_a_pass_left_without_cycles_is_skipped_and_reported(l1ctx, monkeypatch, caplog):
+    caplog.set_level("INFO")
     # AUX_PP1 turns the ionospheric calibration on and no RAW_0S has an AUX_TEC: drop_cycles_without_tec empties
     # both passes, so nothing is downloaded or run, and the report still says why
     l1ctx.resources |= {"GMF": l1ctx.resources["DEM"], "IRI": l1ctx.resources["DEM"]}
@@ -395,6 +398,7 @@ def test_a_pass_left_without_cycles_is_skipped_and_reported(l1ctx, monkeypatch):
     rep = run_l1(l1ctx)
     assert rep["targets"] == [] and rep["passes"] == {} and rep["exit_code"] == 0
     assert [(x["pass"], x["cycle"]) for x in rep["left_out"]] == [(P1, 1), (P1, 2), (P2, 1), (P2, 2)]
+    assert f"Left out: {P1} L0 frame 4 cycle 1: no AUX_TEC, which AUX_PP1 needs" in caplog.text
     assert json.loads((l1ctx.out_dir / "run_report.json").read_text()) == rep
     assert not (ver_dir(l1ctx) / "framing").exists() and not (ver_dir(l1ctx) / "L1").exists()
 

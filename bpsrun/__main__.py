@@ -187,7 +187,11 @@ def _run(cmd: str, env, log_holder: list) -> int:
     rep = runner.run_all(ctx)
     log.info("Results:\n%s", _table(rep))
     if cfg.desired_output == "L1" and not rep["targets"]:
-        log.info("No L1 frame over the area of interest: nothing was made.")
+        if rep["left_out"] and not any(ps["cycles"] for ps in plan["passes"].values()):
+            log.info('No L1 product was made: every L0 product was left out (see "Left out" above), '
+                     "for example: %s.", rep["left_out"][0]["reason"])
+        else:
+            log.info("No L1 frame over the area of interest: nothing was made.")
     elif all(t["status"] == "no_data" for t in rep["targets"]):
         log.info("No product was made: every tile is no_data.")
     return runner.exit_code(rep)

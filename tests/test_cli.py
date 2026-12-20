@@ -418,6 +418,30 @@ def test_l1_plan_only_prints_the_summary(l1_catalogue, capsys):
     assert not env["hits"] and not (env["work"] / "inDir" / "L0").exists()
 
 
+def test_l1_with_every_cycle_left_out_names_the_reason(l1_catalogue, monkeypatch):
+    from bpsrun import auxread, l1run
+    env = l1_catalogue
+    res = env["work"] / "resources"
+    for n in ("GMF", "IRI"):
+        (res / n).mkdir()
+    monkeypatch.setattr(auxread, "read_aux", lambda python, kind, product, version, dem_root=None: (
+        {"ok": True, "iono": True, "dem": str(res / "DEM" / "copernicus" / "V1"), "dem_missing": None}
+        if kind == "AUX_PP1___" else {"ok": True}))
+    real = l1run.drop_cycles_without_tec
+
+    def no_tec(plan, choices):
+        for ps in plan["passes"].values():
+            for e in ps["cycles"]:
+                e["tec"] = []
+        return real(plan, choices)
+    monkeypatch.setattr(l1run, "drop_cycles_without_tec", no_tec)
+    assert l1(env) == 0
+    log = (env["work"] / "outDir" / "run.log").read_text()
+    assert "Left out: S3_G01_M05_T030 L0 frame 4 cycle 1: no AUX_TEC" in log
+    assert 'No L1 product was made: every L0 product was left out (see "Left out" above), for example: no AUX_TEC' in log
+    assert "No L1 frame over the area" not in log
+
+
 def test_l1_full_run_delivers_every_product(l1_catalogue):
     env = l1_catalogue
     assert l1(env) == 0
