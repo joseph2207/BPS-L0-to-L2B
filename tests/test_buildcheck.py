@@ -16,6 +16,14 @@ def test_unexpected_activation_variables(tmp_path):
     assert unexpected_vars(tmp_path) == {"NEW_VAR"}
 
 
+def test_ambient_variable_is_not_taken_as_set_by_bps_env(tmp_path, monkeypatch):
+    d = tmp_path / "etc/conda/activate.d"
+    d.mkdir(parents=True)
+    (d / "a.sh").write_text("export JAVA_HOME=/opt/java\n")
+    monkeypatch.setenv("JAVA_HOME", "/usr/lib/jvm/runner")
+    assert unexpected_vars(tmp_path) == {"JAVA_HOME"}
+
+
 def test_bps_elf_files_lists_only_bps_binaries(tmp_path):
     (tmp_path / "conda-meta").mkdir()
     (tmp_path / "lib").mkdir()

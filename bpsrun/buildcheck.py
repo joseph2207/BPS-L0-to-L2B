@@ -37,8 +37,9 @@ def activate_vars(env: Path) -> set[str]:
 
 
 def unexpected_vars(env: Path) -> set[str]:
-    """Activation variables bps_env does not set (and that are not known to be harmless)."""
-    ours = set(bps_env(env))
+    """Activation variables bps_env does not set (and that are not known to be harmless).
+    bps_env runs on an empty base, so the ambient environment of the build cannot count as ours."""
+    ours = set(bps_env(env, base={}))
     return {v for v in activate_vars(env) - ours - IGNORED_VARS
             if not v.startswith("_CONDA_") and not v.endswith("_CONDA_BACKUP")}
 
