@@ -38,3 +38,12 @@ def test_bps_elf_files_lists_only_bps_binaries(tmp_path):
 @pytest.mark.parametrize("version", ["4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.5.0"])
 def test_check_env_passes(envs_root, version):
     check_env(envs_root / f"bps-{version}", version)
+
+
+def test_ldd_env_gives_libraries_the_env_lib_but_executables_do_not(tmp_path):
+    from bpsrun.buildcheck import ldd_env
+    from bpsrun.versions import bps_env
+    base = bps_env(tmp_path)["LD_LIBRARY_PATH"]
+    assert ldd_env(tmp_path, tmp_path / "lib/libx.so")["LD_LIBRARY_PATH"] == f"{base}:{tmp_path}/lib"
+    assert ldd_env(tmp_path, tmp_path / "lib/libx.so.1.2")["LD_LIBRARY_PATH"] == f"{base}:{tmp_path}/lib"
+    assert ldd_env(tmp_path, tmp_path / "bin/tool")["LD_LIBRARY_PATH"] == base

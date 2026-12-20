@@ -55,6 +55,16 @@ def bps_elf_files(env: Path) -> list[Path]:
     return found
 
 
+def ldd_env(env: Path, f: Path) -> dict[str, str]:
+    """Environment to run ldd on f in. The env's python has DT_RPATH $ORIGIN/../lib, which the loader also
+    searches for the dependencies of the libraries python loads (e.g. conda's libgomp for the framing
+    libraries, whose own RPATH is $ORIGIN only), so shared libraries get <env>/lib; executables do not."""
+    e = bps_env(env)
+    if ".so" in f.name:
+        e["LD_LIBRARY_PATH"] += f":{env}/lib"
+    return e
+
+
 def check_env(env: Path, version: str) -> None:
     """Raise RuntimeError naming the version on the first failed check."""
     tag = tag_for(version)
@@ -87,7 +97,7 @@ def check_env(env: Path, version: str) -> None:
     if r.returncode:
         raise RuntimeError(f"{version}: framing libraries do not load: {r.stderr.strip()[-300:]}")
     for f in bps_elf_files(env):
-        r = subprocess.run(["ldd", str(f)], capture_output=True, text=True, env=bps_env(env))
+        r = subprocess.run(["ldd", str(f)], capture_output=True, text=True, env=ldd_env(env, f))
         if "not found" in r.stdout:
             missing = [ln.strip() for ln in r.stdout.splitlines() if "not found" in ln]
             raise RuntimeError(f"{version}: {f.relative_to(env)} has missing libraries: {missing}")
