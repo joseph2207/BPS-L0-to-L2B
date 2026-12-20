@@ -204,7 +204,7 @@ Joseph chose A on 19 Dec ("go with your pick").
 ### 6.1 Inputs
 
 The inputs stay as today (aoi, bps_version, mission_phase, desired_output, token, baseline,
-global_coverage, plan_only, keep_l1c), with two changes:
+global_coverage, plan_only, keep_l1c, max_download_gb, refresh_plan), with two changes:
 
 - desired_output: L1, L1C, L2A, FH, FD or AGB. FD keeps today's rules (INTERFEROMETRIC, global_coverage 2
   or more).
