@@ -195,7 +195,9 @@ def _utc(s):
     return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
-def _aux_all(product_type, collections, search, datetime=None) -> list[dict]:
+def aux_items(product_type, collections=AUX_COLLECTIONS, search=search, datetime=None,
+              newest_only: bool = True) -> list[dict]:
+    """One entry per id, sorted by id; with newest_only, one per (type, start, stop, baseline): the newest creation."""
     kw = {"datetime": datetime} if datetime else {}
     out = {}
     for it in search(collections[0] if len(collections) == 1 else collections, aux_filter(product_type), **kw):
@@ -208,17 +210,14 @@ def _aux_all(product_type, collections, search, datetime=None) -> list[dict]:
         p["end"] = p["end"] or _stamp(m[2]).isoformat()
         p["baseline"], p["created"] = int(m[3]), int(m[4], 36)
         out[it["id"]] = p
+    if newest_only:
+        best = {}
+        for p in out.values():
+            k = p["id"][:-7]
+            if k not in best or p["created"] > best[k]["created"]:
+                best[k] = p
+        out = {p["id"]: p for p in best.values()}
     return sorted(out.values(), key=lambda p: p["id"])
-
-
-def aux_items(product_type, collections=AUX_COLLECTIONS, search=search, datetime=None) -> list[dict]:
-    """One entry per (type, start, stop, baseline): the newest creation, by id."""
-    best = {}
-    for p in _aux_all(product_type, collections, search, datetime):
-        k = p["id"][:-7]
-        if k not in best or p["created"] > best[k]["created"]:
-            best[k] = p
-    return sorted(best.values(), key=lambda p: p["id"])
 
 
 def rank_aux(items, baseline, times) -> list[dict]:
@@ -236,7 +235,7 @@ def aux_candidates(product_type, baseline, acq_times, search=search) -> list[dic
     file with the requested baseline, or else the newest file of the other baselines, with files
     valid on every acquisition date first. The run uses the first one its BPS version can read."""
     # every creation stays a candidate (the run uses the first one its BPS version can read)
-    items = _aux_all(product_type, ["BiomassAux"], search)
+    items = aux_items(product_type, ["BiomassAux"], search, newest_only=False)
     if not items:
         raise CatalogueError(f"No {product_type} AUX file found in the catalogue.")
     if not any(x["baseline"] == int(baseline) for x in items):

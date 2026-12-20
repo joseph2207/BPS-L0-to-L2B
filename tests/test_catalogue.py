@@ -289,6 +289,13 @@ def test_aux_items_merge_collections_and_keep_the_newest_creation():
     assert [p["id"] for p in aux_items("AUX_PP1___", search=cat.search)] == [a2["id"]]
 
 
+def test_aux_items_can_keep_every_creation():
+    a1 = item(aux_id("AUX_PP1___", "20260101T000000", "20270101T000000", "02", "E00001"))
+    a2 = item(aux_id("AUX_PP1___", "20260101T000000", "20270101T000000", "02", "E00002"))
+    cat = FakeCatalogue({"BiomassAux": [a1], "BiomassAuxRest": [a1, a2]})
+    assert [p["id"] for p in aux_items("AUX_PP1___", search=cat.search, newest_only=False)] == [a1["id"], a2["id"]]
+
+
 def test_any_l0_after():
     cat = FakeCatalogue({"BiomassLevel0": [item(level_id(start="20261130T000000", stop="20261130T000157"))]})
     assert any_l0_after(datetime(2026, 11, 1, tzinfo=timezone.utc), search=cat.search)
