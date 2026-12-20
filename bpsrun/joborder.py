@@ -7,7 +7,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
-KINDS = ("L2A", "FH", "FD", "AGB")
+KINDS = ("L2A", "FH", "FD", "AGB", "L1F", "L1")
 _COMMON = {"VERSION", "CPU_CORES", "RAM_MB", "OUTPUT_DIR", "BASELINE"}
 PLACEHOLDERS: dict[str, set[str]] = {
     "L2A": _COMMON | {"PATH_FNF", "TYPE_STA1S", "LIST_OF_STA_FILES",
@@ -16,15 +16,24 @@ PLACEHOLDERS: dict[str, set[str]] = {
     "FD": _COMMON | {"TILE_ID", "LIST_OF_L2A_FILES", "PATH_AUX_PP2_FD"},
     "AGB": _COMMON | {"CENTRAL_TILE_ID", "PATH_LCM", "PATH_CAL_AB",
                       "LIST_OF_L2A_GN_FILES", "PATH_AUX_PP2_AB"},
+    "L1F": _COMMON | {"START_TIME", "STOP_TIME", "TYPE_RAW0S", "PATH_RAW0S", "TYPE_RAW0M",
+                      "PATH_RAW0M", "PATH_AUX_ORB"},
+    "L1": _COMMON | {"START_TIME", "STOP_TIME", "FRAME_ID", "FRAME_STATUS", "CFG_FILES",
+                     "TYPE_RAW0S", "PATH_RAW0S", "TYPE_RAW0M", "PATH_RAW0M", "PATH_AUX_ORB",
+                     "PATH_AUX_ATT", "AUX_TEC_INPUT", "PATH_AUX_INS", "PATH_AUX_PP1",
+                     "TYPE_SCS__1S", "TYPE_SCS__1M", "TYPE_DGM__1S"},
 }
-RAW = {"PREVIOUS_FD_INPUT"}  # already-built XML from fd_input_block; not escaped
+RAW = {"PREVIOUS_FD_INPUT", "CFG_FILES", "AUX_TEC_INPUT"}  # already-built XML (blocks below); not escaped
 _TEMPLATES = Path(__file__).parent / "templates"
-_FILES = {"L2A": "l2a.xml", "FH": "l2b_fh.xml", "FD": "l2b_fd.xml", "AGB": "l2b_agb.xml"}
+_FILES = {"L2A": "l2a.xml", "FH": "l2b_fh.xml", "FD": "l2b_fd.xml", "AGB": "l2b_agb.xml",
+          "L1F": "l1f.xml", "L1": "l1.xml"}
 PARSERS = {
     "L2A": "bps.l2a_processor.core.parsing:parse_l2a_job_order",
     "FH": "bps.l2b_fh_processor.core.parsing:parse_l2b_job_order",
     "FD": "bps.l2b_fd_processor.core.parsing:parse_l2b_job_order",
     "AGB": "bps.l2b_agb_processor.core.parsing:parse_l2b_job_order",
+    "L1F": "bps.l1_framing_processor.core.parsing:parse_l1_job_order",
+    "L1": "bps.l1_processor.core.parsing:parse_l1_job_order",
 }
 _SNIPPET = ("import sys, importlib\n"
             "m, f = sys.argv[1].split(':')\n"
@@ -38,6 +47,21 @@ def fd_input_block(path: str | None) -> str:
             "<List_of_Selected_Inputs><Selected_Input><File_Type>FP_FD__L2A</File_Type>"
             f"<List_of_File_Names><File_Name>{escape(path)}</File_Name></List_of_File_Names>"
             "</Selected_Input></List_of_Selected_Inputs></Input>")
+
+
+def cfg_files_block(paths: dict[str, str | None]) -> str:
+    """One <Cfg_File> per config file that has a path (None = this run does not need it)."""
+    return "".join(f"<Cfg_File><Cfg_ID>{escape(i)}</Cfg_ID><Cfg_File_Name>{escape(p)}</Cfg_File_Name></Cfg_File>"
+                   for i, p in paths.items() if p is not None)
+
+
+def aux_tec_block(paths: list[str]) -> str:
+    if not paths:
+        return ""
+    return ("<Input><Input_ID>AUX_TEC___</Input_ID><Alternative_ID>0001</Alternative_ID>"
+            "<List_of_Selected_Inputs><Selected_Input><File_Type>AUX_TEC___</File_Type>"
+            "<List_of_File_Names>" + "".join(f"<File_Name>{escape(p)}</File_Name>" for p in paths)
+            + "</List_of_File_Names></Selected_Input></List_of_Selected_Inputs></Input>")
 
 
 def _text(key: str, v) -> str:
@@ -76,6 +100,11 @@ _STA = [f"/in/BIO_S1_STA__1S_20170101T0603{i}7_20170101T060332_I_G03_M03_C03_T00
         for i in range(3)]
 
 
+_RAW0S = "/in/BIO_S3_RAW__0S_20261027T235642_20261027T235836_T_G01_M05_C01_T030_F004_01_DZZH7V"
+_RAW0M = "/in/BIO_S3_RAW__0M_20261027T235642_20261028T000156_T_G01_M05_C01_T030_F____01_E005BJ"
+_ORB = "/in/BIO_AUX_ORB____20261027T235627_20261028T000156_01_E005HC"
+
+
 def sample_values(kind: str, tag: str = "04.45", fd: str | None = None) -> dict:
     """Realistic values for every placeholder of `kind`; used by tests and buildcheck."""
     v = {k: f"/res/{k}" for k in PLACEHOLDERS[kind]}
@@ -86,4 +115,13 @@ def sample_values(kind: str, tag: str = "04.45", fd: str | None = None) -> dict:
             v[k] = _STA
     if kind == "L2A":
         v.update(TYPE_STA1S="S1_STA__1S", PREVIOUS_FD_INPUT=fd_input_block(fd))
+    if kind in ("L1F", "L1"):
+        v.update(START_TIME="2026-10-27T23:56:42.000000", STOP_TIME="2026-10-27T23:58:36.000000",
+                 PATH_RAW0S=_RAW0S, PATH_RAW0M=_RAW0M, PATH_AUX_ORB=_ORB,
+                 TYPE_RAW0S="S3_RAW__0S", TYPE_RAW0M="S3_RAW__0M")
+    if kind == "L1":
+        v.update(FRAME_ID="016", FRAME_STATUS="NOMINAL",
+                 CFG_FILES=cfg_files_block({k: f"/res/{k.lower()}" for k in ("DEM", "GMF", "IRI")}),
+                 AUX_TEC_INPUT=aux_tec_block(["/in/BIO_AUX_TEC____T1", "/in/BIO_AUX_TEC____T2"]),
+                 TYPE_SCS__1S="S3_SCS__1S", TYPE_SCS__1M="S3_SCS__1M", TYPE_DGM__1S="S3_DGM__1S")
     return v

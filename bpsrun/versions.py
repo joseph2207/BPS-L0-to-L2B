@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 
 PROCESSORS = {"L2A": "bps_l2a_processor", "FH": "bps_l2b_fh_processor",
-              "FD": "bps_l2b_fd_processor", "AGB": "bps_l2b_agb_processor"}
+              "FD": "bps_l2b_fd_processor", "AGB": "bps_l2b_agb_processor",
+              "L1F": "bps_l1_framing_processor", "L1": "bps_l1_processor"}
 
 
 def tag_for(version: str) -> str:

@@ -16,8 +16,11 @@ from .versions import PROCESSORS, bps_env, tag_for
 # BPS's own CRS helper: fails when PROJ cannot open its database (every GeoTIFF write needs it)
 CRS_CHECK = ("from bps.transcoder.utils.gdal_utils import get_wgs84_wkt; "
              "get_wgs84_wkt(4979); get_wgs84_wkt(4326)")
-_PKG = {"L2A": "l2a_processor", "FH": "l2b_fh_processor",
-        "FD": "l2b_fd_processor", "AGB": "l2b_agb_processor"}
+# kind -> module whose EXPECTED_PROCESSOR_VERSION the version's translator checks
+TRANSLATE = {**{k: f"bps.{p}.core.translate_job_order" for k, p in (
+    ("L2A", "l2a_processor"), ("FH", "l2b_fh_processor"), ("FD", "l2b_fd_processor"),
+    ("AGB", "l2b_agb_processor"), ("L1F", "l1_framing_processor"))},
+    "L1": "bps.l1_processor.processor_interface.translate_job_order"}
 
 
 def check_env(env: Path, version: str) -> None:
@@ -35,7 +38,7 @@ def check_env(env: Path, version: str) -> None:
             raise RuntimeError(f"{version}: {exe.name} --version gave {out!r} "
                                f"(exit {r.returncode}), expected 'version {version}'")
         # BPS 4.4.x rejects a JobOrder whose Processor_Version is not its tag; 4.5.0 checks no version ("-")
-        code = (f"import bps.{_PKG[kind]}.core.translate_job_order as m; "
+        code = (f"import {TRANSLATE[kind]} as m; "
                 "print(getattr(m, 'EXPECTED_PROCESSOR_VERSION', '-'))")
         r = subprocess.run([str(py), "-I", "-c", code], capture_output=True, text=True)
         got = r.stdout.strip()
