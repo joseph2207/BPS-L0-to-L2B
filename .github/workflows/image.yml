@@ -64,7 +64,7 @@ jobs:
       - name: Tests in the image
         run: |
           docker run --rm --entrypoint /opt/conda/envs/orchestrator/bin/python \
-            -v "$PWD/tests:/opt/bps/tests:ro" -w /opt/bps bpsmv:ci \
+            -v "$PWD/tests:/opt/bps/tests:ro" -v "$PWD/scripts:/opt/bps/scripts:ro" -w /opt/bps bpsmv:ci \
             -m pytest -q -p no:cacheprovider /opt/bps/tests
       - name: Five versions listed
         run: |
