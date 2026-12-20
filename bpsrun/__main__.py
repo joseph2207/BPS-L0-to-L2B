@@ -83,6 +83,10 @@ def _out_dir(env) -> Path:
     return Path(env.get("OUT_DIR") or Path(env.get("WORK_DIR", "/home/worker/workDir")) / "outDir")
 
 
+def _work_root(env) -> Path:
+    return Path(env.get("WORK_DIR", "/home/worker/workDir")) / "work"
+
+
 def _append(path: Path, msg: str) -> None:
     try:  # best effort: the job's own outputs must say what went wrong
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -179,7 +183,7 @@ def _run(cmd: str, env, log_holder: list) -> int:
     ctx = runner.Context(cfg=cfg, plan=plan, in_dir=in_dir, out_dir=out_dir, resources=resources,
                          bin_dir=Path(info["bin"]), tag=info["tag"], cpu=cpu,
                          ram_mb=int(gb * 1024 * runner.RAM_SHARE), token=token, log=log,
-                         work_root=work / "work", export=env.get("INTELLECT_OUTPUTS") == "1")
+                         work_root=_work_root(env), export=env.get("INTELLECT_OUTPUTS") == "1")
     rep = runner.run_all(ctx)
     log.info("Results:\n%s", _table(rep))
     if cfg.desired_output == "L1" and not rep["targets"]:
@@ -221,7 +225,8 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
             if env.get("INTELLECT_OUTPUTS") == "1":
                 # the job's work folder is thrown away afterwards: drop the downloads to make room
                 # for the log line and the export, which _hard_exit would otherwise skip
-                shutil.rmtree(_in_dir(env) / "L1C", ignore_errors=True)
+                for d in (_in_dir(env) / "L1C", _in_dir(env) / "L0", _work_root(env)):
+                    shutil.rmtree(d, ignore_errors=True)
                 _say(holder, env, f"The disk is full{where}. Choose a smaller area, "
                      "or ask the owner of the service to raise its Storage.")
                 _export(env)

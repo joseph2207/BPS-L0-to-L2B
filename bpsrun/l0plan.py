@@ -24,6 +24,7 @@ L0 = "BiomassLevel0"
 MIDNIGHT, LAST_SECOND = time(0, 0, 0), time(23, 59, 59)
 # GB per product when the catalogue gives no size (SCS and DGM are estimates until the first MAAP run)
 SIZE_GB = {"RAW__0S": 1.69, "RAW__0M": 0.026, "AUX": 0.001, "SCS__1S": 0.5, "SCS__1M": 0.05, "DGM__1S": 0.15}
+RUN_GB = SIZE_GB["SCS__1S"] + SIZE_GB["SCS__1M"] + SIZE_GB["DGM__1S"]  # products of one L1 run
 L1_RUN_S = (263, 400)  # seconds per L1 run, fast and slow
 MBPS = (30, 10)        # download speed, fast and slow
 _group = itemgetter("swath", "gc", "mc", "track", "frame")
@@ -212,7 +213,7 @@ def build_l1_plan(cfg, search=catalogue.search) -> dict:
     # a product shared by several entries is downloaded once
     gb = sum(_l0_products(entries).values()) + 2 * SIZE_GB["AUX"]
     biggest = max(sum(_l0_products(ps["cycles"]).values()) for ps in found["passes"].values())
-    disk = 2 * biggest + runs * (SIZE_GB["SCS__1S"] + SIZE_GB["SCS__1M"] + SIZE_GB["DGM__1S"]) + 5
+    disk = 2 * biggest + runs * RUN_GB + 5
     return {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
             "searched_at": datetime.now(timezone.utc).isoformat(), **found, "aux_candidates": cands,
             "estimates": {"raw0s": len({e["raw0s"]["id"] for e in entries}), "l1_runs": runs,
@@ -256,13 +257,20 @@ def remaining_l1_gb(plan, out_dir: Path, version: str) -> float:
                if not _done(out_dir, version, pid, ps["cycles"]))
 
 
+def remaining_disk_gb(plan, out_dir: Path, version: str) -> float:
+    """What disk_gb is for the passes without a valid marker: finished passes are already on the disk."""
+    todo = [ps for pid, ps in plan["passes"].items() if not _done(out_dir, version, pid, ps["cycles"])]
+    biggest = max((sum(_l0_products(ps["cycles"]).values()) for ps in todo), default=0)
+    return 2 * biggest + RUN_GB * sum(e["est_runs"] for ps in todo for e in ps["cycles"]) + 5
+
+
 def check_l1_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
     rem = remaining_l1_gb(plan, out_dir, cfg.bps_version)
     if rem > cfg.max_download_gb:
         raise PlanError(f"The run needs to download {rem:.1f} GB, more than "
                         f"max_download_gb={cfg.max_download_gb:g}. Raise max_download_gb "
                         "or choose a smaller area.")
-    need = plan["estimates"]["disk_gb"]
+    need = remaining_disk_gb(plan, out_dir, cfg.bps_version)
     probe = Path(in_dir)
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent

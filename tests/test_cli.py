@@ -314,13 +314,17 @@ def test_intellect_disk_full_saves_report(env, monkeypatch):
     (l1c / "x.zip").write_text("x")
     out = env["work"] / "outDir"
     seen = {}
+    others = [env["work"] / "inDir" / "L0", env["work"] / "work"]
+    for d in others:
+        d.mkdir(parents=True)
+        (d / "x").write_text("x")
 
     def full(cfg, out_dir):
         raise OSError(errno.ENOSPC, "No space left on device", "/w/inDir/L1C/x.zip.part")
 
     def hard(c):  # the real os._exit skips the finally: look before the process would end
         seen["log"] = report_text(out) if list(out.glob("report/*.zip")) else ""
-        seen["l1c"] = l1c.exists()
+        seen["l1c"] = l1c.exists() or any(d.exists() for d in others)
         raise SystemExit(c)
     monkeypatch.setattr(plan_mod, "load_or_build", full)
     monkeypatch.setattr(cli, "_hard_exit", hard)

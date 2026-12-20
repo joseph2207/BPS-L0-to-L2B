@@ -316,9 +316,25 @@ def test_l1_limits_refuse_downloads_above_the_maximum(tmp_path):
     check_l1_limits(p, l1_cfg(), tmp_path / "in", tmp_path / "out")
 
 
+def test_disk_check_counts_only_passes_without_a_marker(tmp_path):
+    from bpsrun.l0plan import remaining_disk_gb
+    p = l1_plan()
+    assert remaining_disk_gb(p, tmp_path, "4.5.0") == pytest.approx(p["estimates"]["disk_gb"])  # fresh job
+    other = "S3_G01_M05_T031"
+    p["passes"][other] = p["passes"][PID]
+    done_marker(p, tmp_path)  # only PID is finished
+    runs = sum(e["est_runs"] for e in p["passes"][PID]["cycles"])
+    big = sum(l0plan._l0_products(p["passes"][PID]["cycles"]).values())
+    assert remaining_disk_gb(p, tmp_path, "4.5.0") == pytest.approx(2 * big + l0plan.RUN_GB * runs + 5)  # `other` only
+    p["passes"].pop(other)
+    assert remaining_disk_gb(p, tmp_path, "4.5.0") == 5
+    p["estimates"]["disk_gb"] = 1e9  # the whole job's figure is not what a rerun checks
+    check_l1_limits(p, l1_cfg(), tmp_path, tmp_path)
+
+
 def test_l1_limits_refuse_a_full_disk(tmp_path):
     p = l1_plan()
-    p["estimates"]["disk_gb"] = 1e9
+    p["passes"][PID]["cycles"][0]["est_runs"] = 10**12
     with pytest.raises(PlanError, match="Not enough disk space"):
         check_l1_limits(p, l1_cfg(), tmp_path, tmp_path)
 
