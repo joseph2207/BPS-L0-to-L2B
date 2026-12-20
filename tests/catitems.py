@@ -58,7 +58,7 @@ class FakeCatalogue:
             lo, hi = datetime.split("/")
             out = [i for i in out
                    if (hi == ".." or _utc(i["properties"]["start_datetime"]) <= _utc(hi))
-                   and (lo == ".." or _utc(i["properties"]["end_datetime"]) >= _utc(lo))]
+                   and (lo == ".." or _utc(i["properties"].get("end_datetime") or i["properties"]["start_datetime"]) >= _utc(lo))]
         out = sorted(out, key=lambda i: i["id"])
         return out[:max_items] if max_items else out
 

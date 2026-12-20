@@ -160,7 +160,11 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
                 left_out.append({"pass": pid, "l0_frame": r["frame"], "cycle": r["cycle"],
                                  "reason": ", ".join(missing)})
                 continue
-            entries.append({"raw0s": catalogue._product(r["item"], L0), "raw0m": catalogue._product(m["item"], L0),
+            # the catalogue may lack a time: the id's stamps always exist
+            raw0s = catalogue._product(r["item"], L0)
+            raw0s["start"] = raw0s["start"] or r["start"].isoformat()
+            raw0s["end"] = raw0s["end"] or r["stop"].isoformat()
+            entries.append({"raw0s": raw0s, "raw0m": catalogue._product(m["item"], L0),
                             "orb": orb, "att": att, "tec": match_tec(r, tecs, r["baseline"]),
                             "l0_frame": r["frame"], "cycle": r["cycle"], "baseline": r["baseline"],
                             "footprint_wkt": shape(r["item"]["geometry"]).wkt})

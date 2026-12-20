@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 from shapely.geometry import box, mapping
 
-from bpsrun.catalogue import aux_items, l0_filter, parse_id
+from bpsrun.catalogue import _utc as catalogue_utc, aux_items, l0_filter, parse_id
 from bpsrun.l0plan import choose_baselines, find_passes, match_covering, match_raw0m, match_tec
 from tests.catitems import FakeCatalogue, aux_id, item, level_id
 
@@ -241,12 +241,19 @@ def test_l1_plan_counts_runs_over_the_aoi():
     json.dumps(p)
 
 
-def test_download_counts_shared_products_once():
-    p = l1_plan()
-    ids = {x["id"] for e in p["passes"][PID]["cycles"] for k in ("raw0s", "raw0m", "orb", "att") for x in [e[k]]}
-    assert len(ids) == 12
-    # sizes in the test items are 1 byte, so only the AUX_INS and AUX_PP1 allowance is of a visible size
-    assert p["estimates"]["download_gb"] < 0.01
+def test_download_counts_shared_products_once(tmp_path):
+    # two L0 frames of cycle 1 share one RAW_0M and the day's AUX_ORB, AUX_ATT and AUX_TEC
+    l0 = [raw0s(1, frame=4), raw0s(1, frame=5), raw0m(1)]
+    cat = l1_catalogue(l0)
+    for it in (*cat.items["BiomassAux"], l0[2]):
+        it["assets"]["product"]["file:size"] = 1e9
+    p = build_l1_plan(l1_cfg(), search=cat.search)
+    entries = p["passes"][PID]["cycles"]
+    assert len(entries) == 2 and entries[0]["raw0m"]["id"] == entries[1]["raw0m"]["id"]
+    products = l0plan._l0_products(entries)
+    assert len(products) == 6 and sum(v >= 1 for v in products.values()) == 4  # 2 RAW_0S (1 byte) + 4 shared
+    assert p["estimates"]["download_gb"] == pytest.approx(4 + 2 * l0plan.SIZE_GB["AUX"], abs=0.001)
+    assert remaining_l1_gb(p, tmp_path, "4.5.0") == pytest.approx(4, abs=0.001)
 
 
 def test_plan_only_starts_with_the_summary():
@@ -314,3 +321,13 @@ def test_l1_limits_refuse_a_full_disk(tmp_path):
     p["estimates"]["disk_gb"] = 1e9
     with pytest.raises(PlanError, match="Not enough disk space"):
         check_l1_limits(p, l1_cfg(), tmp_path, tmp_path)
+
+
+def test_a_raw0s_without_end_datetime_takes_its_times_from_the_id():
+    full, bare = raw0s(1, frame=4), raw0s(1, frame=4)
+    del bare["properties"]["end_datetime"]
+    out = passes([bare, raw0m(1)])
+    (e,) = out["passes"][PID]["cycles"]
+    assert catalogue_utc(e["raw0s"]["end"]) == parse_id(bare["id"])["stop"]
+    plans = [build_l1_plan(l1_cfg(), search=l1_catalogue([x, raw0m(1)]).search) for x in (full, bare)]
+    assert [p["passes"][PID]["cycles"][0]["est_frames"] for p in plans][0] == plans[1]["passes"][PID]["cycles"][0]["est_frames"]
