@@ -1,0 +1,370 @@
+from datetime import datetime, timedelta, timezone
+
+from shapely.geometry import box, mapping
+
+from bpsrun.catalogue import _utc as catalogue_utc, aux_items, l0_filter, parse_id
+from bpsrun.l0plan import choose_baselines, find_passes, match_covering, match_raw0m, match_tec
+from tests.catitems import FakeCatalogue, aux_id, item, level_id
+
+FOOT = box(-79.9, 6.0, -79.4, 13.0)  # a RAW_0S footprint, 0.5° x 7°
+AOI = box(-79.7, 9.1, -79.6, 9.2)    # 0.1° inside it
+FAR = box(-78.9, 6.0, -78.4, 13.0)   # FOOT 1° east, outside the AOI's tile
+DAY1 = datetime(2026, 10, 27, 10, tzinfo=timezone.utc)
+PID = "S3_G01_M05_T030"
+# any L0 well after every group below, so their major cycles count as complete
+LATER = item(level_id(ptype="RAW__0M", start="20270601T000000", stop="20270601T001000", mc=9, frame=None))
+
+
+def stamp(t):
+    return t.strftime("%Y%m%dT%H%M%S")
+
+
+def raw0s(cycle=1, secs=117, geometry=FOOT, day1=DAY1, **kw):
+    t = day1 + timedelta(days=3 * (cycle - 1))
+    return item(level_id(start=stamp(t), stop=stamp(t + timedelta(seconds=secs)), cycle=cycle, **kw), mapping(geometry))
+
+
+def raw0m(cycle=1, day1=DAY1, **kw):
+    t = day1 + timedelta(days=3 * (cycle - 1))
+    return item(level_id(ptype="RAW__0M", start=stamp(t - timedelta(minutes=1)), stop=stamp(t + timedelta(minutes=5)),
+                         cycle=cycle, frame=None, gen="E005BJ", **kw))
+
+
+def complete(*cycles, frame=4, geometry=FOOT, **kw):
+    """The RAW_0S and RAW_0M of these cycles, 3 days apart."""
+    return [x for c in cycles for x in (raw0s(c, frame=frame, geometry=geometry, **kw), raw0m(c, **kw))]
+
+
+def catalogue(l0, later=True):
+    """These L0 items and the daily AUX_ORB, AUX_ATT and AUX_TEC of the days they start."""
+    days = sorted({i["properties"]["start_datetime"][:10].replace("-", "") for i in l0})
+    aux = [item(aux_id(t, f"{d}T000000", f"{d}T235959")) for d in days for t in ("AUX_ORB___", "AUX_ATT___", "AUX_TEC___")]
+    return FakeCatalogue({"BiomassLevel0": l0 + [LATER] * later, "BiomassAux": aux})
+
+
+def passes(l0, phase="TOMOGRAPHIC", **kw):
+    return find_passes(AOI, phase, 1, "01", search=catalogue(l0, **kw).search)
+
+
+def cycles(out, pid=PID):
+    return [e["cycle"] for e in out["passes"][pid]["cycles"]]
+
+
+def l0(pid):
+    """An L0 id as find_passes matches it."""
+    return parse_id(pid) | {"id": pid}
+
+
+def aux(ptype, start, stop, baseline="01", created="E005HC"):
+    """An AUX file as aux_items gives it."""
+    return aux_items(ptype, search=FakeCatalogue({"BiomassAux": [item(aux_id(ptype, start, stop, baseline, created))]}).search)[0]
+
+
+def span(start, stop):
+    return {"start": start + "+00:00", "stop": stop + "+00:00"}
+
+
+TEC_27, TEC_28, TEC_29 = (aux("AUX_TEC___", f"202610{d}T000000", f"202610{d}T235959") for d in (27, 28, 29))
+
+
+def test_swaths_never_share_a_pass():
+    out = passes(complete(1, swath="S1") + complete(1, swath="S2"))
+    assert set(out["passes"]) == {"S1_G01_M05_T030", "S2_G01_M05_T030"}
+    assert [p["cycles"][0]["raw0s"]["id"][4:6] for p in out["passes"].values()] == ["S1", "S2"]
+
+
+def test_group_requery_brings_back_cycles_outside_the_aoi():
+    cat = catalogue(complete(1) + complete(2, geometry=FAR))
+    out = find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=cat.search)
+    assert cycles(out) == [1, 2]
+    assert out["passes"][PID]["cycles"][1]["footprint_wkt"] == FAR.wkt
+    assert [c[2] for c in cat.calls if c[1] == l0_filter("S3", 1, 5, 30, 4)] == [None]
+
+
+def test_only_the_chosen_phase_letter_is_used():
+    l0s = complete(1, phase="T") + complete(1, phase="I", day1=DAY1 + timedelta(days=1))
+    for phase, letter in (("TOMOGRAPHIC", "T"), ("INTERFEROMETRIC", "I")):
+        out = passes(l0s, phase)
+        assert [parse_id(e["raw0s"]["id"])["phase"] for e in out["passes"][PID]["cycles"]] == [letter]
+
+
+def test_one_raw0s_per_cycle_the_longest_and_newest():
+    out = passes(complete(1) + [raw0s(1, gen="DZZH7W"), raw0s(1, secs=60, gen="E00000")])
+    (e,) = out["passes"][PID]["cycles"]
+    assert e["raw0s"]["id"] == level_id(start="20261027T100000", stop="20261027T100157", gen="DZZH7W")
+
+
+def test_one_baseline_per_group():
+    assert choose_baselines({1: ["01", "02"], 2: ["01", "02"]}, "02") == ({1: "02", 2: "02"}, None)
+    b, warn = choose_baselines({1: ["01", "02"], 2: ["01"]}, "02")
+    assert b == {1: "01", 2: "01"} and "02" in warn
+    b, warn = choose_baselines({1: ["02"], 2: ["01"]}, "02")
+    assert b == {1: "02", 2: "01"} and "02" in warn
+
+
+def test_raw0m_allows_20_s_past_its_stop():
+    raw = l0(level_id(start="20261027T235642", stop="20261027T235836"))
+    m = dict(ptype="RAW__0M", start="20261027T235600", frame=None)
+    ok = l0(level_id(stop="20261027T235816", **m))
+    assert match_raw0m(raw, [ok]) is ok
+    assert match_raw0m(raw, [l0(level_id(stop="20261027T235815", **m))]) is None
+    assert match_raw0m(raw, [l0(level_id(stop="20261027T235816", baseline="02", **m))]) is None
+
+
+def test_orb_margins_and_order():
+    raw = span("2026-10-27T10:00:00", "2026-10-27T10:01:57")
+    assert match_covering(raw, [aux("AUX_ORB___", "20261027T100010", "20261027T110000")], "01")
+    assert match_covering(raw, [aux("AUX_ORB___", "20261027T100011", "20261027T110000")], "01") is None
+    daily = [aux("AUX_ORB___", "20261027T000000", "20261027T235959")]
+    assert match_covering(span("2026-10-26T23:59:55", "2026-10-27T00:01:52"), daily, "01") is None
+    assert match_covering(span("2026-10-27T23:58:10", "2026-10-28T00:00:05"), daily, "01") is None
+    both = [aux("AUX_ORB___", "20261027T000000", "20261027T235959", b) for b in ("01", "02")]
+    assert match_covering(raw, both, "02")["baseline"] == 2
+    assert match_covering(raw, both, "01")["baseline"] == 1
+
+
+def test_tec_for_a_slice_across_midnight_takes_both_days():
+    raw = {"start": "2026-10-27T23:59:00+00:00", "stop": "2026-10-28T00:00:57+00:00"}
+    assert [t["id"][15:23] for t in match_tec(raw, [TEC_27, TEC_28, TEC_29], "01")] == ["20261027", "20261028"]
+
+
+def test_aux_times_come_from_the_ids_not_the_catalogue():
+    # a daily file whose catalogue times are 23:59:59.999, or the next 00:00:00, still matches (ESA's JOBuilder reads the ids)
+    raw = span("2026-10-27T10:00:00", "2026-10-27T10:01:57")
+    for start, stop in (("2026-10-27T00:00:00.000Z", "2026-10-27T23:59:59.999Z"),
+                        ("2026-10-27T00:00:00.000Z", "2026-10-28T00:00:00Z")):
+        for t in ("AUX_ORB___", "AUX_TEC___"):
+            f = aux_items(t, search=FakeCatalogue({"BiomassAux": [item(aux_id(t, "20261027T000000", "20261027T235959"),
+                                                                       start=start, stop=stop)]}).search)
+            assert match_covering(raw, f, "01") if t == "AUX_ORB___" else match_tec(raw, f, "01"), (t, start, stop)
+
+
+def test_cycle_without_raw0m_is_left_out_with_its_reason():
+    out = passes(complete(1) + [raw0s(2)])
+    assert out["left_out"] == [{"pass": PID, "l0_frame": 4, "cycle": 2, "reason": "no RAW_0M"}]
+    assert cycles(out) == [1]
+
+
+def test_major_cycle_still_being_acquired_is_left_out():
+    dec = {"day1": datetime(2026, 12, 9, 10, tzinfo=timezone.utc)}  # cycles 1, 2, 3: the newest on 2026-12-15
+    l0s = complete(1, 2, 3, **dec) + complete(1, 2, 3, frame=5, **dec)
+    cat = catalogue(l0s, later=False)
+    out = find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=cat.search)
+    assert out["passes"] == {}
+    assert out["incomplete"] == [{"pass": PID, "l0_frame": f, "cycles": [1, 2, 3], "newest": "2026-12-15T10:00:00+00:00"}
+                                 for f in (4, 5)]
+    assert len([c for c in cat.calls if c[1] is None]) == 1  # both groups ask about the same day once
+
+    def any_l0_on(day):
+        return item(level_id(ptype="RAW__0M", start=f"{day}T120000", stop=f"{day}T120500", track=99, frame=None))
+    assert passes(l0s + [any_l0_on("20270107")], later=False)["passes"] == {}
+    assert cycles(passes(l0s + [any_l0_on("20270109")], later=False)) == [1, 2, 3, 1, 2, 3]  # frames 4, then 5
+
+    cat = catalogue(complete(*range(1, 8), **dec), later=False)
+    assert cycles(find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=cat.search)) == [1, 2, 3, 4, 5, 6, 7]
+    assert not [c for c in cat.calls if c[1] is None]
+
+
+def test_more_than_8_cycles_keeps_the_latest_8():
+    out = passes(complete(*range(1, 10)))
+    assert cycles(out) == [2, 3, 4, 5, 6, 7, 8, 9]
+    assert out["left_out"] == [{"pass": PID, "l0_frame": 4, "cycle": 1,
+                                "reason": "more than 8 cycles: the latest 8 are used"}]
+
+
+def test_unparsable_ids_are_counted():
+    out = passes(complete(1) + [dict(raw0s(1), id="BIO_S3_RAW__0S_broken")])
+    assert out["dropped_ids"] == ["BIO_S3_RAW__0S_broken"]
+    assert cycles(out) == [1]
+
+
+def test_an_item_without_geometry_is_left_out_not_a_crash():
+    # the group search has no bbox, so it also brings back the cycle whose catalogue item has no footprint
+    bare = raw0s(2, frame=4)
+    bare["geometry"] = None
+    out = passes(complete(1) + [bare, raw0m(2)])
+    assert cycles(out) == [1]
+    assert out["left_out"] == [{"pass": PID, "l0_frame": 4, "cycle": 2, "reason": "no footprint in the catalogue"}]
+    assert passes([bare, raw0m(2)])["passes"] == {}  # in a bbox search too
+
+
+def test_footprint_missing_the_aoi_is_not_a_hit():
+    out = passes(complete(1, geometry=box(-79.9, 6.0, -79.75, 13.0)))  # in the AOI's tile, beside the AOI
+    assert out["passes"] == {} and out["incomplete"] == []
+
+
+def test_cycle_without_orb_or_att_is_left_out_with_its_reason():
+    l0s = complete(1)
+    for missing, reason in (("AUX_ORB___", "no AUX_ORB"), ("AUX_ATT___", "no AUX_ATT")):
+        cat = catalogue(l0s)
+        cat.items["BiomassAux"] = [a for a in cat.items["BiomassAux"] if missing not in a["id"]]
+        out = find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=cat.search)
+        assert out["left_out"] == [{"pass": PID, "l0_frame": 4, "cycle": 1, "reason": reason}]
+        assert out["passes"] == {}
+
+
+def test_tec_may_be_missing():
+    cat = catalogue(complete(1))
+    cat.items["BiomassAux"] = [a for a in cat.items["BiomassAux"] if "AUX_TEC___" not in a["id"]]
+    out = find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=cat.search)
+    assert out["passes"][PID]["cycles"][0]["tec"] == [] and out["left_out"] == []
+
+
+def test_a_later_l0_must_be_a_full_period_after_the_newest_start():
+    dec = {"day1": datetime(2026, 12, 9, 10, tzinfo=timezone.utc)}  # newest start 2026-12-15T10:00 + 24 d = 01-08T10:00
+    l0s = complete(1, 2, 3, **dec)
+    early = item(level_id(ptype="RAW__0M", start="20270108T050000", stop="20270108T050500", track=99, frame=None))
+    assert passes(l0s + [early], later=False)["passes"] == {}
+
+
+# --- the L1 plan (Task 9)
+import json  # noqa: E402
+
+import pytest  # noqa: E402
+
+from bpsrun import l0plan  # noqa: E402
+from bpsrun.config import Config  # noqa: E402
+from bpsrun.frames import estimate_frames  # noqa: E402
+from bpsrun.l0plan import build_l1_plan, check_l1_limits, format_l1_plan, remaining_l1_gb  # noqa: E402
+from bpsrun.plan import PlanError  # noqa: E402
+from bpsrun.versions import tag_for  # noqa: E402
+
+
+def l1_catalogue(l0, later=True, ins=True, pp1=True):
+    cat = catalogue(l0, later)
+    cat.items["BiomassAux"] += [item(aux_id(t, "20260101T000000", "20991231T235959", created=c))
+                                for t, ok in (("AUX_INS___", ins), ("AUX_PP1___", pp1)) if ok
+                                for c in ("E005HC", "E005HD")]
+    return cat
+
+
+def l1_cfg(**kw):
+    base = dict(aoi=AOI, bps_version="4.5.0", mission_phase="TOMOGRAPHIC", desired_output="L1", token="SECRET123",
+                baseline="01", global_coverage=1)
+    return Config(**{**base, **kw})
+
+
+def l1_plan(l0=None, **kw):
+    return build_l1_plan(l1_cfg(), search=l1_catalogue(complete(1, 2, 3) if l0 is None else l0, **kw).search)
+
+
+def test_l1_plan_counts_runs_over_the_aoi():
+    p = l1_plan()
+    n = sum(f.intersects(AOI) for f in estimate_frames(FOOT, 117))
+    assert 0 < n < 5
+    assert p["estimates"]["raw0s"] == 3 and p["estimates"]["l1_runs"] == 3 * n
+    e = p["passes"][PID]["cycles"][0]
+    assert (e["est_frames"], e["est_runs"]) == (5, n)
+    assert set(p["aux_candidates"]) == {"AUX_INS___", "AUX_PP1___"}
+    assert len(p["aux_candidates"]["AUX_INS___"]) == 2  # every creation, not only the newest
+    lo, hi = p["estimates"]["hours"]
+    assert 0 < lo < hi and p["estimates"]["disk_gb"] > 5 and p["schema"] == 3
+    json.dumps(p)
+
+
+def test_download_counts_shared_products_once(tmp_path):
+    # two L0 frames of cycle 1 share one RAW_0M and the day's AUX_ORB, AUX_ATT and AUX_TEC
+    l0 = [raw0s(1, frame=4), raw0s(1, frame=5), raw0m(1)]
+    cat = l1_catalogue(l0)
+    for it in (*cat.items["BiomassAux"], l0[2]):
+        it["assets"]["product"]["file:size"] = 1e9
+    p = build_l1_plan(l1_cfg(), search=cat.search)
+    entries = p["passes"][PID]["cycles"]
+    assert len(entries) == 2 and entries[0]["raw0m"]["id"] == entries[1]["raw0m"]["id"]
+    products = l0plan._l0_products(entries)
+    assert len(products) == 6 and sum(v >= 1 for v in products.values()) == 4  # 2 RAW_0S (1 byte) + 4 shared
+    assert p["estimates"]["download_gb"] == pytest.approx(4 + 2 * l0plan.SIZE_GB["AUX"], abs=0.001)
+    assert remaining_l1_gb(p, tmp_path, "4.5.0") == pytest.approx(4, abs=0.001)
+
+
+def test_plan_only_starts_with_the_summary():
+    text = format_l1_plan(l1_plan())
+    assert text.splitlines()[0].startswith("L1 from L0: 1 passes, 3 L0 products, about ")
+    assert "To download:" in text and "Disk needed:" in text and "Time: about" in text
+    assert PID in text
+
+
+def test_no_l0_gives_a_plain_message():
+    with pytest.raises(PlanError) as e:
+        l1_plan([])
+    assert str(e.value) == "No TOMOGRAPHIC L0 found for global_coverage 1 over the area of interest."
+
+
+def test_only_incomplete_groups_are_named():
+    with pytest.raises(PlanError, match=r"\(major cycles still being acquired: S3_G01_M05_T030\)$"):
+        l1_plan(complete(1, 2), later=False)
+
+
+def test_a_type_without_aux_candidates_is_an_error():
+    with pytest.raises(PlanError, match="AUX_PP1___"):
+        l1_plan(pp1=False)
+
+
+def done_marker(p, out, version="4.5.0", **over):
+    ids = sorted(x["id"] for e in p["passes"][PID]["cycles"] for k in ("raw0s", "raw0m", "orb", "att") for x in [e[k]])
+    ids += sorted(t["id"] for e in p["passes"][PID]["cycles"] for t in e["tec"])
+    m = {"inputs": sorted(set(ids)), "aux": {}, "version": version, "tag": tag_for(version), "results": [], "info": {}}
+    d = out / f"v{version}" / "L1"
+    d.mkdir(parents=True)
+    (d / f".pass_{PID}.complete").write_text(json.dumps(m | over))
+
+
+def test_remaining_counts_a_pass_only_without_a_matching_marker(tmp_path):
+    p = l1_plan()
+    full = remaining_l1_gb(p, tmp_path, "4.5.0")
+    assert full > 0
+    done_marker(p, tmp_path)
+    assert remaining_l1_gb(p, tmp_path, "4.5.0") == 0
+    assert remaining_l1_gb(p, tmp_path, "4.4.4") == full  # another version's folder
+
+
+def test_a_marker_of_another_tag_or_inputs_counts_as_not_done(tmp_path):
+    p = l1_plan()
+    full = remaining_l1_gb(p, tmp_path, "4.5.0")
+    done_marker(p, tmp_path, tag="04.44")
+    assert remaining_l1_gb(p, tmp_path, "4.5.0") == full
+    (tmp_path / "v4.5.0" / "L1" / f".pass_{PID}.complete").write_text("{torn")
+    assert remaining_l1_gb(p, tmp_path, "4.5.0") == full
+
+
+def test_l1_limits_refuse_downloads_above_the_maximum(tmp_path):
+    p = l1_plan()
+    p["estimates"]["download_gb"] = 5
+    for e in p["passes"][PID]["cycles"]:
+        e["raw0s"]["size"] = 1e9
+    with pytest.raises(PlanError, match="max_download_gb=1"):
+        check_l1_limits(p, l1_cfg(max_download_gb=1), tmp_path / "in", tmp_path / "out")
+    check_l1_limits(p, l1_cfg(), tmp_path / "in", tmp_path / "out")
+
+
+def test_disk_check_counts_only_passes_without_a_marker(tmp_path):
+    from bpsrun.l0plan import remaining_disk_gb
+    p = l1_plan()
+    assert remaining_disk_gb(p, tmp_path, "4.5.0") == pytest.approx(p["estimates"]["disk_gb"])  # fresh job
+    other = "S3_G01_M05_T031"
+    p["passes"][other] = p["passes"][PID]
+    done_marker(p, tmp_path)  # only PID is finished
+    runs = sum(e["est_runs"] for e in p["passes"][PID]["cycles"])
+    big = sum(l0plan._l0_products(p["passes"][PID]["cycles"]).values())
+    assert remaining_disk_gb(p, tmp_path, "4.5.0") == pytest.approx(2 * big + l0plan.RUN_GB * runs + 5)  # `other` only
+    p["passes"].pop(other)
+    assert remaining_disk_gb(p, tmp_path, "4.5.0") == 5
+    p["estimates"]["disk_gb"] = 1e9  # the whole job's figure is not what a rerun checks
+    check_l1_limits(p, l1_cfg(), tmp_path, tmp_path)
+
+
+def test_l1_limits_refuse_a_full_disk(tmp_path):
+    p = l1_plan()
+    p["passes"][PID]["cycles"][0]["est_runs"] = 10**12
+    with pytest.raises(PlanError, match="Not enough disk space"):
+        check_l1_limits(p, l1_cfg(), tmp_path, tmp_path)
+
+
+def test_a_raw0s_without_end_datetime_takes_its_times_from_the_id():
+    full, bare = raw0s(1, frame=4), raw0s(1, frame=4)
+    del bare["properties"]["end_datetime"]
+    out = passes([bare, raw0m(1)])
+    (e,) = out["passes"][PID]["cycles"]
+    assert catalogue_utc(e["raw0s"]["end"]) == parse_id(bare["id"])["stop"]
+    plans = [build_l1_plan(l1_cfg(), search=l1_catalogue([x, raw0m(1)]).search) for x in (full, bare)]
+    assert [p["passes"][PID]["cycles"][0]["est_frames"] for p in plans][0] == plans[1]["passes"][PID]["cycles"][0]["est_frames"]

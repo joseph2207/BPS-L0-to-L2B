@@ -1,7 +1,10 @@
 import errno
+import io
 import json
 import os
 import signal
+import zipfile
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -311,13 +314,17 @@ def test_intellect_disk_full_saves_report(env, monkeypatch):
     (l1c / "x.zip").write_text("x")
     out = env["work"] / "outDir"
     seen = {}
+    others = [env["work"] / "inDir" / "L0", env["work"] / "work"]
+    for d in others:
+        d.mkdir(parents=True)
+        (d / "x").write_text("x")
 
     def full(cfg, out_dir):
         raise OSError(errno.ENOSPC, "No space left on device", "/w/inDir/L1C/x.zip.part")
 
     def hard(c):  # the real os._exit skips the finally: look before the process would end
         seen["log"] = report_text(out) if list(out.glob("report/*.zip")) else ""
-        seen["l1c"] = l1c.exists()
+        seen["l1c"] = l1c.exists() or any(d.exists() for d in others)
         raise SystemExit(c)
     monkeypatch.setattr(plan_mod, "load_or_build", full)
     monkeypatch.setattr(cli, "_hard_exit", hard)
@@ -327,3 +334,166 @@ def test_intellect_disk_full_saves_report(env, monkeypatch):
     assert e.value.code == 1 and not seen["l1c"]  # the job's folder is thrown away: room for the report
     assert "The disk is full (writing /w/inDir/L1C/x.zip.part)" in seen["log"]
     assert "finished work is kept" not in seen["log"]
+
+
+# --- desired_output=L1: the whole chain against a fake catalogue and download server, with the BPS stub ---
+
+L1_PROPS = PROPS.replace("INT", "TOMOGRAPHIC").replace("desired_output=FH", "desired_output=L1") \
+                .replace("baseline=02", "baseline=01").replace("global_coverage=2", "global_coverage=1") \
+                .replace("POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))",
+                         "POLYGON((-79.8 9.0, -79.5 9.0, -79.5 9.3, -79.8 9.3, -79.8 9.0))")
+
+@pytest.fixture
+def l1_catalogue(env, monkeypatch):
+    """Two passes of two dates, their RAW_0M and AUX, served as STAC items and as zips by one local server."""
+    from bpsrun import auxread
+    from tests import test_l0plan as t0
+    from tests.catitems import FakeCatalogue, aux_id, item
+    from tests.fakeserver import serve
+    from tests.test_l1run import PASSES, VALID
+
+    routes, hits, l0, aux = {}, [], [], {}
+    with serve(routes) as base:
+        def served(it, extra=None):
+            pid = it["id"]
+            b = io.BytesIO()
+            with zipfile.ZipFile(b, "w") as z:
+                z.writestr(f"{pid}/data.bin", "x")
+                if extra:
+                    z.writestr(f"{pid}/annotation.xml", extra)
+            data = b.getvalue()
+
+            def h(r):
+                hits.append(pid)
+                r.send_response(200)
+                r.send_header("Content-Type", "application/zip")
+                r.send_header("Content-Length", str(len(data)))
+                r.end_headers()
+                r.wfile.write(data)
+            routes[("GET", f"/{pid}.zip")] = h
+            it["assets"]["product"] |= {"href": f"{base}/{pid}.zip", "file:size": len(data)}
+            return it
+
+        for track, day1 in (PASSES[p] for p in sorted(PASSES)):
+            for c in (1, 2):
+                s = t0.raw0s(c, secs=114, day1=day1, track=track, frame=4)
+                p = s["properties"]
+                l0.append(served(s, VALID.format(p["start_datetime"], p["end_datetime"])))
+                l0.append(served(t0.raw0m(c, day1=day1, track=track)))
+                d = (day1 + timedelta(days=3 * (c - 1))).strftime("%Y%m%d")
+                for t in ("AUX_ORB___", "AUX_ATT___", "AUX_TEC___"):
+                    a = item(aux_id(t, f"{d}T000000", f"{d}T235959"))
+                    aux[a["id"]] = served(a)
+        for t in ("AUX_INS___", "AUX_PP1___"):
+            a = item(aux_id(t, "20260101T000000", "20270101T000000"))
+            aux[a["id"]] = served(a)
+        later = served(dict(t0.LATER))
+        routes[("GET", "/search")] = FakeCatalogue(
+            {"BiomassLevel0": l0 + [later], "BiomassAux": list(aux.values())}).route()
+        monkeypatch.setenv("BPSRUN_STAC_URL", base)
+
+        dem = env["work"] / "resources" / "DEM"
+        (dem / "copernicus" / "V1").mkdir(parents=True)
+        # the fake AUX files cannot be read by BPS's own readers: they answer as in tests/test_l1run.py
+        monkeypatch.setattr(auxread, "read_aux", lambda python, kind, product, version, dem_root=None: (
+            {"ok": True, "iono": False, "dem": str(dem / "copernicus" / "V1"), "dem_missing": None}
+            if kind == "AUX_PP1___" else {"ok": True}))
+        env["hits"] = hits
+        yield env
+
+
+def l1(env, extra=""):
+    return go(env, props=L1_PROPS + extra)
+
+
+def l1_report(env):
+    return json.loads((env["work"] / "outDir" / "run_report.json").read_text())
+
+
+def test_l1_plan_only_prints_the_summary(l1_catalogue, capsys):
+    env = l1_catalogue
+    assert l1(env, "plan_only=true\n") == 0
+    assert "L1 from L0: 2 passes, 4 L0 products, about " in capsys.readouterr().out
+    assert "L1 from L0: 2 passes" in (env["work"] / "outDir" / "run.log").read_text()
+    assert not env["hits"] and not (env["work"] / "inDir" / "L0").exists()
+
+
+def test_l1_with_every_cycle_left_out_names_the_reason(l1_catalogue, monkeypatch):
+    from bpsrun import auxread, l1run
+    env = l1_catalogue
+    res = env["work"] / "resources"
+    for n in ("GMF", "IRI"):
+        (res / n).mkdir()
+    monkeypatch.setattr(auxread, "read_aux", lambda python, kind, product, version, dem_root=None: (
+        {"ok": True, "iono": True, "dem": str(res / "DEM" / "copernicus" / "V1"), "dem_missing": None}
+        if kind == "AUX_PP1___" else {"ok": True}))
+    real = l1run.drop_cycles_without_tec
+
+    def no_tec(plan, choices):
+        for ps in plan["passes"].values():
+            for e in ps["cycles"]:
+                e["tec"] = []
+        return real(plan, choices)
+    monkeypatch.setattr(l1run, "drop_cycles_without_tec", no_tec)
+    assert l1(env) == 0
+    log = (env["work"] / "outDir" / "run.log").read_text()
+    assert "Left out: S3_G01_M05_T030 L0 frame 4 cycle 1: no AUX_TEC" in log
+    assert 'No L1 product was made: every L0 product was left out (see "Left out" above), for example: no AUX_TEC' in log
+    assert "No L1 frame over the area" not in log
+
+
+def test_l1_full_run_delivers_every_product(l1_catalogue):
+    env = l1_catalogue
+    assert l1(env) == 0
+    rep = l1_report(env)
+    assert len(rep["targets"]) == 8 and {t["status"] for t in rep["targets"]} == {"done"}
+    out = env["work"] / "outDir" / "v4.4.5" / "L1"
+    assert all(len(t["products"]) == 3 and all(Path(p).parent.parent == out for p in t["products"])
+               for t in rep["targets"])
+
+
+def test_l1_run_resumes_after_an_interruption(l1_catalogue, monkeypatch, tmp_path):
+    env = l1_catalogue
+    count = tmp_path / "count"
+    monkeypatch.setenv("STUB_COUNT", str(count))
+    monkeypatch.setenv("STUB_FAIL", "S3_G01_M05_T031_F018_C01")
+    assert l1(env) == 2
+    assert {t["id"]: t["status"] for t in l1_report(env)["targets"]}["S3_G01_M05_T031_F018_C01"] == "failed"
+    count.unlink()
+    monkeypatch.delenv("STUB_FAIL")
+    assert l1(env) == 0
+    assert {t["status"] for t in l1_report(env)["targets"]} == {"done"}
+    # the first pass is done: only the second pass's framing and L1 ran again
+    assert count.read_text().split().count("L1") <= 4 and count.read_text().split().count("L1F") <= 2
+
+
+def test_l1_intellect_job_exports_each_product_and_the_report(l1_catalogue):
+    env = l1_catalogue
+    env["INTELLECT_OUTPUTS"] = "1"
+    assert l1(env) == 0
+    out = env["work"] / "outDir"
+    assert len(list((out / "products").glob("*.zip"))) == 24 and len(list((out / "report").glob("*.zip"))) == 1
+    assert not any(out.glob("v4.4.5/L1/*/BIO_*"))  # zipped, then deleted
+
+
+def test_token_is_never_written_anywhere(l1_catalogue):
+    env = l1_catalogue
+    env["INTELLECT_OUTPUTS"] = "1"
+    assert l1(env) == 0
+    props = env["work"] / "WPS-INPUT.properties"
+    for f in env["work"].rglob("*"):
+        if f.is_file() and f != props and f.suffix != ".zip":
+            assert b"SECRET123" not in f.read_bytes(), f
+    for z in (env["work"] / "outDir").rglob("*.zip"):
+        with zipfile.ZipFile(z) as zf:
+            assert not any(b"SECRET123" in zf.read(n) for n in zf.namelist()), z
+    assert not list((env["work"] / "outDir").rglob("WPS-INPUT*"))
+
+
+def test_bps_works_under_the_work_folder(l1_catalogue, monkeypatch):
+    env, seen = l1_catalogue, []
+    real = runner.run_processor
+    monkeypatch.setattr(runner, "run_processor", lambda exe, jo, work, log: seen.append((exe.name, work)) or real(exe, jo, work, log))
+    assert l1(env) == 0
+    assert len(seen) == 2 * 2 + 8  # 4 framing runs and 8 L1 runs
+    assert all((env["work"] / "work") in w.parents for _, w in seen)

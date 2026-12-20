@@ -12,7 +12,7 @@ from bpsrun.config import Config
 UNKNOWN_GB = 0.5  # per product of unknown size
 AUX_TYPES = {"FH": "AUX_PP2_FH", "FD": "AUX_PP2_FD", "AGB": "AUX_PP2_AB"}
 RAM_GB = {"FH": 30, "FD": 30, "AGB": 64}
-SCHEMA = 2  # 2: aux_candidates (plans of another schema are rebuilt)
+SCHEMA = 3  # 3: L1 plans; 2: aux_candidates (plans of another schema are rebuilt)
 
 
 class PlanError(Exception):
@@ -37,6 +37,9 @@ def build_plan(cfg: Config, search=catalogue.search) -> dict:
     if cfg.aoi.is_empty:
         raise PlanError("The area of interest is empty.")
     out = cfg.desired_output
+    if out == "L1":
+        from bpsrun import l0plan  # l0plan imports this module
+        return l0plan.build_l1_plan(cfg, search)
     aoi, warnings = T.aoi_tiles(cfg.aoi)
     if not aoi:
         raise PlanError("The area of interest covers no BPS tile "
@@ -147,6 +150,9 @@ def _need_gb(plan, remaining: float, keep_l1c: bool) -> float:
 
 
 def check_limits(plan, cfg: Config, in_dir: Path, out_dir: Path) -> None:
+    if cfg.desired_output == "L1":
+        from bpsrun import l0plan
+        return l0plan.check_l1_limits(plan, cfg, in_dir, out_dir)
     rem = remaining_gb(plan, in_dir, out_dir, cfg.bps_version)
     if rem > cfg.max_download_gb:
         raise PlanError(f"The run needs to download {rem:.1f} GB, more than "
@@ -163,6 +169,9 @@ def check_limits(plan, cfg: Config, in_dir: Path, out_dir: Path) -> None:
 
 
 def format_plan(plan) -> str:
+    if plan["inputs"]["desired_output"] == "L1":
+        from bpsrun import l0plan
+        return l0plan.format_l1_plan(plan)
     L = [f"Tiles in the area of interest: {len(plan['aoi_tiles'])} ({', '.join(plan['aoi_tiles'])})"]
     for t in plan["targets"]:
         L.append(f"{t['kind']} {t['id']}: {len(t['stacks'])} stack(s)")

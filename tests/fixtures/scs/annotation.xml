@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<main xmlns:common="urn:biomass:common">
+  <acquisitionInformation><mission>BIOMASS</mission></acquisitionInformation>
+  <sarImage>
+    <projection>Slant Range</projection>
+    <footprint>9.10 -79.70 9.10 -79.60 9.20 -79.60 9.20 -79.70</footprint>
+    <pixelType>32 bit Float</pixelType>
+  </sarImage>
+</main>

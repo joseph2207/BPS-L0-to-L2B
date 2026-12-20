@@ -20,7 +20,7 @@ from bpsrun.config import Config
 from bpsrun.plan import _write, l2a_marker, marker
 
 RAM_SHARE = 0.9  # ram_mb given to BPS = container memory limit x RAM_SHARE (Task 12)
-NEED_GB = {"L2A": 30, "FH": 30, "FD": 30, "AGB": 64}
+NEED_GB = {"L2A": 30, "FH": 30, "FD": 30, "AGB": 64, "L1F": 10, "L1": 10, "STA": 58}
 L2A_TYPES = ("FP_FH__L2A", "FP_GN__L2A", "FP_FD__L2A")  # FD only in INTERFEROMETRIC
 NEEDS = {"FH": "FP_FH__L2A", "FD": "FP_FD__L2A", "AGB": "FP_GN__L2A"}
 L2B_GLOB = {"FH": "BIO_FP_FH__L2B_*", "FD": "BIO_FP_FD__L2B_*", "AGB": "BIO_FP_AGB_L2B_*"}
@@ -52,6 +52,7 @@ class Context:
     token: Token
     log: logging.Logger
     work_root: Path = Path("/tmp/bpswork")
+    export: bool = False  # zip each final L1 product into outDir/products (Intellect)
 
 
 def ver_dir(ctx: Context) -> Path:
@@ -265,6 +266,9 @@ def _aux(ctx: Context, kind: str) -> dict:
 
 
 def run_all(ctx: Context) -> dict:
+    if ctx.cfg.desired_output == "L1":
+        from bpsrun import l1run  # l1run imports this module
+        return l1run.run_l1(ctx)
     cfg, plan = ctx.cfg, ctx.plan
     manifest = versions.load_manifest()
     image = manifest.get("image", {})

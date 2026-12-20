@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<eop:EarthObservation xmlns:eop="http://www.opengis.net/eop/2.1" xmlns:om="http://www.opengis.net/om/2.0" xmlns:gml="http://www.opengis.net/gml/3.2" gml:id="BIO_S3_RAW__0S_20261027T235642_20261027T235836_T_G___M___T___01_E00001">
+  <om:phenomenonTime>
+    <gml:TimePeriod gml:id="pt1">
+      <gml:beginPosition>2026-10-27T23:56:43.500Z</gml:beginPosition>
+      <gml:endPosition>2026-10-27T23:58:34.500Z</gml:endPosition>
+    </gml:TimePeriod>
+  </om:phenomenonTime>
+  <om:validTime>
+    <gml:TimePeriod gml:id="vt1">
+      <gml:beginPosition>2026-10-27T23:56:42.000Z</gml:beginPosition>
+      <gml:endPosition>2026-10-27T23:58:36.000Z</gml:endPosition>
+    </gml:TimePeriod>
+  </om:validTime>
+</eop:EarthObservation>

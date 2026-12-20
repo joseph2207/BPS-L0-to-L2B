@@ -2,7 +2,7 @@ import json
 import re
 import zipfile
 
-from bpsrun.intellect import export_outputs
+from bpsrun.intellect import export_outputs, export_product
 
 REPORT_ZIP = re.compile(r"BPS_report_\d{8}T\d{6}Z\.zip")
 
@@ -126,3 +126,36 @@ def test_export_nothing_to_save(tmp_path):
 def test_export_missing_out_dir(tmp_path):
     assert export_outputs(tmp_path / "nope") == (0, None)
     assert not (tmp_path / "nope").exists()
+
+
+def test_export_product_zips_then_deletes(tmp_path):
+    p = tmp_path / "outDir" / "v4.5.0" / "L1" / "u" / "BIO_S3_SCS__1S_X"
+    (p / "annotation").mkdir(parents=True)
+    (p / "annotation" / "a.xml").write_text("x")
+    z = export_product(p, tmp_path / "outDir")
+    assert z == tmp_path / "outDir" / "products" / "BIO_S3_SCS__1S_X.zip" and not p.exists()
+    with zipfile.ZipFile(z) as zf:
+        assert zf.namelist() == ["BIO_S3_SCS__1S_X/annotation/a.xml"]
+        assert zf.infolist()[0].compress_type == zipfile.ZIP_STORED
+
+
+def test_export_outputs_counts_zips_made_during_the_run(tmp_path):
+    out, good = fake_run(tmp_path)
+    early = good.parent / "BIO_S3_SCS__1S_EARLY"
+    early.mkdir()
+    (early / "a.xml").write_text("x")
+    export_product(early, out)
+    assert export_outputs(out)[0] == 2
+    assert sorted(p.name for p in (out / "products").iterdir()) == [
+        "BIO_FP_FH__L2B_GOOD.zip", "BIO_S3_SCS__1S_EARLY.zip"]
+
+
+def test_report_zip_holds_joborders_and_never_the_token(tmp_path):
+    out, _ = fake_run(tmp_path)
+    (out / "v4.5.0" / "joborders").mkdir(parents=True)
+    (out / "v4.5.0" / "joborders" / "L1_u.xml").write_text("<JobOrder/>")
+    (out / "run.log").write_text("log")
+    _, rep = export_outputs(out)
+    with zipfile.ZipFile(rep) as z:
+        assert f"{rep.stem}/v4.5.0/joborders/L1_u.xml" in z.namelist()
+        assert not any(b"SECRET123" in z.read(n) for n in z.namelist())

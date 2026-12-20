@@ -54,7 +54,8 @@ def _setup_log(out_dir: Path) -> logging.Logger:
 
 
 def _cleanup(in_dir: Path) -> None:
-    for d in (in_dir / "AUX", in_dir / "L2A_PREV", *sorted((in_dir / "L1C").glob("*"))):
+    for d in (in_dir / "AUX", in_dir / "L2A_PREV", *sorted((in_dir / "L1C").glob("*")),
+              *sorted((in_dir / "L0").glob("*"))):
         download.cleanup_partial(d)
 
 
@@ -80,6 +81,10 @@ def _in_dir(env) -> Path:
 
 def _out_dir(env) -> Path:
     return Path(env.get("OUT_DIR") or Path(env.get("WORK_DIR", "/home/worker/workDir")) / "outDir")
+
+
+def _work_root(env) -> Path:
+    return Path(env.get("WORK_DIR", "/home/worker/workDir")) / "work"
 
 
 def _append(path: Path, msg: str) -> None:
@@ -147,7 +152,7 @@ def _run(cmd: str, env, log_holder: list) -> int:
         raise InputError(f"BPS {v} is not installed correctly in this image.")
     preflight.check_writable(in_dir, out_dir)
     log = log_holder[0] = _setup_log(out_dir)
-    resources = preflight.find_resources("AGB" if cfg.desired_output == "AGB" else "FH", res_roots)
+    resources = preflight.find_resources({"AGB": "AGB", "L1": "L1"}.get(cfg.desired_output, "FH"), res_roots)
     gb = preflight.memory_gb()
     warns += preflight.check_memory(cfg.desired_output, gb)
     cpu = preflight.cpus()
@@ -177,10 +182,17 @@ def _run(cmd: str, env, log_holder: list) -> int:
     _cleanup(in_dir)
     ctx = runner.Context(cfg=cfg, plan=plan, in_dir=in_dir, out_dir=out_dir, resources=resources,
                          bin_dir=Path(info["bin"]), tag=info["tag"], cpu=cpu,
-                         ram_mb=int(gb * 1024 * runner.RAM_SHARE), token=token, log=log)
+                         ram_mb=int(gb * 1024 * runner.RAM_SHARE), token=token, log=log,
+                         work_root=_work_root(env), export=env.get("INTELLECT_OUTPUTS") == "1")
     rep = runner.run_all(ctx)
     log.info("Results:\n%s", _table(rep))
-    if all(t["status"] == "no_data" for t in rep["targets"]):
+    if cfg.desired_output == "L1" and not rep["targets"]:
+        if rep["left_out"] and not any(ps["cycles"] for ps in plan["passes"].values()):
+            log.info('No L1 product was made: every L0 product was left out (see "Left out" above), '
+                     "for example: %s.", rep["left_out"][0]["reason"])
+        else:
+            log.info("No L1 frame over the area of interest: nothing was made.")
+    elif all(t["status"] == "no_data" for t in rep["targets"]):
         log.info("No product was made: every tile is no_data.")
     return runner.exit_code(rep)
 
@@ -217,7 +229,8 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
             if env.get("INTELLECT_OUTPUTS") == "1":
                 # the job's work folder is thrown away afterwards: drop the downloads to make room
                 # for the log line and the export, which _hard_exit would otherwise skip
-                shutil.rmtree(_in_dir(env) / "L1C", ignore_errors=True)
+                for d in (_in_dir(env) / "L1C", _in_dir(env) / "L0", _work_root(env)):
+                    shutil.rmtree(d, ignore_errors=True)
                 _say(holder, env, f"The disk is full{where}. Choose a smaller area, "
                      "or ask the owner of the service to raise its Storage.")
                 _export(env)

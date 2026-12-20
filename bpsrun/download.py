@@ -15,6 +15,10 @@ class DownloadError(Exception):
     pass
 
 
+class Refused(DownloadError):
+    """The catalogue refused the download: token rejected twice, HTTP 403 or an HTML login page."""
+
+
 class _Retry(Exception):
     pass
 
@@ -105,7 +109,7 @@ def fetch(p, dest: Path, token) -> Path:
             why = str(e)
             if why == "401":
                 if prev_401:
-                    raise DownloadError(f"{pid}: the access token was rejected twice (HTTP 401)") from None
+                    raise Refused(f"{pid}: the access token was rejected twice (HTTP 401)") from None
                 prev_401 = True
             else:
                 prev_401 = False
@@ -117,4 +121,5 @@ def fetch(p, dest: Path, token) -> Path:
             _rm(part)
             _rm(tmp)
             raise
-    raise DownloadError(f"{pid}: download failed after {ATTEMPTS} attempts: {why}") from None
+    msg = f"{pid}: download failed after {ATTEMPTS} attempts: {why}"
+    raise (Refused if why == "HTTP 403" or "login page" in why else DownloadError)(msg) from None
