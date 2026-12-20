@@ -1,15 +1,20 @@
+import dataclasses
+import json
 import logging
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from shapely.geometry import box
 
-from bpsrun import auxread, download
+from bpsrun import auxread, download, l0plan, l1run, runner
 from bpsrun.config import Config
-from bpsrun.l1run import check_l1_resources, choose_aux, drop_cycles_without_tec
+from bpsrun.l1run import check_l1_resources, choose_aux, drop_cycles_without_tec, run_l1, run_pass
 from bpsrun.preflight import PreflightError
-from bpsrun.runner import Context, RunError
+from bpsrun.runner import Context, RunError, exit_code, ver_dir
+from bpsrun.versions import tag_for
+from tests.catitems import aux_id, level_id
 
 R1, R2 = "BIO_S3_RAW__0S_20261027T100000_20261027T100117_T_G01_M05_C01_T030_F004_01_E005AA", \
          "BIO_S3_RAW__0S_20261030T100000_20261030T100117_T_G01_M05_C02_T030_F004_01_E005AA"
@@ -117,3 +122,275 @@ def test_cycles_without_tec_are_dropped_when_iono_is_on(ctx):
     assert [e["raw0s"]["id"] for e in ctx.plan["passes"]["P"]["cycles"]] == [R1]
     assert rows == [{"pass": "P", "l0_frame": R2, "cycle": 2,
                      "reason": "no AUX_TEC, which AUX_PP1 needs for the ionospheric calibration"}]
+
+
+# --- L1 runs, pass by pass (in-image: the BPS stub) ---
+
+SECRET = "SECRET123"
+FOOT = box(-79.9, 6.0, -79.4, 13.0)  # a RAW_0S footprint, 7° along track, south to north
+AOI = box(-79.8, 9.0, -79.5, 9.3)    # over the estimates of frames 17 and 18 only, and the stub's SCS footprint
+P1, P2 = "S3_G01_M05_T030", "S3_G01_M05_T031"
+PASSES = {P1: (30, datetime(2026, 10, 27, 10, tzinfo=timezone.utc)),
+          P2: (31, datetime(2026, 10, 28, 11, tzinfo=timezone.utc))}
+VALID = ('<eop:EarthObservation xmlns:eop="http://www.opengis.net/eop/2.1" xmlns:om="http://www.opengis.net/om/2.0" '
+         'xmlns:gml="http://www.opengis.net/gml/3.2"><om:validTime><gml:TimePeriod><gml:beginPosition>{}'
+         '</gml:beginPosition><gml:endPosition>{}</gml:endPosition></gml:TimePeriod></om:validTime>'
+         '</eop:EarthObservation>')
+UNITS = [f"{P1}_F017_C01", f"{P1}_F017_C02", f"{P1}_F018_C01", f"{P1}_F018_C02"]
+
+
+def product(pid, start=None, end=None):
+    return {"id": pid, "href": f"https://example.invalid/{pid}.zip", "size": None, "start": start, "end": end}
+
+
+def l1_entry(track, t0, cycle):
+    """A plan entry as l0plan.find_passes makes it: a 114 s RAW_0S (the stub frames 16 to 20 in it)."""
+    t = t0 + timedelta(days=3 * (cycle - 1))
+    s = lambda d: d.strftime("%Y%m%dT%H%M%S")  # noqa: E731
+    day = s(t)[:8]
+    daily = lambda ptype: product(aux_id(ptype, f"{day}T000000", f"{day}T235959"))  # noqa: E731
+    return {"raw0s": product(level_id(start=s(t), stop=s(t + timedelta(seconds=114)), cycle=cycle, track=track),
+                             t.isoformat(), (t + timedelta(seconds=114)).isoformat()),
+            "raw0m": product(level_id(ptype="RAW__0M", start=s(t - timedelta(minutes=1)),
+                                      stop=s(t + timedelta(minutes=5)), cycle=cycle, track=track, frame=None,
+                                      gen="E005BJ")),
+            "orb": daily("AUX_ORB___"), "att": daily("AUX_ATT___"), "tec": [daily("AUX_TEC___")],
+            "l0_frame": 4, "cycle": cycle, "baseline": "01", "footprint_wkt": FOOT.wkt}
+
+
+def raw_id(pid, cycle):
+    return l1_entry(*PASSES[pid], cycle)["raw0s"]["id"]
+
+
+def prepare_l0(ctx):
+    """Every L0 and AUX folder of the plan as download.fetch leaves it, so nothing is downloaded."""
+    for pid, ps in ctx.plan["passes"].items():
+        dest = ctx.in_dir / "L0" / pid
+        for e in ps["cycles"]:
+            for p in (e["raw0s"], e["raw0m"], e["orb"], e["att"], *e["tec"]):
+                (dest / p["id"]).mkdir(parents=True, exist_ok=True)
+                (dest / f"{p['id']}.complete").write_text("")
+            valid = VALID.format(e["raw0s"]["start"], e["raw0s"]["end"])
+            (dest / e["raw0s"]["id"] / "annotation.xml").write_text(valid)
+
+
+def make_l1ctx(tmp_path, bin_dir, version="4.4.5"):
+    plan = {"passes": {pid: {"swath": "S3", "coverage": 1, "major": 5, "track": track,
+                             "cycles": [l1_entry(track, t0, c) for c in (1, 2)]}
+                       for pid, (track, t0) in PASSES.items()},
+            "left_out": [], "searched_at": "2026-12-20T10:00:00+00:00"}
+    cfg = Config(aoi=AOI, bps_version=version, mission_phase="TOMOGRAPHIC", desired_output="L1", token=SECRET,
+                 baseline="01", global_coverage=1)
+    dem = tmp_path / "res" / "dem"
+    dem.mkdir(parents=True, exist_ok=True)
+    work = tmp_path / "workDir"
+    ctx = Context(cfg=cfg, plan=plan, in_dir=work / "inDir", out_dir=work / "outDir", resources={"DEM": dem},
+                  bin_dir=bin_dir, tag=tag_for(version), cpu=2, ram_mb=int(32 * 1024 * 0.9), token=None,
+                  log=logging.getLogger("bpsrun.test"), work_root=tmp_path / "bpswork")
+    prepare_l0(ctx)
+    return ctx
+
+
+def given_choices(ctx, pp1=PP1_NEW, iono=False):
+    """choose_aux's answer for every RAW_0S of the plan (same signature, so it can stand in for it)."""
+    return {e["raw0s"]["id"]: {"AUX_INS___": INS_NEW, "AUX_PP1___": pp1, "iono": iono, "dem": "/res/dem/copernicus/V1",
+                               "dem_missing": None, "warnings": []}
+            for ps in ctx.plan["passes"].values() for e in ps["cycles"]}
+
+
+@pytest.fixture
+def l1ctx(tmp_path, stub_bin):
+    return make_l1ctx(tmp_path, stub_bin())
+
+
+@pytest.fixture
+def count(tmp_path, monkeypatch):
+    """The processors the stub ran, in order."""
+    f = tmp_path / "count"
+    monkeypatch.setenv("STUB_COUNT", str(f))
+    return lambda: f.read_text().split() if f.exists() else []
+
+
+def test_a_pass_runs_framing_then_l1_for_frames_over_the_aoi(l1ctx, count):
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert count() == ["L1F", "L1F", "L1", "L1", "L1", "L1"]
+    assert [u["id"] for u in r["results"]] == UNITS and {u["status"] for u in r["results"]} == {"done"}
+    l1 = ver_dir(l1ctx) / "L1"
+    for u in r["results"]:
+        assert sorted(Path(p).name.split("_")[2] for p in u["products"]) == ["DGM", "SCS", "SCS"]
+        assert all(Path(p).parent == l1 / u["id"] and Path(p).is_dir() for p in u["products"])
+    e = l1ctx.plan["passes"][P1]["cycles"][1]
+    assert r["results"][1]["inputs"] == {
+        "RAW_0S": e["raw0s"]["id"], "RAW_0M": e["raw0m"]["id"], "AUX_ORB": e["orb"]["id"], "AUX_ATT": e["att"]["id"],
+        "AUX_TEC": [e["tec"][0]["id"]], "AUX_INS": INS_NEW["id"], "AUX_PP1": PP1_NEW["id"],
+        "frame": {"id": 17, "status": "NOMINAL", "start": "2026-10-30T10:00:30.000000",
+                  "stop": "2026-10-30T10:00:51.000000"}}
+    assert r["info"] == {"frames_found": 5, "frames_processed": 2, "dropped": [], "framing": []}
+    entries = l1ctx.plan["passes"][P1]["cycles"]
+    m = json.loads((l1 / f".pass_{P1}.complete").read_text())
+    assert m == {"inputs": sorted(l0plan._l0_products(entries)), "aux": sorted([INS_NEW["id"], PP1_NEW["id"]]),
+                 "version": "4.4.5", "tag": "04.45", "results": r["results"], "info": r["info"]}
+    assert l0plan._done(l1ctx.out_dir, "4.4.5", P1, entries)  # what plan_only's remaining download reads
+    assert not (l1ctx.in_dir / "L0" / P1).exists() and (l1ctx.in_dir / "L0" / P2).is_dir()
+
+
+def test_l1_joborder_names_the_dem_root_the_tec_folders_and_the_frame(l1ctx):
+    gmf, iri = l1ctx.resources["DEM"].with_name("gmf"), l1ctx.resources["DEM"].with_name("iri")
+    l1ctx.resources |= {"GMF": gmf, "IRI": iri}
+    run_pass(l1ctx, P1, given_choices(l1ctx, iono=True))
+    jo = (ver_dir(l1ctx) / "joborders" / f"L1_{P1}_F017_C02.xml").read_text()
+    e, l0 = l1ctx.plan["passes"][P1]["cycles"][1], l1ctx.in_dir / "L0" / P1
+    # BPS takes the DEM database root and finds <copernicus|srtm>/<version> under it itself
+    for cfg_id, path in (("DEM", l1ctx.resources["DEM"]), ("GMF", gmf), ("IRI", iri)):
+        assert f"<Cfg_ID>{cfg_id}</Cfg_ID><Cfg_File_Name>{path}</Cfg_File_Name>" in jo
+    for path in (l0 / e["tec"][0]["id"], l0 / e["raw0s"]["id"], l1ctx.in_dir / "AUX" / PP1_NEW["id"]):
+        assert f"<File_Name>{path}</File_Name>" in jo
+    for text in ("<Start>2026-10-30T10:00:30.000000</Start>", "<Value>017</Value>", "<Value>NOMINAL</Value>"):
+        assert text in jo
+    assert "<Baseline>01</Baseline>" in jo and "<Processor_Version>04.45</Processor_Version>" in jo
+    jo = (ver_dir(l1ctx) / "joborders" / f"L1F_{e['raw0s']['id']}.xml").read_text()
+    assert "<Start>2026-10-30T10:00:00.000000</Start>" in jo and "<Stop>2026-10-30T10:01:54.000000</Stop>" in jo
+
+
+def test_duplicate_frame_files_make_one_unit_per_frame_and_date(l1ctx, monkeypatch, count):
+    monkeypatch.setenv("STUB_EOF_DUP", "1")
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert len(list((ver_dir(l1ctx) / "framing" / raw_id(P1, 1)).glob("*.EOF"))) == 10
+    assert [u["id"] for u in r["results"]] == UNITS and count().count("L1") == 4
+
+
+def test_no_frames_is_reported_not_raised(l1ctx, monkeypatch):
+    monkeypatch.setenv("STUB_NO_FRAMES", "1")
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert r["results"] == []
+    assert r["info"]["framing"] == [{"raw0s": raw_id(P1, c), "note": "framing found no frame in this L0 product"}
+                                    for c in (1, 2)]
+
+
+def test_l1_without_scs_fails_the_unit(l1ctx, monkeypatch):
+    monkeypatch.setenv("STUB_NO_SCS", "1")
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert [u["id"] for u in r["results"]] == UNITS
+    assert {(u["status"], u["message"]) for u in r["results"]} == {("failed", "BPS finished without S3_SCS__1S.")}
+    assert not (ver_dir(l1ctx) / "L1" / f".pass_{P1}.complete").exists() and (l1ctx.in_dir / "L0" / P1).is_dir()
+
+
+def test_frame_outside_the_aoi_after_l1_is_dropped_not_exported(l1ctx, monkeypatch):
+    monkeypatch.setenv("STUB_FAR_FRAMES", "18")
+    l1ctx.export = True
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert [u["id"] for u in r["results"]] == [f"{P1}_F017_C01", f"{P1}_F017_C02"]
+    assert r["info"]["dropped"] == [{"frame": 18, "why": "its L1 footprint is outside the area"}]
+    assert r["info"]["frames_processed"] == 2
+    zips = sorted(p.name for p in (l1ctx.out_dir / "products").glob("*.zip"))
+    assert zips == sorted(f"{Path(p).name}.zip" for u in r["results"] for p in u["products"]) and len(zips) == 6
+    assert all("_F017_" in z for z in zips)
+    assert not [p for p in (ver_dir(l1ctx) / "L1").iterdir() if "_F018_" in p.name]
+    assert not [p for u in r["results"] for p in u["products"] if Path(p).exists()]  # zipped, then deleted
+
+
+def test_wgs84_fallback_fails_the_unit(l1ctx, monkeypatch):
+    monkeypatch.setenv("STUB_WGS84", "1")
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    logs = ver_dir(l1ctx) / "logs"
+    assert [(u["status"], u["message"]) for u in r["results"]] == [
+        ("failed", f"BPS processed this frame on the WGS84 ellipsoid instead of the DEM; see {logs / f'L1_{u}.log'}.")
+        for u in UNITS]
+
+
+def test_rerun_skips_done_work_and_redoes_changed_inputs(l1ctx, count):
+    first = run_pass(l1ctx, P1, given_choices(l1ctx))
+    calls = count()
+    assert run_pass(l1ctx, P1, given_choices(l1ctx)) == first and count() == calls
+    prepare_l0(l1ctx)  # the clean pass deleted its L0, which the changed L1 runs need again
+    second = run_pass(l1ctx, P1, given_choices(l1ctx, pp1=PP1_OLD))
+    assert count()[len(calls):] == ["L1"] * 4  # framing does not depend on AUX_PP1
+    assert [u["inputs"]["AUX_PP1"] for u in second["results"]] == [PP1_OLD["id"]] * 4
+    (ver_dir(l1ctx) / "L1" / f".pass_{P1}.complete").unlink()  # e.g. a pass stopped before its end
+    prepare_l0(l1ctx)
+    assert run_pass(l1ctx, P1, given_choices(l1ctx, pp1=PP1_OLD)) == second and len(count()) == len(calls) + 4
+
+
+def test_a_new_version_redoes_framing_and_l1(l1ctx, stub_bin, count):
+    run_pass(l1ctx, P1, given_choices(l1ctx))
+    new = dataclasses.replace(l1ctx, cfg=dataclasses.replace(l1ctx.cfg, bps_version="4.5.0"),
+                              bin_dir=stub_bin("4.5.0"), tag="04.50")
+    prepare_l0(new)
+    r = run_pass(new, P1, given_choices(new))
+    assert count() == ["L1F", "L1F"] + ["L1"] * 4 + ["L1F", "L1F"] + ["L1"] * 4
+    assert {u["status"] for u in r["results"]} == {"done"}
+    for v in ("4.4.5", "4.5.0"):
+        assert sorted(p.name for p in (l1ctx.out_dir / f"v{v}" / "L1").iterdir()) == [f".pass_{P1}.complete", *UNITS]
+
+
+def test_a_failed_first_pass_stops_the_run(l1ctx, monkeypatch):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    monkeypatch.setenv("STUB_FAIL", raw_id(P1, 1))
+    with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first pass {P1}, so the run stops. "
+                                       "BPS reported a failure; see "):
+        run_l1(l1ctx)
+    assert not (ver_dir(l1ctx) / "framing" / raw_id(P2, 1)).exists()  # the next pass never started
+
+
+def test_a_later_failed_date_keeps_the_others(l1ctx, monkeypatch):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    monkeypatch.setenv("STUB_FAIL", f"{P2}_F017_C02")  # in that unit's JobOrder only (its output folder)
+    rep = run_l1(l1ctx)
+    st = {u["id"]: u["status"] for u in rep["targets"]}
+    assert st == dict.fromkeys(UNITS + [f"{P2}_F017_C01", f"{P2}_F018_C01", f"{P2}_F018_C02"], "done") | {
+        f"{P2}_F017_C02": "failed"}
+    assert rep["exit_code"] == exit_code(rep) == 2
+    assert json.loads((l1ctx.out_dir / "run_report.json").read_text()) == rep
+    assert set(rep["passes"]) == {P1, P2} and rep["passes"][P1]["frames_found"] == 5
+    assert rep["left_out"] == [] and rep["searched_at"] == "2026-12-20T10:00:00+00:00"
+    assert rep["aux"][raw_id(P2, 2)] == {"AUX_INS": INS_NEW["id"], "AUX_PP1": PP1_NEW["id"], "iono": False,
+                                         "warnings": []}
+    assert len(rep["inputs_fingerprint"]) == 64 and rep["tag"] == "04.45" and rep["bps_version"] == "4.4.5"
+    assert not [p for p in l1ctx.out_dir.rglob("*") if p.is_file() and SECRET.encode() in p.read_bytes()]
+
+
+def test_refused_l0_names_the_account_problem(l1ctx, monkeypatch):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    fetch = download.fetch
+
+    def refuse_raw0s(p, dest, token):
+        if "_RAW__0S_" in p["id"]:
+            raise download.Refused(f"{p['id']}: download failed after 5 attempts: HTTP 403")
+        return fetch(p, dest, token)
+    monkeypatch.setattr(download, "fetch", refuse_raw0s)
+    with pytest.raises(RunError) as e:
+        run_l1(l1ctx)
+    assert str(e.value) == (f"MAAP refused the download of {raw_id(P1, 1)} (download failed after 5 attempts: "
+                            "HTTP 403). This MAAP account cannot download Biomass L0 products: ask ESA MAAP support "
+                            "for L0 access.")
+
+
+def test_l0_is_deleted_after_a_clean_pass_and_kept_after_a_failure(l1ctx, monkeypatch):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    monkeypatch.setenv("STUB_FAIL", f"{P2}_F018_C01")
+    run_l1(l1ctx)
+    assert not (l1ctx.in_dir / "L0" / P1).exists()
+    assert sorted(p.name for p in (l1ctx.in_dir / "L0" / P2).iterdir() if p.is_dir()) == sorted(
+        l0plan._l0_products(l1ctx.plan["passes"][P2]["cycles"]))
+    assert not (ver_dir(l1ctx) / "L1" / f".pass_{P2}.complete").exists()  # a rerun retries the failed unit
+
+
+def test_a_pass_left_without_cycles_is_skipped_and_reported(l1ctx, monkeypatch):
+    # AUX_PP1 turns the ionospheric calibration on and no RAW_0S has an AUX_TEC: drop_cycles_without_tec empties
+    # both passes, so nothing is downloaded or run, and the report still says why
+    l1ctx.resources |= {"GMF": l1ctx.resources["DEM"], "IRI": l1ctx.resources["DEM"]}
+    monkeypatch.setattr(l1run, "choose_aux", lambda ctx: given_choices(ctx, iono=True))
+    for ps in l1ctx.plan["passes"].values():
+        for e in ps["cycles"]:
+            e["tec"] = []
+    rep = run_l1(l1ctx)
+    assert rep["targets"] == [] and rep["passes"] == {} and rep["exit_code"] == 0
+    assert [(x["pass"], x["cycle"]) for x in rep["left_out"]] == [(P1, 1), (P1, 2), (P2, 1), (P2, 2)]
+    assert json.loads((l1ctx.out_dir / "run_report.json").read_text()) == rep
+    assert not (ver_dir(l1ctx) / "framing").exists() and not (ver_dir(l1ctx) / "L1").exists()
+
+
+def test_run_all_hands_l1_to_run_l1(ctx, monkeypatch):
+    # ctx's plan has no "aux": the FH, FD and AGB code would fail on it
+    monkeypatch.setattr(l1run, "run_l1", lambda c: {"targets": [], "from": c})
+    assert runner.run_all(ctx) == {"targets": [], "from": ctx}
