@@ -2,7 +2,8 @@
 
 Date: 19 Dec 2026, revised 20 Dec 2026 after three reviews (BPS processing, catalogue selection, software
 and operations). Repository: joseph2207/BPS-L0-to-L2B, seeded from joseph2207/BPS-multi-versions at 48eb4fe
-(with its history). Status: draft for Joseph's approval; five questions in section 3 are pending.
+(with its history). Status: draft for Joseph's approval. Joseph answered the review's five questions on
+20 Dec (decisions 10 to 14).
 
 ## 1. Intent
 
@@ -51,7 +52,7 @@ Anti-goals (a failure even if the rest works):
   products.
 - The L1C to L2B steps behave differently from BPS-multi-versions today.
 
-## 3. Decisions (Joseph, 19 Dec 2026)
+## 3. Decisions (Joseph, 19 and 20 Dec 2026)
 
 | # | Topic | Decision |
 | --- | --- | --- |
@@ -64,16 +65,11 @@ Anti-goals (a failure even if the rest works):
 | 7 | force_l0 | Yes: an optional input, false by default. |
 | 8 | Repository | BPS-L0-to-L2B, seeded from BPS-multi-versions with its history. Image ghcr.io/joseph2207/bps-l0-l2b. |
 | 9 | L0 access | Not every MAAP account may download L0, but every BPS user (whoever runs the job) may. |
-
-### Questions pending (asked 20 Dec; the design assumes the recommended answer)
-
-| # | Question | Assumed until answered |
-| --- | --- | --- |
-| Q1 | 4.4.x may find no AUX_INS, AUX_PP1 or AUX_PPS in its own format that is valid for recent dates (the newest AUX_PP2 4.4.4 could read ends 31 Dec 2026). Use the newest readable file outside its validity, with a warning, as today for AUX_PP2? Does the catalogue hold 4.4.x-format AUX_PP1 and AUX_PPS at all? | Yes: validity is a preference, as today; the report and run.log warn (6.3, 6.6). |
-| Q2 | Make stacks from L0 or L1A for a major cycle that is still being acquired? | No: below L1C, only complete major cycles (6.2). |
-| Q3 | For version comparisons, is a fresh catalogue search per run enough, or should a run be able to reuse an earlier run's inputs exactly? | A fresh search; the report lists every input and a fingerprint of them (6.9). |
-| Q4 | Is it fine to include ESA's EOCFI libraries (licensed by ESA, shipped on the public biomass-bps channel) in a public image? | Yes (6.10). |
-| Q5 | A second MAAP Processing service beside BPSmultiversion, rather than an update of it? | A second service (6.11). |
+| 10 | AUX outside validity | When no AUX_INS, AUX_PP1 or AUX_PPS that the chosen version can read is valid for the dates, use the newest readable one, with a warning, as today for AUX_PP2. |
+| 11 | Major cycles still being acquired | Below L1C, stacks are made only for complete major cycles. |
+| 12 | Version comparisons | A fresh catalogue search per run is enough. |
+| 13 | ESA packages, images and data | Fine to include in the public image: Joseph has the rights to use ESA's packages, images and data. |
+| 14 | MAAP Processing service | A second service beside BPSmultiversion. Users decide whether to run BPS multiversion or the new L0 to L2B implementation. |
 
 ### Calls I made (for Joseph to check)
 
@@ -239,7 +235,7 @@ desired_output is L1 or L1C.
   frame. L1A that isn't in full is not used at all: the whole stack is made from L0 (decision 2). The
   L1A baseline is the chosen one if that L1A is in full, else the most recent baseline that is in full;
   otherwise the stack starts from L0.
-- **Complete major cycles only below L1C** (Q2, assumed): stacks start from L1A or L0 only for major
+- **Complete major cycles only below L1C** (decision 11): stacks start from L1A or L0 only for major
   cycles that are complete, meaning the catalogue holds L0 of a later major cycle or a later global
   coverage in the same mission phase (section 4). Otherwise FH would change every few days as dates
   arrive. plan_only lists the major cycles left out.
@@ -292,7 +288,7 @@ serve every version in the same outDir.
    each type in BiomassAux, BiomassAuxIOC and BiomassAuxRest, following every page, and dedupe
    generations. Rank them with today's rule: the chosen baseline first, then files valid over the
    acquisition, then the newest. The acquisition is each L0 product's sensing times for AUX_INS and
-   AUX_PP1, and all of a stack's dates for AUX_PPS. Validity is a preference, as today (Q1, assumed): when
+   AUX_PP1, and all of a stack's dates for AUX_PPS. Validity is a preference, as today (decision 10): when
    the file chosen isn't valid over its dates, run.log and the report say so. Candidates are stored once
    per type in plan.json and referred to by id.
 7. **Frames of passes that start from L0** are estimated at planning: about 5 per nominal L0 product,
@@ -447,7 +443,7 @@ image, expecting the same statuses and identical L2A and L2B checksums.
   frames found, frames processed, frames dropped and why.
 - It lists every input id per step (RAW_0S, RAW_0M, AUX_ORB, AUX_ATT, AUX_TEC, AUX_INS and AUX_PP1 per L1
   run; AUX_PPS per stack; the L1A and L1C ids), the time of the catalogue search and a fingerprint of the
-  selected inputs, so two runs can be compared input by input (Q3, assumed). Every tie in the selection
+  selected inputs, so two runs can be compared input by input (decision 12). Every tie in the selection
   breaks the same way every time.
 - After each L1 and STA run, the job looks for BPS's warnings about the ellipsoid fallback and a missing
   FNF mask, and marks the product failed if one appears.
@@ -458,7 +454,7 @@ image, expecting the same statuses and identical L2A and L2B checksums.
 
 - Dockerfile as today, built for linux/amd64 only, environments from `locks/bps-<version>-linux-64.lock`.
 - scripts/lock.py: the three processors join PROCS; the 4.4.x environments also get
-  `bps-l1-framing-processor-libs 4.5.0` (Q4, assumed); platform linux-64 only. The solve pins today's
+  `bps-l1-framing-processor-libs 4.5.0` (decision 13); platform linux-64 only. The solve pins today's
   283 packages at their exact versions and builds and fails if it has to change one, and a lock diff lists
   any shared package whose URL changed.
 - versions.PROCESSORS gains L1F = bps_l1_framing_processor, L1 = bps_l1_processor and STA =
@@ -482,7 +478,8 @@ image, expecting the same statuses and identical L2A and L2B checksums.
 
 ### 6.11 Intellect service
 
-- A second service beside BPSmultiversion (Q5, assumed), so today's users aren't affected.
+- A second service beside BPSmultiversion (decision 14): users choose which one to run, and today's users
+  aren't affected.
 - intellect/Dockerfile: BASE_IMAGE=ghcr.io/joseph2207/bps-l0-l2b:<release>.
 - workflow.sh: same logic. The service form gains force_l0 and the new desired_output choices.
 - Resources: dem, gmf and iri join fnf, lcm and cal_ab in /home/worker/workDir, in the layout BPS expects.
@@ -498,7 +495,7 @@ image, expecting the same statuses and identical L2A and L2B checksums.
 ### 6.12 Testing
 
 - **Fixtures, before delivery 1:** recorded catalogue items for L0, L1A and the AUX types, including an
-  INTERFEROMETRIC item; small real AUX_INS, AUX_PP1 and AUX_PPS files in both formats (licence checked).
+  INTERFEROMETRIC item; small real AUX_INS, AUX_PP1 and AUX_PPS files in both formats.
   They come from the catalogue check cell, run by Joseph on MAAP.
 - **Unit tests, no network:** grouping with the swath in every key; L0 and L1A searches with the whole
   group re-query; the start levels for every desired_output, with and without force_l0, as a table-driven
@@ -553,8 +550,8 @@ Each delivery is one pull request to main with green CI, followed by a release J
   product sits only in an IOC collection.
 - Whether 4.4.x framing with the 4.5.0 libraries gives the same frames as ESA's 4.4.x processing: the
   calling code is identical, and delivery 1 compares frame ids and times with ESA's L1A.
-- Whether the catalogue holds AUX files that 4.4.x can read for recent dates (Q1). If not, 4.4.x runs from
-  L0 use the newest readable file outside its validity, with a warning.
+- Whether the catalogue holds AUX files that 4.4.x can read for recent dates. If not, 4.4.x runs from L0
+  use the newest readable file outside its validity, with a warning (decision 10).
 - What /home/worker/workDir/dem, gmf and iri contain on the service, and how podman and docker users get
   them: the job checks the folders BPS will open, not their coverage.
 - Real memory, disk and run times of L1 and stacking on MAAP; the forecasts guard against refusals, not
