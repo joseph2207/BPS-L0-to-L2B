@@ -1,7 +1,13 @@
 """Estimated L1 frames: slices of a RAW_0S footprint along its long axis."""
 import math
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from pathlib import Path
 
 from shapely.geometry import Polygon
+
+STATUS_RANK = {"NOMINAL": 0, "MERGED": 1, "PARTIAL": 2, "INCOMPLETE": 3}
+_FMT = "%Y-%m-%dT%H:%M:%S.%f"
 
 
 def slice_footprint(fp, f0: float, f1: float, start_end: str):
@@ -33,3 +39,68 @@ def estimate_frames(fp, duration_s: float, margin_s: float = 5.0) -> list:
     n = max(1, round((duration_s - 22) / 19))
     m = margin_s / duration_s
     return [slice_footprint(fp, i / n - m, (i + 1) / n + m, "south") for i in range(n)]
+
+
+def _utc(text: str) -> datetime:
+    return datetime.fromisoformat(text).replace(tzinfo=timezone.utc)
+
+
+def read_eof(path: Path) -> dict | None:
+    """The frame in a CPF_L1VFRA .EOF file written by BPS's framing; None when it is not a usable frame."""
+    try:
+        d = ET.parse(path).getroot().find("{*}Data_Block")
+        t = lambda tag: d.findtext(f"{{*}}{tag}").strip()
+        rec = {"frame": int(t("frame_id")), "status": t("frame_status"),
+               "start": t("frame_start_time").removeprefix("UTC="), "stop": t("frame_stop_time").removeprefix("UTC="),
+               "ops_start": float(t("ops_angle_start")), "file": Path(path).name}
+        _utc(rec["start"]), _utc(rec["stop"])
+    except (ET.ParseError, OSError, AttributeError, ValueError):
+        return None
+    return rec if rec["status"] in STATUS_RANK else None
+
+
+def one_record_per_frame(records: list[dict]) -> dict[tuple[str, int, int], dict]:
+    """Per (swath, frame, cycle) the best record: lowest status rank, then longest, then file name."""
+    dur = lambda r: (_utc(r["stop"]) - _utc(r["start"])).total_seconds()
+    best = {}
+    for r in records:
+        k = (r["swath"], r["frame"], r["cycle"])
+        key = (STATUS_RANK[r["status"]], -dur(r), r["file"])
+        if k not in best or key < best[k][0]:
+            best[k] = (key, r)
+    return {k: v[1] for k, v in best.items()}
+
+
+def ascending(ops_deg: float) -> bool:
+    return math.cos(math.radians(ops_deg)) > 0
+
+
+def frame_footprint(raw_fp, raw_start: datetime, raw_stop: datetime, rec: dict, margin_s: float = 5.0):
+    """The part of the RAW_0S footprint a frame file covers, widened by margin_s on both sides."""
+    span = (raw_stop - raw_start).total_seconds()
+    f0 = ((_utc(rec["start"]) - raw_start).total_seconds() - margin_s) / span
+    f1 = ((_utc(rec["stop"]) - raw_start).total_seconds() + margin_s) / span
+    return slice_footprint(raw_fp, f0, f1, "south" if ascending(rec["ops_start"]) else "north")
+
+
+def scs_footprint(product: Path):
+    """The sarImage footprint (lat lon pairs) of an SCS product's first annotation that has one, as a (lon, lat) Polygon."""
+    for f in sorted(Path(product, "annotation").glob("*.xml")):
+        try:
+            e = ET.parse(f).getroot().find(".//{*}sarImage/{*}footprint")
+        except ET.ParseError:
+            continue
+        if e is not None and e.text and e.text.split():
+            v = [float(x) for x in e.text.split()]
+            return Polygon(list(zip(v[1::2], v[0::2])))
+    return None
+
+
+def read_valid_time(raw0s: Path) -> tuple[str, str]:
+    """The validity of a RAW_0S product (ESA's JOBuilder uses it as the framing time of interest)."""
+    for f in sorted(Path(raw0s).glob("*.xml")):
+        p = ET.parse(f).getroot().find(".//{*}validTime/{*}TimePeriod")
+        if p is not None:
+            return tuple(datetime.fromisoformat(p.findtext(f"{{*}}{k}Position")).strftime(_FMT)
+                         for k in ("begin", "end"))
+    raise ValueError(f"no validTime in {raw0s}")

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Earth_Explorer_File xmlns="http://eop-cfi.esa.int/CFI" schemaVersion="1.0">
+  <Earth_Explorer_Header>
+    <Fixed_Header>
+      <File_Name>BIO_TEST_CPF_L1VFRA_20261027T235645_20261027T235706_01_E00001</File_Name>
+      <File_Description>L1 Virtual Frame</File_Description>
+      <Notes></Notes>
+      <Mission>BIOMASS</Mission>
+      <File_Class>TEST</File_Class>
+      <File_Type>CPF_L1VFRA</File_Type>
+      <Validity_Period>
+        <Validity_Start>UTC=2026-10-27T23:56:45</Validity_Start>
+        <Validity_Stop>UTC=2026-10-27T23:57:06</Validity_Stop>
+      </Validity_Period>
+      <File_Version>0001</File_Version>
+      <Source>
+        <System>PDGS</System>
+        <Creator>BPS_L1_FRAMING_PROCESSOR</Creator>
+        <Creator_Version>4.5.0</Creator_Version>
+        <Creation_Date>UTC=2026-12-20T10:00:00</Creation_Date>
+      </Source>
+    </Fixed_Header>
+    <Variable_Header></Variable_Header>
+  </Earth_Explorer_Header>
+  <Data_Block>
+    <source_L0S>BIO_S3_RAW__0S_20261027T235642_20261027T235836_T_G___M___T___01_E00001</source_L0S>
+    <source_L0M>BIO_RAW_____0M_20261027T235642_20261027T235836_T_G___M___T___01_E00001</source_L0M>
+    <source_AUX_ORB>BIO_TEST_AUX_ORB___20261027T000000_20261028T000000_01_E00001</source_AUX_ORB>
+    <frame_id>016</frame_id>
+    <frame_start_time>UTC=2026-10-27T23:56:45.123456</frame_start_time>
+    <frame_stop_time>UTC=2026-10-27T23:57:06.123456</frame_stop_time>
+    <frame_status>MERGED</frame_status>
+    <ops_angle_start unit="deg">170.5</ops_angle_start>
+    <ops_angle_stop unit="deg">173.2</ops_angle_stop>
+  </Data_Block>
+</Earth_Explorer_File>
