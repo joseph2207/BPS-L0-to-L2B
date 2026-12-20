@@ -134,3 +134,23 @@ def test_resources_aux_product_valid_latest(tmp_path):
         (cal / n).mkdir(parents=True)
     (cal / "BIO_AUX_CAL_AB_20240101T000000_20250101T000000_AFRS03.zip").write_bytes(b"zip")  # not unzipped
     assert find_resources("AGB", [tmp_path])["CAL_AB"] == cal / CAL_AB  # valid until 2023, the other 2022
+
+
+def test_find_resources_for_l1(tmp_path):
+    (tmp_path / "dem").mkdir()
+    (tmp_path / "GMF").mkdir()
+    assert find_resources("L1", [tmp_path / "none", tmp_path]) == {"DEM": tmp_path / "dem", "GMF": tmp_path / "GMF"}
+    assert find_resources("L1", [tmp_path / "none"]) == {}
+
+
+def test_find_resources_for_l1_prefers_the_root_with_a_dem(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d in ("a/gmf", "b/DEM", "b/iri"):
+        (tmp_path / d).mkdir(parents=True)
+    assert find_resources("L1", [a, b]) == {"DEM": b / "DEM", "IRI": b / "iri"}
+
+
+def test_l1_memory_has_the_20_gb_floor_and_no_warning_above_it():
+    assert check_memory("L1", 21) == []
+    with pytest.raises(PreflightError):
+        check_memory("L1", 10)

@@ -6,11 +6,31 @@ import re
 from pathlib import Path
 
 
+L1_RESOURCES = ("DEM", "GMF", "IRI")
+
+
 class PreflightError(Exception):
     pass
 
 
+def _l1_resources(roots):
+    """DEM, GMF and IRI of the first root with a DEM folder, else of the first root with any of them."""
+    first = {}
+    for root in roots:
+        try:
+            dirs = {p.name.upper(): p for p in Path(root).iterdir() if p.is_dir() and p.name.upper() in L1_RESOURCES}
+        except OSError:
+            continue
+        if "DEM" in dirs:
+            return dirs
+        if dirs and not first:
+            first = dirs
+    return first
+
+
 def find_resources(kind, roots):
+    if kind == "L1":
+        return _l1_resources(roots)
     names = ["FNF", "LCM", "CAL_AB"] if kind == "AGB" else ["FNF"]
     for root in roots:
         try:  # names in any case: Intellect keeps them in the work folder as fnf, lcm, cal_ab
@@ -86,6 +106,8 @@ def check_memory(kind, gb):
             f"Docker has only {gb:.1f} GB of memory; BPS needs at least 20 GB.\n"
             "Mac: Docker Desktop > Settings > Resources > Memory.\n"
             "Windows: set memory= in %UserProfile%\\.wslconfig, then run: wsl --shutdown")
+    if kind == "L1":
+        return []
     ref = 64 if kind == "AGB" else 30
     if gb < ref * SLACK:
         return [f"Memory is {gb:.1f} GB; {ref} GB is recommended for {kind}. The run continues."]
