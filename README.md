@@ -175,13 +175,13 @@ Good to know:
 
 ## L1 from L0
 
-With `desired_output=L1` the run finds every pass over your area, downloads the L0 (RAW_0S and RAW_0M) and the AUX files it needs (AUX_ORB, AUX_ATT, AUX_TEC, AUX_INS and AUX_PP1), and works pass by pass: framing, choosing the frames that touch your area, and BPS L1 for each frame and date. It delivers three products per frame and date: `SCS__1S`, `SCS__1M` and `DGM__1S`.
+With `desired_output=L1` the run finds every pass over your area, downloads the L0 (RAW_0S and RAW_0M) and the AUX files it needs (AUX_ORB, AUX_ATT, AUX_TEC, AUX_INS and AUX_PP1), and works pass by pass: framing, choosing the frames that touch your area, and BPS L1 for each frame and date. It delivers three products per frame and date: `<swath>_SCS__1S`, `<swath>_SCS__1M` and `<swath>_DGM__1S` (for example `S3_SCS__1S`).
 
 - The run needs the `DEM`, `GMF` and `IRI` folders (see "What you need"). It checks them, and the AUX files, at the start, before it downloads any L0.
 - A frame is first chosen on an estimated footprint. After L1, its real footprint decides: if every real footprint misses your area, its products are deleted and not delivered, and the report lists the frame under the pass's dropped frames. That is not a failure.
 - If framing finds no frame in an L0 product, the report says `framing found no frame in this L0 product` and the pass goes on.
-- If BPS L1 ends without an SCS__1S, the unit fails with `BPS finished without S3_SCS__1S.`
-- The run is safe to stop and start again: finished passes and units are skipped. If the catalogue changed meanwhile (for example a newer AUX_PP1 is chosen), only the L1 runs whose inputs changed run again.
+- If BPS L1 ends without an `<swath>_SCS__1S`, the unit fails with `BPS finished without <swath>_SCS__1S.` (for example `S3_SCS__1S`).
+- The run is safe to stop and start again: finished passes and units are skipped. If the catalogue changed meanwhile (for example a newer AUX_PP1 is chosen), a rerun picks that up only with `refresh_plan=true` (otherwise it reuses the saved plan), and then only the L1 runs whose inputs changed run again. A pass with a failed unit keeps its L0 on disk until a rerun finishes it, so plan the disk for that.
 - Everything goes under `outDir/v<version>/`, and a result made by another BPS version or tag is never reused.
 
 ## Check before you commit to a long run
@@ -334,7 +334,7 @@ On ESA MAAP Processing (Insula Intellect) the image runs as a processing service
 `global_coverage` is a string input, like `baseline`, so the job gets exactly what the user typed (a number input could arrive as `1.0`, which is not accepted).
 
 4. Add two outputs, both with the format "Any other format": `products` (one zip per product: L1, or L2B) and `report` (one zip, `BPS_report_<UTC date and time>.zip`, with `run_report.json`, `plan.json`, `run.log` and the BPS logs).
-5. Under **Required resources**, set Memory and Storage. Both are set once for the service and apply to every job. Memory: 20 GB is the minimum for every job (L1 included); 64 GB covers FH, FD and AGB; with 32 GB, FH and FD run normally and an AGB job runs with a low-memory warning. Storage must hold the disk needed that a `plan_only=true` job reports in `run.log` (it is there even when that job stops because the disk is too small), plus room for the products, which stay in the work folder and are zipped once more at the end of the job. Size it for the largest area your users will process.
+5. Under **Required resources**, set Memory and Storage. Both are set once for the service and apply to every job. Memory: 20 GB is the minimum for every job (L1 included); 64 GB covers FH, FD and AGB; with 32 GB, FH and FD run normally and an AGB job runs with a low-memory warning. Storage must hold the disk needed that a `plan_only=true` job reports in `run.log` (it is there even when that job stops because the disk is too small), plus room for the products. L1 products are zipped one by one as they are made and their folders deleted. BPS's working folder for every job (L1, FH, FD and AGB) is `<workDir>/work`, so Storage must hold it too. A pass with a failed unit keeps its L0 on disk until a rerun finishes it. Size it for the largest area your users will process.
 6. The BPS resource folders must be in the job's work folder. For L1: `/home/worker/workDir/dem`, `gmf` and `iri` (the DEM as `dem/<copernicus or srtm>/<version>`). For FH, FD and AGB: `/home/worker/workDir/fnf`, and for AGB also `lcm` and `cal_ab`, each with its unzipped AUX product folder inside (`lcm/BIO_AUX_L2_LCM_...`, `cal_ab/BIO_AUX_CAL_AB_...`). Upper or lower case both work. `run.log` lists the folders the job used.
 7. In `intellect/Dockerfile` set `ARG BASE_IMAGE=ghcr.io/joseph2207/bps-l0-l2b:<release>` to the release you want (`latest` is the default).
 8. Click **Build**. It downloads the published image, so it takes a minute or two. If it stops because it cannot download `ghcr.io/joseph2207/bps-l0-l2b`, the Intellect builder cannot reach GitHub's registry: contact the maintainer.
