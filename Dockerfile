@@ -10,7 +10,7 @@ COPY locks /opt/bps/locks
 # (only for builds behind a TLS-intercepting proxy; CI does not pass it).
 RUN --mount=type=secret,id=ca,required=false \
     set -eu; \
-    case "$TARGETARCH" in amd64) P=linux-64;; arm64) P=linux-aarch64;; *) echo "unsupported arch $TARGETARCH" >&2; exit 1;; esac; \
+    case "$TARGETARCH" in amd64) P=linux-64;; *) echo "BPS L1 processors exist only for linux/amd64: build with --platform linux/amd64" >&2; exit 1;; esac; \
     [ -f /run/secrets/ca ] && export MAMBA_SSL_VERIFY=/run/secrets/ca; \
     export MAMBA_ROOT_PREFIX=/opt/conda; \
     for e in orchestrator bps-4.4.2 bps-4.4.3 bps-4.4.4 bps-4.4.5 bps-4.5.0; do \
@@ -23,7 +23,8 @@ ARG IMAGE_TAG=dev
 ARG COMMIT=unknown
 RUN PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/bps /opt/conda/envs/orchestrator/bin/python -m bpsrun.buildcheck \
     --envs-root /opt/conda/envs --locks /opt/bps/locks --out /opt/bps/versions.json \
-    --image-tag "$IMAGE_TAG" --commit "$COMMIT"
+    --image-tag "$IMAGE_TAG" --commit "$COMMIT" \
+    --image-name ghcr.io/joseph2207/bps-l0-l2b
 
 RUN useradd -u 1000 -m worker && mkdir -p /home/worker/workDir /home/worker/resources \
     && chown worker:worker /home/worker/workDir /home/worker/resources
@@ -39,7 +40,9 @@ ENV PYTHONPATH=/opt/bps \
     WPS_PROPS=/home/worker/workDir/WPS-INPUT.properties
 
 ARG BUILD_DATE=unknown
-LABEL org.opencontainers.image.source="https://github.com/joseph2207/BPS-multi-versions" \
+LABEL org.opencontainers.image.title="BPS L0 to L2B" \
+      org.opencontainers.image.description="ESA Biomass Processing Suite from L0 to L2B with a user-chosen BPS version (linux/amd64)" \
+      org.opencontainers.image.source="https://github.com/joseph2207/BPS-L0-to-L2B" \
       bps.versions="4.4.2,4.4.3,4.4.4,4.4.5,4.5.0" \
       org.opencontainers.image.created="$BUILD_DATE" \
       org.opencontainers.image.revision="$COMMIT"

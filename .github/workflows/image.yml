@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
-  IMAGE: ghcr.io/joseph2207/bps-multiversion
+  IMAGE: ghcr.io/joseph2207/bps-l0-l2b
 
 jobs:
   test:
@@ -23,9 +23,11 @@ jobs:
       matrix:
         include:
           - {runner: ubuntu-latest, platform: linux/amd64, arch: amd64}
-          - {runner: ubuntu-24.04-arm, platform: linux/arm64, arch: arm64}
     name: test (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
     env:
       HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
@@ -70,74 +72,49 @@ jobs:
           echo "$out"
           for v in 4.4.2 4.4.3 4.4.4 4.4.5 4.5.0; do echo "$out" | grep -q "^$v " || { echo "missing $v"; exit 1; }; done
           [ "$(echo "$out" | grep -cE '^[0-9]+\.[0-9]+\.[0-9]+ ')" = 5 ]
+      - name: Seven processors per version
+        run: |
+          docker run --rm --entrypoint /opt/conda/envs/orchestrator/bin/python bpsmv:ci -c '
+          import json
+          d = json.load(open("/opt/bps/versions.json"))
+          d = d.get("versions", d)
+          items = d.items() if isinstance(d, dict) else [(v["version"], v) for v in d]
+          got = {v: len(e["processors"]) for v, e in items}
+          print(got)
+          assert sorted(got) == ["4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.5.0"] and set(got.values()) == {7}'
       - name: Intellect service image
         # inputs only in FSTEP-WPS-INPUT.properties, resources in workDir/fnf, as on ESA MAAP Processing.
-        # The run stops at the memory check (16 GB runners) or at the token exchange, after the inputs file
+        # Run for FH and for L1. The run stops at the memory check (16 GB runners) or at the token exchange, after the inputs file
         # and the resources were found. The job must still end with exit code 0, since the platform saves
         # the outputs only then, and outDir/report must hold one zip, with run.log inside.
         # The extra argument stands for one the platform might add: the job must ignore it.
         run: |
           docker buildx build --builder default --load --build-arg BASE_IMAGE=bpsmv:ci -t bpsmv:intellect intellect
-          w=$(mktemp -d)
-          o=$(mktemp)
-          mkdir "$w/fnf"
-          printf '%s\n' 'aoi="POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))"' \
-            bps_version=4.4.5 mission_phase=INTERFEROMETRIC desired_output=FH token=not-a-real-token \
-            baseline=02 global_coverage=1 > "$w/FSTEP-WPS-INPUT.properties"
-          set +e
-          docker run --rm -v "$w:/home/worker/workDir" bpsmv:intellect ignored-argument > "$o" 2>&1
-          code=$?
-          set -e
-          cat "$o"
-          [ "$code" = 0 ] || { echo "expected exit code 0, got $code"; exit 1; }
-          if grep -qE "No input file found|Resource folders not found|Unknown command" "$o"; then exit 1; fi
-          z=$(echo "$w"/outDir/report/BPS_report_*.zip)
-          test -s "$z" && [ "$(ls -A "$w/outDir/report" | wc -l)" = 1 ]
-          python3 -m zipfile -l "$z" | grep -q "/run.log"
-          test ! -e "$w/WPS-INPUT.properties"
-
-  publish:
-    needs: test
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    runs-on: ubuntu-latest
-    env:
-      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Free disk space
+          for out in FH L1; do
+            w=$(mktemp -d)
+            o=$(mktemp)
+            mkdir "$w/fnf"
+            printf '%s\n' 'aoi="POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))"' \
+              bps_version=4.4.5 mission_phase=INTERFEROMETRIC desired_output=$out token=not-a-real-token \
+              baseline=02 global_coverage=1 > "$w/FSTEP-WPS-INPUT.properties"
+            set +e
+            docker run --rm -v "$w:/home/worker/workDir" bpsmv:intellect ignored-argument > "$o" 2>&1
+            code=$?
+            set -e
+            cat "$o"
+            [ "$code" = 0 ] || { echo "$out: expected exit code 0, got $code"; exit 1; }
+            if grep -qE "No input file found|Resource folders not found|Unknown command" "$o"; then exit 1; fi
+            z=$(echo "$w"/outDir/report/BPS_report_*.zip)
+            test -s "$z" && [ "$(ls -A "$w/outDir/report" | wc -l)" = 1 ]
+            python3 -m zipfile -l "$z" | grep -q "/run.log"
+            test ! -e "$w/WPS-INPUT.properties"
+          done
+      - name: Publish the tested image
+        if: github.ref_type == 'tag'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - if: github.ref_type == 'tag'
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-      - uses: actions/checkout@v7
-      - id: meta
-        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-      - name: Log in to Docker Hub (avoids pull rate limits)
-        if: env.HAS_DOCKERHUB == 'true'
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USER }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: |
-            ${{ env.IMAGE }}:${{ github.ref_name }}
-            ${{ env.IMAGE }}:latest
-          build-args: |
-            IMAGE_TAG=${{ github.ref_name }}
-            COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ steps.meta.outputs.date }}
-          cache-from: |
-            type=gha,scope=amd64
-            type=gha,scope=arm64
+          docker tag bpsmv:ci "$IMAGE:$GITHUB_REF_NAME"
+          docker tag bpsmv:ci "$IMAGE:latest"
+          docker push "$IMAGE:$GITHUB_REF_NAME"
+          docker push "$IMAGE:latest"
