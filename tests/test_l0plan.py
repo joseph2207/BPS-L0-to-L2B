@@ -194,3 +194,123 @@ def test_a_later_l0_must_be_a_full_period_after_the_newest_start():
     l0s = complete(1, 2, 3, **dec)
     early = item(level_id(ptype="RAW__0M", start="20270108T050000", stop="20270108T050500", track=99, frame=None))
     assert passes(l0s + [early], later=False)["passes"] == {}
+
+
+# --- the L1 plan (Task 9)
+import json  # noqa: E402
+
+import pytest  # noqa: E402
+
+from bpsrun import l0plan  # noqa: E402
+from bpsrun.config import Config  # noqa: E402
+from bpsrun.frames import estimate_frames  # noqa: E402
+from bpsrun.l0plan import build_l1_plan, check_l1_limits, format_l1_plan, remaining_l1_gb  # noqa: E402
+from bpsrun.plan import PlanError  # noqa: E402
+from bpsrun.versions import tag_for  # noqa: E402
+
+
+def l1_catalogue(l0, later=True, ins=True, pp1=True):
+    cat = catalogue(l0, later)
+    cat.items["BiomassAux"] += [item(aux_id(t, "20260101T000000", "20991231T235959", created=c))
+                                for t, ok in (("AUX_INS___", ins), ("AUX_PP1___", pp1)) if ok
+                                for c in ("E005HC", "E005HD")]
+    return cat
+
+
+def l1_cfg(**kw):
+    base = dict(aoi=AOI, bps_version="4.5.0", mission_phase="TOMOGRAPHIC", desired_output="L1", token="SECRET123",
+                baseline="01", global_coverage=1)
+    return Config(**{**base, **kw})
+
+
+def l1_plan(l0=None, **kw):
+    return build_l1_plan(l1_cfg(), search=l1_catalogue(complete(1, 2, 3) if l0 is None else l0, **kw).search)
+
+
+def test_l1_plan_counts_runs_over_the_aoi():
+    p = l1_plan()
+    n = sum(f.intersects(AOI) for f in estimate_frames(FOOT, 117))
+    assert 0 < n < 5
+    assert p["estimates"]["raw0s"] == 3 and p["estimates"]["l1_runs"] == 3 * n
+    e = p["passes"][PID]["cycles"][0]
+    assert (e["est_frames"], e["est_runs"]) == (5, n)
+    assert set(p["aux_candidates"]) == {"AUX_INS___", "AUX_PP1___"}
+    assert len(p["aux_candidates"]["AUX_INS___"]) == 2  # every creation, not only the newest
+    lo, hi = p["estimates"]["hours"]
+    assert 0 < lo < hi and p["estimates"]["disk_gb"] > 5 and p["schema"] == 3
+    json.dumps(p)
+
+
+def test_download_counts_shared_products_once():
+    p = l1_plan()
+    ids = {x["id"] for e in p["passes"][PID]["cycles"] for k in ("raw0s", "raw0m", "orb", "att") for x in [e[k]]}
+    assert len(ids) == 12
+    # sizes in the test items are 1 byte, so only the AUX_INS and AUX_PP1 allowance is of a visible size
+    assert p["estimates"]["download_gb"] < 0.01
+
+
+def test_plan_only_starts_with_the_summary():
+    text = format_l1_plan(l1_plan())
+    assert text.splitlines()[0].startswith("L1 from L0: 1 passes, 3 L0 products, about ")
+    assert "To download:" in text and "Disk needed:" in text and "Time: about" in text
+    assert PID in text
+
+
+def test_no_l0_gives_a_plain_message():
+    with pytest.raises(PlanError) as e:
+        l1_plan([])
+    assert str(e.value) == "No TOMOGRAPHIC L0 found for global_coverage 1 over the area of interest."
+
+
+def test_only_incomplete_groups_are_named():
+    with pytest.raises(PlanError, match=r"\(major cycles still being acquired: S3_G01_M05_T030\)$"):
+        l1_plan(complete(1, 2), later=False)
+
+
+def test_a_type_without_aux_candidates_is_an_error():
+    with pytest.raises(PlanError, match="AUX_PP1___"):
+        l1_plan(pp1=False)
+
+
+def done_marker(p, out, version="4.5.0", **over):
+    ids = sorted(x["id"] for e in p["passes"][PID]["cycles"] for k in ("raw0s", "raw0m", "orb", "att") for x in [e[k]])
+    ids += sorted(t["id"] for e in p["passes"][PID]["cycles"] for t in e["tec"])
+    m = {"inputs": sorted(set(ids)), "aux": {}, "version": version, "tag": tag_for(version), "results": [], "info": {}}
+    d = out / f"v{version}" / "L1"
+    d.mkdir(parents=True)
+    (d / f".pass_{PID}.complete").write_text(json.dumps(m | over))
+
+
+def test_remaining_counts_a_pass_only_without_a_matching_marker(tmp_path):
+    p = l1_plan()
+    full = remaining_l1_gb(p, tmp_path, "4.5.0")
+    assert full > 0
+    done_marker(p, tmp_path)
+    assert remaining_l1_gb(p, tmp_path, "4.5.0") == 0
+    assert remaining_l1_gb(p, tmp_path, "4.4.4") == full  # another version's folder
+
+
+def test_a_marker_of_another_tag_or_inputs_counts_as_not_done(tmp_path):
+    p = l1_plan()
+    full = remaining_l1_gb(p, tmp_path, "4.5.0")
+    done_marker(p, tmp_path, tag="04.44")
+    assert remaining_l1_gb(p, tmp_path, "4.5.0") == full
+    (tmp_path / "v4.5.0" / "L1" / f".pass_{PID}.complete").write_text("{torn")
+    assert remaining_l1_gb(p, tmp_path, "4.5.0") == full
+
+
+def test_l1_limits_refuse_downloads_above_the_maximum(tmp_path):
+    p = l1_plan()
+    p["estimates"]["download_gb"] = 5
+    for e in p["passes"][PID]["cycles"]:
+        e["raw0s"]["size"] = 1e9
+    with pytest.raises(PlanError, match="max_download_gb=1"):
+        check_l1_limits(p, l1_cfg(max_download_gb=1), tmp_path / "in", tmp_path / "out")
+    check_l1_limits(p, l1_cfg(), tmp_path / "in", tmp_path / "out")
+
+
+def test_l1_limits_refuse_a_full_disk(tmp_path):
+    p = l1_plan()
+    p["estimates"]["disk_gb"] = 1e9
+    with pytest.raises(PlanError, match="Not enough disk space"):
+        check_l1_limits(p, l1_cfg(), tmp_path, tmp_path)

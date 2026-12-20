@@ -1,11 +1,18 @@
 """L0 passes over the area: one RAW_0S per cycle with its RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC."""
 import functools
-from datetime import datetime, time, timedelta
+import json
+import shutil
+from datetime import datetime, time, timedelta, timezone
 from operator import itemgetter
+from pathlib import Path
 
+from shapely import wkt
 from shapely.geometry import shape
 
 from bpsrun import catalogue, tiles as T
+from bpsrun.frames import estimate_frames
+from bpsrun.plan import SCHEMA, PlanError, inputs_hash
+from bpsrun.versions import tag_for
 
 PHASE_LETTER = {"TOMOGRAPHIC": "T", "INTERFEROMETRIC": "I"}
 NOMINAL_CYCLES = {"TOMOGRAPHIC": 7, "INTERFEROMETRIC": 3}
@@ -15,6 +22,10 @@ RAW0M_MARGIN_S = 20
 AUX_MARGIN_S = 10
 L0 = "BiomassLevel0"
 MIDNIGHT, LAST_SECOND = time(0, 0, 0), time(23, 59, 59)
+# GB per product when the catalogue gives no size (SCS and DGM are estimates until the first MAAP run)
+SIZE_GB = {"RAW__0S": 1.69, "RAW__0M": 0.026, "AUX": 0.001, "SCS__1S": 0.5, "SCS__1M": 0.05, "DGM__1S": 0.15}
+L1_RUN_S = (263, 400)  # seconds per L1 run, fast and slow
+MBPS = (30, 10)        # download speed, fast and slow
 _group = itemgetter("swath", "gc", "mc", "track", "frame")
 
 
@@ -157,3 +168,101 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
             passes[pid] = {"swath": sw, "coverage": gc, "major": mc, "track": tr, "cycles": entries}
     return {"passes": passes, "left_out": left_out, "incomplete": incomplete, "dropped_ids": sorted(dropped),
             "warnings": warnings}
+
+
+def _gb(p, kind) -> float:
+    return p["size"] / 1e9 if p.get("size") is not None else SIZE_GB[kind]
+
+
+def _l0_products(entries) -> dict:
+    """id -> GB of the distinct RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC of these entries."""
+    out = {}
+    for e in entries:
+        for k, kind in (("raw0s", "RAW__0S"), ("raw0m", "RAW__0M")):
+            out[e[k]["id"]] = _gb(e[k], kind)
+        for p in (e["orb"], e["att"], *e["tec"]):
+            out[p["id"]] = _gb(p, "AUX")
+    return out
+
+
+def _slice_s(e) -> float:
+    return (catalogue._utc(e["raw0s"]["end"]) - catalogue._utc(e["raw0s"]["start"])).total_seconds()
+
+
+def build_l1_plan(cfg, search=catalogue.search) -> dict:
+    found = find_passes(cfg.aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search)
+    if not found["passes"]:
+        msg = f"No {cfg.mission_phase} L0 found for global_coverage {cfg.global_coverage} over the area of interest."
+        if found["incomplete"]:
+            msg += " (major cycles still being acquired: " + ", ".join(sorted({i["pass"] for i in found["incomplete"]})) + ")"
+        raise PlanError(msg)
+    cands = {t: catalogue.aux_items(t, search=search, newest_only=False) for t in ("AUX_INS___", "AUX_PP1___")}
+    if empty := [t for t, c in cands.items() if not c]:
+        raise PlanError(f"No {' or '.join(empty)} found in the catalogue.")
+    for ps in found["passes"].values():
+        for e in ps["cycles"]:
+            slices = estimate_frames(wkt.loads(e["footprint_wkt"]), _slice_s(e))
+            e["est_frames"], e["est_runs"] = len(slices), sum(f.intersects(cfg.aoi) for f in slices)
+    entries = [e for ps in found["passes"].values() for e in ps["cycles"]]
+    runs = sum(e["est_runs"] for e in entries)
+    # a product shared by several entries is downloaded once
+    gb = sum(_l0_products(entries).values()) + 2 * SIZE_GB["AUX"]
+    biggest = max(sum(_l0_products(ps["cycles"]).values()) for ps in found["passes"].values())
+    disk = 2 * biggest + runs * (SIZE_GB["SCS__1S"] + SIZE_GB["SCS__1M"] + SIZE_GB["DGM__1S"]) + 5
+    return {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
+            "searched_at": datetime.now(timezone.utc).isoformat(), **found, "aux_candidates": cands,
+            "estimates": {"raw0s": len({e["raw0s"]["id"] for e in entries}), "l1_runs": runs,
+                          "download_gb": gb, "disk_gb": disk,
+                          "hours": [(runs * L1_RUN_S[i] + gb * 1000 / MBPS[i]) / 3600 for i in (0, 1)]}}
+
+
+def format_l1_plan(plan) -> str:
+    est = plan["estimates"]
+    L = [f"L1 from L0: {len(plan['passes'])} passes, {est['raw0s']} L0 products, about {est['l1_runs']} L1 runs "
+         "(frames over the area x dates, estimated)",
+         f"To download: {est['download_gb']:.1f} GB", f"Disk needed: {est['disk_gb']:.1f} GB",
+         f"Time: about {est['hours'][0]:.1f} to {est['hours'][1]:.1f} hours"]
+    for pid, ps in plan["passes"].items():
+        L.append(f"Pass {pid}: " + ", ".join(e["raw0s"]["id"] for e in ps["cycles"]))
+    if plan["left_out"]:
+        L.append("Left out:")
+        L += [f"  {x['pass']} L0 frame {x['l0_frame']} C{x['cycle']:02d}: {x['reason']}" for x in plan["left_out"]]
+    if plan["incomplete"]:
+        L.append("Major cycles still being acquired:")
+        L += [f"  {x['pass']} L0 frame {x['l0_frame']}: cycles {x['cycles']}, newest {x['newest']}"
+              for x in plan["incomplete"]]
+    if plan["dropped_ids"]:
+        L.append(f"Ids not understood ({len(plan['dropped_ids'])}): " + ", ".join(plan["dropped_ids"]))
+    L += [f"Warning: {w}" for w in plan["warnings"]]
+    return "\n".join(L)
+
+
+def _done(out_dir: Path, version: str, pid: str, entries) -> bool:
+    """True when the pass's marker (written by the L1 run) matches these inputs, this version and its tag."""
+    try:
+        m = json.loads((Path(out_dir) / f"v{version}" / "L1" / f".pass_{pid}.complete").read_text())
+    except (OSError, ValueError):
+        return False
+    ids = sorted(_l0_products(entries))
+    return isinstance(m, dict) and m.get("inputs") == ids and m.get("version") == version and m.get("tag") == tag_for(version)
+
+
+def remaining_l1_gb(plan, out_dir: Path, version: str) -> float:
+    return sum(sum(_l0_products(ps["cycles"]).values()) for pid, ps in plan["passes"].items()
+               if not _done(out_dir, version, pid, ps["cycles"]))
+
+
+def check_l1_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
+    rem = remaining_l1_gb(plan, out_dir, cfg.bps_version)
+    if rem > cfg.max_download_gb:
+        raise PlanError(f"The run needs to download {rem:.1f} GB, more than "
+                        f"max_download_gb={cfg.max_download_gb:g}. Raise max_download_gb "
+                        "or choose a smaller area.")
+    need = plan["estimates"]["disk_gb"]
+    probe = Path(in_dir)
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    free = shutil.disk_usage(probe).free / 1e9
+    if free < need:
+        raise PlanError(f"Not enough disk space: {need:.1f} GB needed, "
+                        f"{free:.1f} GB free on the input folder.")

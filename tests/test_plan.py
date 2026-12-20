@@ -49,7 +49,7 @@ def test_fh_targets_are_aoi_tiles():
         ("N10E020", "tile", ["STK_AB"]), ("N10E021", "tile", ["STK_AB"])]
     assert p["aoi_tiles"] == ["N10E020", "N10E021"]
     assert set(p["stacks"]["STK_AB"]) == {"swath", "products", "footprint_wkt", "prev_fd"}
-    assert p["download_gb"] > 0 and p["schema"] == 2
+    assert p["download_gb"] > 0 and p["schema"] == 3
 
 
 def test_agb_targets_are_blocks():
@@ -95,7 +95,7 @@ def test_plan_without_aux_candidates_is_rebuilt(tmp_path):
     del old["aux_candidates"]
     f.write_text(json.dumps({**old, "schema": 1}))
     p, reused = P.load_or_build(c, tmp_path, fake_search)
-    assert not reused and p["schema"] == 2 and "aux_candidates" in p
+    assert not reused and p["schema"] == 3 and "aux_candidates" in p
 
 
 def test_fd_previous():
@@ -188,3 +188,31 @@ def test_reuse_applies_current_keep_l1c(tmp_path, monkeypatch):
         else:
             with pytest.raises(PlanError, match="GB free"):
                 P.check_limits(p2, cc, tmp_path, tmp_path)
+
+
+# --- L1 plans in load_or_build
+def l1_search():
+    from tests.test_l0plan import complete, l1_catalogue
+    return l1_catalogue(complete(1, 2, 3)).search
+
+
+def l1_config(**kw):
+    from tests.test_l0plan import l1_cfg
+    return l1_cfg(**kw)
+
+
+def test_one_plan_serves_every_version(tmp_path):
+    s = l1_search()
+    a, reused = P.load_or_build(l1_config(bps_version="4.4.4"), tmp_path, s)
+    b, reused2 = P.load_or_build(l1_config(bps_version="4.5.0"), tmp_path, s)
+    assert (reused, reused2) == (False, True) and b["inputs_hash"] == a["inputs_hash"]
+    assert b["inputs"]["bps_version"] == "4.5.0"
+
+
+def test_plans_of_schema_2_are_rebuilt(tmp_path):
+    s = l1_search()
+    plan, _ = P.load_or_build(l1_config(), tmp_path, s)
+    P._write(tmp_path / "plan.json", plan | {"schema": 2})
+    new, reused = P.load_or_build(l1_config(), tmp_path, s)
+    assert reused is False and new["schema"] == 3
+    assert "L1 from L0" in P.format_plan(new)
