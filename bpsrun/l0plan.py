@@ -94,7 +94,7 @@ def match_tec(raw: dict, files: list[dict], baseline: str) -> list[dict]:
 def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.search) -> dict:
     """The L0 groups (swath, global coverage, major cycle, track, L0 frame) over the AOI whose major cycle is
     complete, by pass, each cycle with its RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC (spec 6.3 steps 1, 4, 5)."""
-    letter, dropped = PHASE_LETTER[phase], set()
+    letter, dropped, left_out = PHASE_LETTER[phase], set(), []
 
     def l0_records(cql, **kw):
         """parse_id dicts, with "id" and "item", of the L0 items of the phase; unparsable ids go to dropped."""
@@ -105,8 +105,15 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
             except ValueError:
                 dropped.add(it["id"])
                 continue
-            if r["phase"] == letter:
-                out.append(r | {"id": it["id"], "item": it})
+            if r["phase"] != letter:
+                continue
+            if r["ptype"] == "RAW__0S" and not it.get("geometry"):
+                row = {"pass": pass_id(r["swath"], r["gc"], r["mc"], r["track"]), "l0_frame": r["frame"],
+                       "cycle": r["cycle"], "reason": "no footprint in the catalogue"}
+                if row not in left_out:
+                    left_out.append(row)
+                continue
+            out.append(r | {"id": it["id"], "item": it})
         return out
 
     tiles, warnings = T.aoi_tiles(aoi)
@@ -114,7 +121,7 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
             for r in l0_records(catalogue.l0_filter(sw, coverage), bbox=T.tile_box(t).bounds)
             if shape(r["item"]["geometry"]).intersects(aoi)]
     l0_after = functools.cache(lambda t: catalogue.any_l0_after(t, search=search))
-    kept, left_out, incomplete = {}, [], []
+    kept, incomplete = {}, []
     for key in sorted({_group(r) for r in hits}):
         sw, gc, mc, tr, fr = key
         pid = pass_id(sw, gc, mc, tr)

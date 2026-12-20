@@ -167,6 +167,16 @@ def test_unparsable_ids_are_counted():
     assert cycles(out) == [1]
 
 
+def test_an_item_without_geometry_is_left_out_not_a_crash():
+    # the group search has no bbox, so it also brings back the cycle whose catalogue item has no footprint
+    bare = raw0s(2, frame=4)
+    bare["geometry"] = None
+    out = passes(complete(1) + [bare, raw0m(2)])
+    assert cycles(out) == [1]
+    assert out["left_out"] == [{"pass": PID, "l0_frame": 4, "cycle": 2, "reason": "no footprint in the catalogue"}]
+    assert passes([bare, raw0m(2)])["passes"] == {}  # in a bbox search too
+
+
 def test_footprint_missing_the_aoi_is_not_a_hit():
     out = passes(complete(1, geometry=box(-79.9, 6.0, -79.75, 13.0)))  # in the AOI's tile, beside the AOI
     assert out["passes"] == {} and out["incomplete"] == []
