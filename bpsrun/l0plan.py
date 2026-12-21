@@ -159,15 +159,15 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
     passes = {}
     for (sw, gc, mc, tr), raws in sorted(kept.items()):
         pid = pass_id(sw, gc, mc, tr)
-        lo, hi = min(r["start"] for r in raws), max(r["stop"] for r in raws)
-        hour, day = timedelta(hours=1), timedelta(days=1)
-        raw0ms = l0_records(catalogue.l0_filter(sw, coverage, mc, tr, ptype="RAW__0M"),
-                            datetime=catalogue.stac_range(lo - hour, hi + hour))
+        lo, hi, day = min(r["start"] for r in raws), max(r["stop"] for r in raws), timedelta(days=1)
         orbs, atts, tecs = (catalogue.aux_items(t, search=search,
                                                 datetime=catalogue.stac_range(lo - day, hi + day))
                             for t in ("AUX_ORB___", "AUX_ATT___", "AUX_TEC___"))
         entries = []
         for r in sorted(raws, key=itemgetter("frame", "cycle")):
+            # by type and the RAW_0S's times only, as ESA's scripts: a datatake runs on into the next track, and
+            # the catalogue may give its RAW_0M either track
+            raw0ms = l0_records(f"product:type='{sw}_RAW__0M'", datetime=catalogue.stac_range(r["start"], r["stop"]))
             m, orb, att = (match_raw0m(r, raw0ms), match_covering(r, orbs, r["baseline"]),
                            match_covering(r, atts, r["baseline"]))
             if missing := [why for why, x in (("no RAW_0M", m), ("no AUX_ORB", orb), ("no AUX_ATT", att)) if x is None]:

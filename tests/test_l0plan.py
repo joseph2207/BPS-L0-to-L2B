@@ -139,6 +139,20 @@ def test_aux_times_come_from_the_ids_not_the_catalogue():
             assert match_covering(raw, f, "01") if t == "AUX_ORB___" else match_tec(raw, f, "01"), (t, start, stop)
 
 
+def test_raw0m_is_found_by_time_whatever_track_or_major_cycle_the_catalogue_gives_it():
+    # a datatake runs on from frame 62 into the next track: its RAW_0M's id names track 31, and the catalogue
+    # may give it either track (ESA MAAP, 2026-05-11); ESA's scripts search a RAW_0M by type and time only
+    l0s = []
+    for c in range(1, 8):
+        m = raw0m(c, track=31)
+        if c == 7:
+            m["properties"].update({"track": 29, "eofeos:major_cycle_id": 6})
+        l0s += [raw0s(c, frame=62), m]
+    out = passes(l0s)
+    assert out["left_out"] == [] and cycles(out) == list(range(1, 8))
+    assert [parse_id(e["raw0m"]["id"])["track"] for e in out["passes"][PID]["cycles"]] == [31] * 7
+
+
 def test_cycle_without_raw0m_is_left_out_with_its_reason():
     out = passes(complete(1) + [raw0s(2)])
     assert out["left_out"] == [{"pass": PID, "l0_frame": 4, "cycle": 2, "reason": "no RAW_0M"}]
