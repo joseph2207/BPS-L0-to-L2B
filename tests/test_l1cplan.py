@@ -312,3 +312,27 @@ def test_nothing_to_stack_names_the_skipped_stacks():
         l1c_plan(l1a_of([1]), l0=[])
     assert str(e.value) == ("No TOMOGRAPHIC stack can be made for global_coverage 1 over the area of interest: "
                             f"{F17}: a stack needs 2 to 8 dates: L1A has 1 and L0 no more.")
+
+
+def test_l1c_disk_check_counts_only_units_without_a_marker(tmp_path, monkeypatch):
+    def free(gb):
+        monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(0, 0, int(gb * 1e9)))
+
+    p = two_units()
+    d = tmp_path / "v4.5.0" / "L1C"
+    (d / F17).mkdir(parents=True)
+    m = json.dumps({"version": "4.5.0", "tag": tag_for("4.5.0")})
+    (d / F17 / ".complete").write_text(m)
+    entries = p["passes"][PID]["cycles"]
+    runs = sum(e["est_runs"] for e in entries)  # the same number in each of the 7 cycles
+    need = (2 * sum(l0plan._l0_products(entries).values()) + runs * l0plan.RUN_GB
+            + stack_needs(7, 33)[1] * 2**20 / 1e9 + runs * STA_GB + 5)
+    free(6)
+    with pytest.raises(PlanError, match=f"Not enough disk space: {need:.1f} GB needed"):
+        check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
+    free(need + 0.01)
+    check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
+    (d / f".pass_{PID}.complete").write_text(m)
+    assert p["estimates"]["disk_gb"] > 6
+    free(6)
+    check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)

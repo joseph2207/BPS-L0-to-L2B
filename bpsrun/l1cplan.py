@@ -118,38 +118,48 @@ def _l1a_gb(stack: dict) -> float:
     return sum(l0plan._gb(p, "SCS__1S") for p in stack["products"])
 
 
+def _l0_stacks(ps: dict) -> int:
+    """The stacks a pass is estimated to make: the most estimated runs in one cycle."""
+    per_cycle = {}
+    for e in ps["cycles"]:
+        per_cycle[e["cycle"]] = per_cycle.get(e["cycle"], 0) + e["est_runs"]
+    return max(per_cycle.values())
+
+
+def _disk_gb(passes: dict, l1a: dict) -> float:
+    """The disk these units need: twice the largest download, the largest pass's L1 runs, the largest stacking and
+    every STA__1S."""
+    plan = {"passes": passes, "l1a": l1a}
+    units = {uid: stack_dates(plan, uid) for uid in (*l1a, *passes)}
+    largest = max([_l1a_gb(s) for s in l1a.values()]
+                  + [sum(l0plan._l0_products(ps["cycles"]).values()) for ps in passes.values()], default=0)
+    pass_runs = max((sum(e["est_runs"] for e in ps["cycles"]) for ps in passes.values()), default=0)
+    stacking = max((stack_needs(*d)[1] for d in units.values()), default=0) * 2**20 / 1e9  # BPS counts MiB
+    stas = sum(units[s][0] for s in l1a) + sum(units[p][0] * _l0_stacks(ps) for p, ps in passes.items())
+    return 2 * largest + pass_runs * l0plan.RUN_GB + stacking + stas * STA_GB + 5
+
+
 def _estimates(cfg, passes: dict, l1a: dict, covered: dict) -> dict:
     """covered: pass id -> the footprint of the L1A used as it is over that pass, or None. Sets each entry's
     est_frames and est_runs."""
     plan = {"passes": passes, "l1a": l1a}
-    l0_of = {}  # pass id -> stacks made from L0: the most estimated runs in one cycle
     for pid, ps in passes.items():
         done = covered[pid].buffer(COVER_TOL) if covered[pid] is not None else None
-        per_cycle = {}
         for e in ps["cycles"]:
             slices = estimate_frames(wkt.loads(e["footprint_wkt"]), l0plan._slice_s(e))
             todo = [f.intersection(cfg.aoi) for f in slices if f.intersects(cfg.aoi)]
             if done is not None:
                 todo = [f for f in todo if f.difference(done).area > 0]
             e["est_frames"], e["est_runs"] = len(slices), len(todo)
-            per_cycle[e["cycle"]] = per_cycle.get(e["cycle"], 0) + len(todo)
-        l0_of[pid] = max(per_cycle.values())
     entries = [e for ps in passes.values() for e in ps["cycles"]]
-    runs, l0_stacks = sum(e["est_runs"] for e in entries), sum(l0_of.values())
+    runs, l0_stacks = sum(e["est_runs"] for e in entries), sum(map(_l0_stacks, passes.values()))
     gb = sum(map(_l1a_gb, l1a.values()))
     if passes:
         gb += sum(l0plan._l0_products(entries).values()) + 2 * l0plan.SIZE_GB["AUX"]
-    units = {uid: stack_dates(plan, uid) for uid in (*l1a, *passes)}
-    needs = [stack_needs(*d) for d in units.values()]
-    largest = max([_l1a_gb(s) for s in l1a.values()]
-                  + [sum(l0plan._l0_products(ps["cycles"]).values()) for ps in passes.values()])
-    pass_runs = max((sum(e["est_runs"] for e in ps["cycles"]) for ps in passes.values()), default=0)
-    stas = sum(units[s][0] for s in l1a) + sum(units[p][0] * n for p, n in l0_of.items())
-    disk = (2 * largest + pass_runs * l0plan.RUN_GB + max(d for _, d in needs) * 2**20 / 1e9  # BPS counts MiB
-            + stas * STA_GB + 5)
+    ram = max(stack_needs(*stack_dates(plan, uid))[0] for uid in (*l1a, *passes))
     return {"l1a_stacks": len(l1a), "l0_stacks": l0_stacks, "raw0s": len({e["raw0s"]["id"] for e in entries}),
-            "l1_runs": runs, "download_gb": gb, "ram_gb": math.ceil(max(r for r, _ in needs) / RAM_SHARE / 1024),
-            "disk_gb": disk,
+            "l1_runs": runs, "download_gb": gb, "ram_gb": math.ceil(ram / RAM_SHARE / 1024),
+            "disk_gb": _disk_gb(passes, l1a),
             "hours": [(runs * l0plan.L1_RUN_S[i] + (len(l1a) + l0_stacks) * STA_RUN_S[i]
                        + gb * 1000 / l0plan.MBPS[i]) / 3600 for i in (0, 1)]}
 
@@ -259,9 +269,9 @@ def _marked(path: Path, version: str) -> bool:
 def check_l1c_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
     v = cfg.bps_version
     d = Path(out_dir) / f"v{v}" / "L1C"
-    rem = sum(_l1a_gb(s) for sid, s in plan["l1a"].items() if not _marked(d / sid / ".complete", v))
+    l1a = {sid: s for sid, s in plan["l1a"].items() if not _marked(d / sid / ".complete", v)}
+    passes = {pid: ps for pid, ps in plan["passes"].items() if not _marked(d / f".pass_{pid}.complete", v)}
     # a product shared by several passes is downloaded once
-    entries = [e for pid, ps in plan["passes"].items() if not _marked(d / f".pass_{pid}.complete", v)
-               for e in ps["cycles"]]
-    rem += sum(l0plan._l0_products(entries).values())
-    l0plan.refuse_over_limits(rem, plan["estimates"]["disk_gb"], cfg, in_dir)
+    entries = [e for ps in passes.values() for e in ps["cycles"]]
+    rem = sum(map(_l1a_gb, l1a.values())) + sum(l0plan._l0_products(entries).values())
+    l0plan.refuse_over_limits(rem, _disk_gb(passes, l1a), cfg, in_dir)
