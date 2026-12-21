@@ -1,4 +1,6 @@
-"""L1C planning: where each stack starts (spec 6.13, delivery 2)."""
+"""L1C planning: where each stack starts, and what stacking it needs (spec 6.13, delivery 2)."""
+import math
+
 from shapely import wkt
 from shapely.ops import unary_union
 
@@ -7,6 +9,8 @@ from bpsrun import catalogue
 TOD_MARGIN_S = 15  # the orbit drifts about 2 s per cycle
 COVER_TOL = 0.02  # degrees, about 2 km: tune on MAAP
 MIN_DATES, MAX_DATES = 2, 8
+STA_UNKNOWN_S = 33.0  # longest merged frame: 21 s + 12 s
+NOMINAL_S = 21.0  # BPS's NOMINAL_SWATH_DURATION
 
 
 def l0_cycles_of_frame(group: dict, entries: list[dict]) -> set[int]:
@@ -59,3 +63,35 @@ def pass_needed(entries: list[dict], covered, aoi, force_l0: bool) -> bool:
     if covered is not None:
         todo = todo.difference(covered.buffer(COVER_TOL))
     return todo.area > 0
+
+
+def stack_needs(n: int, duration_s: float, azf: bool = True, azf32: bool = False, skp: bool = True,
+                skp32: bool = False) -> tuple[int, int]:
+    """(RAM MB, disk MB) STA_P asks for n dates of duration_s: the formulas of BPS's
+    bps/stack_processor/utils/memorycheck.py, which buildcheck compares with each version's own."""
+    def ram(per_date, base):
+        return 1500 + (per_date * n + base) * duration_s / 29.0
+
+    loads = [ram(2599.2857, 2747.8571), ram(437.5, 7923.9286), ram(2719.6429, 5381.7857)]  # preproc, coreg, export
+    if azf:
+        loads.append(ram(2423.5714, 10229.2857) if azf32 else ram(3192.0, 13468.0))
+    if skp:
+        loads.append(ram(4895.0, 6267.8571) if skp32 else ram(7325.0, 8570.0))
+    disk = (5142.8571 * n + 250  # working dir
+            + (1234.3334 + 100) * n  # L1A
+            + (1233.3334 + 100) * n  # L1C
+            ) * duration_s / 29.0
+    return math.ceil(max(loads)), math.ceil(disk)
+
+
+def mean_duration(ids: list[str]) -> float:
+    """The frame duration BPS forecasts with: the mean of stop minus start of the ids, NOMINAL_S where one does not
+    parse."""
+    def seconds(pid):
+        try:
+            p = catalogue.parse_id(pid)
+        except ValueError:
+            return NOMINAL_S
+        return (p["stop"] - p["start"]).total_seconds()
+
+    return sum(map(seconds, ids)) / len(ids)

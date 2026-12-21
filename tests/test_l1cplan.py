@@ -4,7 +4,7 @@ import pytest
 from shapely.affinity import translate
 from shapely.geometry import box
 
-from bpsrun.l1cplan import l0_cycles_of_frame, pass_needed, start_of
+from bpsrun.l1cplan import l0_cycles_of_frame, mean_duration, pass_needed, stack_needs, start_of
 
 T0 = datetime(2026, 9, 15, 22, 13, 12, tzinfo=timezone.utc)
 ALL = range(1, 8)
@@ -91,3 +91,21 @@ def test_a_baseline_with_fewer_dates_gives_way():
     g = group({"01": ALL, "03": ALL})
     s = start_of(g, l0_cycles_of_frame(g, []), "02", False)
     assert (s["start"], s["baseline"]) == ("L1A", "03")
+
+
+@pytest.mark.parametrize("args, kw, want", [
+    ((7, 21), {}, (44837, 39773)),
+    ((7, 33), {}, (69600, 62500)),
+    ((7, 21), {"azf": False, "skp": False}, (19183, 39773)),
+    ((7, 21), {"azf32": True, "skp": False}, (21193, 39773)),
+    ((3, 21), {"skp32": True}, (18188, 17149)),
+    ((2, 20), {"azf": False, "skp32": True}, (12575, 10946)),
+])
+def test_stack_needs_matches_bps(args, kw, want):
+    assert stack_needs(*args, **kw) == want
+
+
+def test_mean_duration_reads_the_names():
+    a = "BIO_S1_SCS__1S_20260915T221322_20260915T221342_T_G01_M05_C01_T029_F001_01_E2RNTI"
+    b = "BIO_S1_SCS__1S_20260918T221324_20260918T221345_T_G01_M05_C02_T029_F001_01_E2RNTJ"
+    assert mean_duration([a, b]) == 20.5 and mean_duration([a, "not-a-name"]) == 20.5

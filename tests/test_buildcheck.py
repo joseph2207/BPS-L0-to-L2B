@@ -2,7 +2,9 @@ from pathlib import Path
 
 import pytest
 
+from bpsrun import buildcheck
 from bpsrun.buildcheck import activate_vars, bps_elf_files, check_env, unexpected_vars
+from bpsrun.l1cplan import stack_needs
 
 
 def test_unexpected_activation_variables(tmp_path):
@@ -38,6 +40,12 @@ def test_bps_elf_files_lists_only_bps_binaries(tmp_path):
 @pytest.mark.parametrize("version", ["4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.5.0"])
 def test_check_env_passes(envs_root, version):
     check_env(envs_root / f"bps-{version}", version)
+
+
+def test_check_env_fails_when_the_stack_forecast_differs_from_bps(envs_root, monkeypatch):
+    monkeypatch.setattr(buildcheck, "stack_needs", lambda *a: (stack_needs(*a)[0] + 1, stack_needs(*a)[1]))
+    with pytest.raises(RuntimeError, match="4.4.4: stack forecast differs from BPS"):
+        check_env(envs_root / "bps-4.4.4", "4.4.4")
 
 
 def test_ldd_env_gives_libraries_the_env_lib_but_executables_do_not(tmp_path):
