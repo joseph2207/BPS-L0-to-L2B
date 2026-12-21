@@ -1,9 +1,10 @@
 from datetime import datetime, timedelta, timezone
 
-from shapely.geometry import box, mapping
+from shapely import wkt
+from shapely.geometry import box, mapping, shape
 
 from bpsrun.catalogue import _utc as catalogue_utc, aux_items, l0_filter, parse_id
-from bpsrun.l0plan import choose_baselines, find_passes, match_covering, match_raw0m, match_tec
+from bpsrun.l0plan import choose_baselines, find_l1a, find_passes, match_covering, match_raw0m, match_tec
 from tests.catitems import FakeCatalogue, aux_id, item, level_id
 
 FOOT = box(-79.9, 6.0, -79.4, 13.0)  # a RAW_0S footprint, 0.5° x 7°
@@ -394,3 +395,67 @@ def test_a_raw0s_without_end_datetime_takes_its_times_from_the_id():
     assert catalogue_utc(e["raw0s"]["end"]) == parse_id(bare["id"])["stop"]
     plans = [build_l1_plan(l1_cfg(), search=l1_catalogue([x, raw0m(1)]).search) for x in (full, bare)]
     assert [p["passes"][PID]["cycles"][0]["est_frames"] for p in plans][0] == plans[1]["passes"][PID]["cycles"][0]["est_frames"]
+
+
+OFF = box(-79.3, 9.5, -79.1, 9.6)  # in the AOI's tile, not over the AOI
+
+
+def scs(frame=17, cycle=1, baseline="01", track=30, swath="S3", phase="T", geometry=FOOT, gen="E00001"):
+    t = DAY1 + timedelta(days=3 * (cycle - 1))
+    return item(level_id(swath=swath, ptype="SCS__1S", start=stamp(t), stop=stamp(t + timedelta(seconds=21)),
+                         phase=phase, cycle=cycle, track=track, frame=frame, baseline=baseline, gen=gen),
+                mapping(geometry))
+
+
+def l1a(items, l0=()):
+    cat = FakeCatalogue({"BiomassLevel1a": items, "BiomassLevel0": list(l0)})
+    return find_l1a(AOI, "TOMOGRAPHIC", 1, search=cat.search), cat
+
+
+def group_queries(cat):
+    return [c for c in cat.calls if c[0] == "BiomassLevel1a" and c[2] is None]
+
+
+def test_l1a_groups_are_queried_whole_and_keep_the_newest_generation():
+    old, new, far = scs(), scs(gen="E00002"), scs(cycle=2, geometry=FAR)
+    out, cat = l1a([old, new, far])
+    g = out["groups"]["S3_G01_M05_T030_F017"]
+    assert [p["id"] for p in g["products"]] == [new["id"], far["id"]]
+    assert [(p["cycle"], p["baseline"], p["collection"]) for p in g["products"]] == [
+        (1, "01", "BiomassLevel1a"), (2, "01", "BiomassLevel1a")]
+    assert (g["swath"], g["coverage"], g["major"], g["track"], g["frame"]) == ("S3", 1, 5, 30, 17)
+    assert g["over_aoi"] is True
+    assert shape(mapping(FOOT.union(FAR))).equals(wkt.loads(g["footprint_wkt"]))
+    assert ("BiomassLevel1a", "product:type='S3_SCS__1S' and eofeos:global_coverage_id=1 and "
+            "eofeos:major_cycle_id=5 and track=30 and frame=17", None, None, None) in cat.calls
+
+
+def test_swaths_with_the_same_track_and_frame_are_separate_groups():
+    out, _ = l1a([scs(swath="S1"), scs(swath="S2")])
+    assert list(out["groups"]) == ["S1_G01_M05_T030_F017", "S2_G01_M05_T030_F017"]
+
+
+def test_l1a_of_another_phase_and_bad_ids_are_left_out():
+    bad = {**scs(), "id": "junk"}
+    out, _ = l1a([scs(), scs(frame=18, phase="I"), bad])
+    assert list(out["groups"]) == ["S3_G01_M05_T030_F017"]
+    assert out["dropped_ids"] == ["junk"]
+
+
+def test_l1a_groups_off_the_aoi_give_footprints_only():
+    out, cat = l1a([scs(geometry=OFF)])
+    g = out["groups"]["S3_G01_M05_T030_F017"]
+    assert g["over_aoi"] is False and len(g["products"]) == 1
+    assert not group_queries(cat)
+
+
+def test_l1a_major_cycle_complete():
+    out, cat = l1a([scs(cycle=c) for c in range(1, 8)])
+    assert out["groups"]["S3_G01_M05_T030_F017"]["complete"]
+    assert not [c for c in cat.calls if c[0] == "BiomassLevel0"]
+    two = [scs(cycle=1), scs(cycle=2)]
+    assert not l1a(two)[0]["groups"]["S3_G01_M05_T030_F017"]["complete"]
+    # the newest is DAY1 + 3 days; the 24 days are rounded up to midnight
+    t = DAY1 + timedelta(days=3 + 25)
+    later = item(level_id(ptype="RAW__0M", start=stamp(t), stop=stamp(t + timedelta(minutes=5)), frame=None))
+    assert l1a(two, [later])[0]["groups"]["S3_G01_M05_T030_F017"]["complete"]
