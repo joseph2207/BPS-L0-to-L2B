@@ -41,6 +41,9 @@ def build_plan(cfg: Config, search=catalogue.search) -> dict:
     if out == "L1":
         from bpsrun import l0plan  # l0plan imports this module
         return l0plan.build_l1_plan(cfg, search)
+    if out == "L1C":
+        from bpsrun import l1cplan  # l1cplan imports this module
+        return l1cplan.build_l1c_plan(cfg, search)
     aoi, warnings = T.aoi_tiles(cfg.aoi)
     if not aoi:
         raise PlanError("The area of interest covers no BPS tile "
@@ -154,6 +157,9 @@ def check_limits(plan, cfg: Config, in_dir: Path, out_dir: Path) -> None:
     if cfg.desired_output == "L1":
         from bpsrun import l0plan
         return l0plan.check_l1_limits(plan, cfg, in_dir, out_dir)
+    if cfg.desired_output == "L1C":
+        from bpsrun import l1cplan
+        return l1cplan.check_l1c_limits(plan, cfg, in_dir, out_dir)
     rem = remaining_gb(plan, in_dir, out_dir, cfg.bps_version)
     if rem > cfg.max_download_gb:
         raise PlanError(f"The run needs to download {rem:.1f} GB, more than "
@@ -173,6 +179,9 @@ def format_plan(plan) -> str:
     if plan["inputs"]["desired_output"] == "L1":
         from bpsrun import l0plan
         return l0plan.format_l1_plan(plan)
+    if plan["inputs"]["desired_output"] == "L1C":
+        from bpsrun import l1cplan
+        return l1cplan.format_l1c_plan(plan)
     L = [f"Tiles in the area of interest: {len(plan['aoi_tiles'])} ({', '.join(plan['aoi_tiles'])})"]
     for t in plan["targets"]:
         L.append(f"{t['kind']} {t['id']}: {len(t['stacks'])} stack(s)")

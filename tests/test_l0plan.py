@@ -459,3 +459,10 @@ def test_l1a_major_cycle_complete():
     t = DAY1 + timedelta(days=3 + 25)
     later = item(level_id(ptype="RAW__0M", start=stamp(t), stop=stamp(t + timedelta(minutes=5)), frame=None))
     assert l1a(two, [later])[0]["groups"]["S3_G01_M05_T030_F017"]["complete"]
+
+
+def test_l1_plans_carry_l1a_frame_footprints():
+    cat = l1_catalogue(complete(1, 2, 3))
+    cat.items["BiomassLevel1a"] = [scs(), scs(swath="S1", frame=18)]
+    p = build_l1_plan(l1_cfg(), search=cat.search)
+    assert p["passes"][PID]["known"] == {"17": FOOT.wkt}

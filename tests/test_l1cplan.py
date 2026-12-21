@@ -1,10 +1,20 @@
+import json
+import math
+import shutil
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from shapely.affinity import translate
 from shapely.geometry import box
 
-from bpsrun.l1cplan import l0_cycles_of_frame, mean_duration, pass_needed, stack_needs, start_of
+from bpsrun import l0plan, runner
+from bpsrun.frames import estimate_frames
+from bpsrun.l1cplan import (COVER_TOL, STA_GB, STA_RUN_S, build_l1c_plan, check_l1c_limits, format_l1c_plan,
+                            l0_cycles_of_frame, mean_duration, pass_needed, stack_dates, stack_needs, start_of)
+from bpsrun.plan import PlanError
+from bpsrun.versions import tag_for
+from tests.catitems import aux_id, item
+from tests.test_l0plan import AOI, FOOT, PID, complete, l1_catalogue, l1_cfg, scs
 
 T0 = datetime(2026, 9, 15, 22, 13, 12, tzinfo=timezone.utc)
 ALL = range(1, 8)
@@ -109,3 +119,167 @@ def test_mean_duration_reads_the_names():
     a = "BIO_S1_SCS__1S_20260915T221322_20260915T221342_T_G01_M05_C01_T029_F001_01_E2RNTI"
     b = "BIO_S1_SCS__1S_20260918T221324_20260918T221345_T_G01_M05_C02_T029_F001_01_E2RNTJ"
     assert mean_duration([a, b]) == 20.5 and mean_duration([a, "not-a-name"]) == 20.5
+
+
+# --- the L1C plan (Task 5)
+F17, F18, F19 = (f"{PID}_F{f:03d}" for f in (17, 18, 19))
+
+
+def beside(strip):
+    """An L1A footprint that covers the AOI except for a strip this wide on its east side."""
+    return box(-79.9, 6.0, -79.6 - strip, 13.0)
+
+
+def l1a_of(cycles=ALL, frame=17, geometry=FOOT, secs=20):
+    out = [scs(frame=frame, cycle=c, baseline="02", geometry=geometry) for c in cycles]
+    for it in out:
+        end = datetime.fromisoformat(it["properties"]["start_datetime"]) + timedelta(seconds=secs)
+        a = it["id"].split("_")  # the duration is read from the id
+        a[6] = end.strftime("%Y%m%dT%H%M%S")
+        it["id"] = "_".join(a)
+        del it["assets"]["product"]["file:size"]
+    return out
+
+
+def l1c_catalogue(l1a=(), l0=None, later=True, pps=True, **kw):
+    cat = l1_catalogue(complete(*ALL) if l0 is None else l0, later, **kw)
+    cat.items["BiomassLevel1a"] = list(l1a)
+    if pps:
+        cat.items["BiomassAux"].append(item(aux_id("AUX_PPS___", "20260101T000000", "20991231T235959")))
+    return cat
+
+
+def l1c_cfg(**kw):
+    return l1_cfg(**{"desired_output": "L1C", **kw})
+
+
+def l1c_plan(l1a=(), cfg=None, **kw):
+    return build_l1c_plan(cfg or l1c_cfg(), search=l1c_catalogue(l1a, **kw).search)
+
+
+def test_full_l1a_starts_from_l1a_and_needs_no_l0():
+    p = l1c_plan(l1a_of())
+    assert p["passes"] == {} and list(p["l1a"]) == [F17]
+    s = p["l1a"][F17]
+    assert (s["baseline"], s["frame"], len(s["products"])) == ("02", 17, 7)
+    assert p["starts"][F17]["start"] == "L1A"
+    assert set(p["aux_candidates"]) == {"AUX_PPS___"} and p["schema"] == 4
+    json.dumps(p)
+
+
+def test_partial_l1a_is_made_from_l0():
+    p = l1c_plan(l1a_of(range(1, 7)))
+    assert p["starts"][F17]["start"] == "L0" and p["l1a"] == {}
+    ps = p["passes"][PID]
+    assert ps["skip"] == {} and list(ps["known"]) == ["17"]
+    assert set(p["aux_candidates"]) == {"AUX_PPS___", "AUX_INS___", "AUX_PP1___"}
+
+
+def test_force_l0_makes_every_stack_from_l0_with_known_frames():
+    p = l1c_plan(l1a_of() + l1a_of(frame=18), cfg=l1c_cfg(force_l0=True))
+    assert p["l1a"] == {} and p["passes"][PID]["skip"] == {}
+    assert list(p["passes"][PID]["known"]) == ["17", "18"]
+
+
+def test_a_pass_covered_by_l1a_in_full_is_not_planned():
+    assert l1c_plan(l1a_of(geometry=beside(0.01)))["passes"] == {}
+    p = l1c_plan(l1a_of(geometry=beside(0.05)))
+    assert p["passes"][PID]["skip"] == {"17": F17}
+
+
+def two_units(**kw):
+    """One L1A stack of 7 dates of 20 s and one pass of 7 cycles that skips it."""
+    return l1c_plan(l1a_of(geometry=beside(0.05)), **kw)
+
+
+def test_l1c_estimates():
+    p = two_units()
+    buf = beside(0.05).buffer(COVER_TOL)
+    n = sum(f.intersection(AOI).difference(buf).area > 0 for f in estimate_frames(FOOT, 117))
+    assert n > 0
+    entries = p["passes"][PID]["cycles"]
+    assert [e["est_runs"] for e in entries] == [n] * 7
+    est = p["estimates"]
+    assert (est["l1a_stacks"], est["l0_stacks"], est["raw0s"], est["l1_runs"]) == (1, n, 7, 7 * n)
+    ram = max(stack_needs(7, 20)[0], stack_needs(7, 33)[0])
+    assert est["ram_gb"] == math.ceil(ram / runner.RAM_SHARE / 1024) == 76
+    l1a, l0 = 7 * l0plan.SIZE_GB["SCS__1S"], sum(l0plan._l0_products(entries).values())
+    gb = l1a + l0 + 2 * l0plan.SIZE_GB["AUX"]
+    assert est["download_gb"] == pytest.approx(gb)
+    stacking = stack_needs(7, 33)[1] * 2**20 / 1e9
+    assert est["disk_gb"] == pytest.approx(2 * max(l1a, l0) + 7 * n * l0plan.RUN_GB + stacking
+                                           + (7 + 7 * n) * STA_GB + 5)
+    assert est["hours"] == pytest.approx([(7 * n * l0plan.L1_RUN_S[i] + (1 + n) * STA_RUN_S[i]
+                                           + gb * 1000 / l0plan.MBPS[i]) / 3600 for i in (0, 1)])
+
+
+def test_l1c_summary_lists_every_stack_with_its_start():
+    west = beside(0.05)
+    one = scs(frame=19, baseline="02", geometry=west)  # one date, at a time of day L0 does not have
+    one["properties"]["start_datetime"] = "2026-10-27T15:00:00+00:00"
+    cat = l1c_catalogue(l1a_of(geometry=west) + l1a_of([1, 2, 3, 4, 5, 7], frame=18) + [one])
+    cat.items["BiomassAux"] = [a for a in cat.items["BiomassAux"] if "AUX_TEC____20261114" not in a["id"]]  # C07
+    p = build_l1c_plan(l1c_cfg(), search=cat.search)
+    est = p["estimates"]
+    ids = ", ".join(e["raw0s"]["id"] for e in p["passes"][PID]["cycles"])
+    lines = format_l1c_plan(p).splitlines()
+    assert lines[:10] == [
+        f"L1C: 1 stack(s) from ESA's L1A, about {est['l0_stacks']} made from L0 "
+        f"(1 pass, 7 L0 products, about {est['l1_runs']} L1 runs)",
+        f"To download: {est['download_gb']:.1f} GB",
+        f"Disk needed: {est['disk_gb']:.1f} GB",
+        "Memory for stacking: up to 76 GB (with AUX_PPS's heaviest steps on; the run checks the AUX_PPS it chooses)",
+        f"Time: about {est['hours'][0]:.1f} to {est['hours'][1]:.1f} hours",
+        f"Stack {F17}: from ESA's L1A, baseline 02, 7 dates",
+        f"Stack {F18}: from L0 (L1A baseline 02 lacks cycle 6, which L0 has)",
+        f"Pass {PID}: {ids} (frames from ESA's L1A: 17)",
+        f"Skipped stack {F19}: a stack needs 2 to 8 dates: L1A has 1 and L0 no more",
+        f"No AUX_TEC yet for {PID} C07: that date is made only if AUX_PP1 turns the ionospheric calibration off, "
+        "and it doesn't count against ESA's L1A.",
+    ]
+    assert p["skipped"] == [{"stack": F19, "reason": "a stack needs 2 to 8 dates: L1A has 1 and L0 no more"}]
+
+
+def test_stack_dates_of_l1a_stacks_and_passes():
+    p = two_units()
+    assert stack_dates(p, F17) == (7, 20.0)
+    p["passes"][PID]["cycles"] *= 2  # two L0 frames per cycle
+    assert stack_dates(p, PID) == (7, 33.0)
+
+
+def test_l1c_plan_without_aux_pps_stops():
+    with pytest.raises(PlanError) as e:
+        l1c_plan(l1a_of(), pps=False)
+    assert str(e.value) == "No AUX_PPS___ found in the catalogue."
+    with pytest.raises(PlanError) as e:
+        l1c_plan(pp1=False)
+    assert str(e.value) == "No AUX_PP1___ found in the catalogue."
+
+
+def test_nothing_to_stack_stops():
+    with pytest.raises(PlanError) as e:
+        l1c_plan(l0=[])
+    assert str(e.value) == "No TOMOGRAPHIC L1A or L0 found for global_coverage 1 over the area of interest."
+    with pytest.raises(PlanError) as e:
+        l1c_plan(l1a_of([1, 2]), l0=complete(1, 2), later=False)
+    assert str(e.value).endswith(f"(major cycles still being acquired: {PID}, {F17})")
+
+
+def test_l1c_limits_count_only_units_without_a_marker(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(0, 0, 10**15))
+    p = two_units()
+    l1a = 7 * l0plan.SIZE_GB["SCS__1S"]
+    l0 = sum(l0plan._l0_products(p["passes"][PID]["cycles"]).values())
+    with pytest.raises(PlanError, match=f"download {l1a + l0:.1f} GB"):
+        check_l1c_limits(p, l1c_cfg(max_download_gb=1e-9), tmp_path, tmp_path)
+    d = tmp_path / "v4.5.0" / "L1C"
+    (d / F17).mkdir(parents=True)
+    m = json.dumps({"version": "4.5.0", "tag": tag_for("4.5.0")})
+    (d / F17 / ".complete").write_text(m)
+    with pytest.raises(PlanError, match=f"download {l0:.1f} GB"):
+        check_l1c_limits(p, l1c_cfg(max_download_gb=1e-9), tmp_path, tmp_path)
+    (d / f".pass_{PID}.complete").write_text(m)
+    check_l1c_limits(p, l1c_cfg(max_download_gb=1e-9), tmp_path, tmp_path)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(10, 10, 1))
+    with pytest.raises(PlanError, match="Not enough disk space"):
+        check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)

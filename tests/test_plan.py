@@ -229,3 +229,13 @@ def test_plans_of_schema_3_are_rebuilt(tmp_path):
 def test_force_l0_changes_the_inputs_hash():
     c = l1_config()
     assert P.inputs_hash(dataclasses.replace(c, force_l0=True)) != P.inputs_hash(c)
+
+
+def test_plan_sends_l1c_to_l1cplan(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(0, 0, 10**15))
+    from tests.test_l1cplan import l1a_of, l1c_catalogue, l1c_cfg
+    s = l1c_catalogue(l1a_of()).search
+    p = P.build_plan(l1c_cfg(), s)
+    assert p["schema"] == 4 and list(p["l1a"]) == ["S3_G01_M05_T030_F017"]
+    assert P.format_plan(p).startswith("L1C: 1 stack(s) from ESA's L1A")
+    P.check_limits(p, l1c_cfg(), tmp_path, tmp_path)

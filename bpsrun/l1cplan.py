@@ -1,16 +1,25 @@
 """L1C planning: where each stack starts, and what stacking it needs (spec 6.13, delivery 2)."""
+import json
 import math
+from datetime import datetime, timezone
+from pathlib import Path
 
 from shapely import wkt
 from shapely.ops import unary_union
 
-from bpsrun import catalogue
+from bpsrun import catalogue, l0plan
+from bpsrun.frames import estimate_frames
+from bpsrun.plan import SCHEMA, PlanError, inputs_hash
+from bpsrun.runner import RAM_SHARE
+from bpsrun.versions import tag_for
 
 TOD_MARGIN_S = 15  # the orbit drifts about 2 s per cycle
 COVER_TOL = 0.02  # degrees, about 2 km: tune on MAAP
 MIN_DATES, MAX_DATES = 2, 8
 STA_UNKNOWN_S = 33.0  # longest merged frame: 21 s + 12 s
 NOMINAL_S = 21.0  # BPS's NOMINAL_SWATH_DURATION
+STA_GB = 0.5  # per STA__1S (design section 4: 0.47 to 0.50 GB)
+STA_RUN_S = (480, 1800)  # seconds per stack, fast and slow
 
 
 def l0_cycles_of_frame(group: dict, entries: list[dict]) -> set[int]:
@@ -95,3 +104,149 @@ def mean_duration(ids: list[str]) -> float:
         return (p["stop"] - p["start"]).total_seconds()
 
     return sum(map(seconds, ids)) / len(ids)
+
+
+def stack_dates(plan: dict, uid: str) -> tuple[int, float]:
+    """(dates, frame duration) of the stacks of a unit: an L1A stack's id, or a pass id."""
+    if uid in plan["l1a"]:
+        ids = [p["id"] for p in plan["l1a"][uid]["products"]]
+        return len(ids), mean_duration(ids)
+    return len({e["cycle"] for e in plan["passes"][uid]["cycles"]}), STA_UNKNOWN_S
+
+
+def _l1a_gb(stack: dict) -> float:
+    return sum(l0plan._gb(p, "SCS__1S") for p in stack["products"])
+
+
+def _estimates(cfg, passes: dict, l1a: dict, covered: dict) -> dict:
+    """covered: pass id -> the footprint of the L1A used as it is over that pass, or None. Sets each entry's
+    est_frames and est_runs."""
+    plan = {"passes": passes, "l1a": l1a}
+    l0_of = {}  # pass id -> stacks made from L0: the most estimated runs in one cycle
+    for pid, ps in passes.items():
+        done = covered[pid].buffer(COVER_TOL) if covered[pid] is not None else None
+        per_cycle = {}
+        for e in ps["cycles"]:
+            slices = estimate_frames(wkt.loads(e["footprint_wkt"]), l0plan._slice_s(e))
+            todo = [f.intersection(cfg.aoi) for f in slices if f.intersects(cfg.aoi)]
+            if done is not None:
+                todo = [f for f in todo if f.difference(done).area > 0]
+            e["est_frames"], e["est_runs"] = len(slices), len(todo)
+            per_cycle[e["cycle"]] = per_cycle.get(e["cycle"], 0) + len(todo)
+        l0_of[pid] = max(per_cycle.values())
+    entries = [e for ps in passes.values() for e in ps["cycles"]]
+    runs, l0_stacks = sum(e["est_runs"] for e in entries), sum(l0_of.values())
+    gb = sum(map(_l1a_gb, l1a.values()))
+    if passes:
+        gb += sum(l0plan._l0_products(entries).values()) + 2 * l0plan.SIZE_GB["AUX"]
+    units = {uid: stack_dates(plan, uid) for uid in (*l1a, *passes)}
+    needs = [stack_needs(*d) for d in units.values()]
+    largest = max([_l1a_gb(s) for s in l1a.values()]
+                  + [sum(l0plan._l0_products(ps["cycles"]).values()) for ps in passes.values()])
+    pass_runs = max((sum(e["est_runs"] for e in ps["cycles"]) for ps in passes.values()), default=0)
+    stas = sum(units[s][0] for s in l1a) + sum(units[p][0] * n for p, n in l0_of.items())
+    disk = (2 * largest + pass_runs * l0plan.RUN_GB + max(d for _, d in needs) * 2**20 / 1e9  # BPS counts MiB
+            + stas * STA_GB + 5)
+    return {"l1a_stacks": len(l1a), "l0_stacks": l0_stacks, "raw0s": len({e["raw0s"]["id"] for e in entries}),
+            "l1_runs": runs, "download_gb": gb, "ram_gb": math.ceil(max(r for r, _ in needs) / RAM_SHARE / 1024),
+            "disk_gb": disk,
+            "hours": [(runs * l0plan.L1_RUN_S[i] + (len(l1a) + l0_stacks) * STA_RUN_S[i]
+                       + gb * 1000 / l0plan.MBPS[i]) / 3600 for i in (0, 1)]}
+
+
+def build_l1c_plan(cfg, search=catalogue.search) -> dict:
+    found = l0plan.find_passes(cfg.aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search)
+    seen = l0plan.find_l1a(cfg.aoi, cfg.mission_phase, cfg.global_coverage, search=search)
+    l1a, starts, skipped, incomplete, done = {}, {}, [], list(found["incomplete"]), {}
+    for sid, g in seen["groups"].items():
+        if not g["over_aoi"]:
+            continue
+        if not g["complete"]:
+            incomplete.append({"stack": sid, "cycles": sorted({p["cycle"] for p in g["products"]}),
+                               "newest": max((p["start"] for p in g["products"]), key=catalogue._utc)})
+            continue
+        pid = l0plan.pass_id(g["swath"], g["coverage"], g["major"], g["track"])
+        entries = found["passes"].get(pid, {}).get("cycles", [])
+        s = start_of(g, l0_cycles_of_frame(g, entries), cfg.baseline, cfg.force_l0)
+        starts[sid] = {k: s[k] for k in ("start", "baseline", "why")}
+        if s["start"] == "L0":
+            continue
+        done.setdefault(pid, {})[str(g["frame"])] = sid
+        if s["start"] == "skip":
+            skipped.append({"stack": sid, "reason": s["why"]})
+        else:
+            l1a[sid] = {k: g[k] for k in ("swath", "coverage", "major", "track", "frame", "footprint_wkt")}
+            l1a[sid] |= {"baseline": s["baseline"], "products": s["products"]}
+    passes, covered = {}, {}
+    for pid, ps in found["passes"].items():
+        skip = done.get(pid, {})
+        feet = [wkt.loads(seen["groups"][sid]["footprint_wkt"]) for sid in skip.values()]
+        area = unary_union(feet) if feet else None
+        if pass_needed(ps["cycles"], area, cfg.aoi, cfg.force_l0):
+            passes[pid] = ps | {"skip": skip, "known": l0plan.known_footprints(seen["groups"], ps)}
+            covered[pid] = area
+    if not l1a and not passes:
+        msg = (f"No {cfg.mission_phase} L1A or L0 found for global_coverage {cfg.global_coverage} "
+               "over the area of interest.")
+        if incomplete:
+            msg += (" (major cycles still being acquired: "
+                    + ", ".join(sorted({i.get("stack") or i["pass"] for i in incomplete})) + ")")
+        raise PlanError(msg)
+    types = ["AUX_PPS___"] + ["AUX_INS___", "AUX_PP1___"] * bool(passes)
+    cands = {t: catalogue.aux_items(t, search=search, newest_only=False) for t in types}
+    if not cands["AUX_PPS___"]:
+        raise PlanError("No AUX_PPS___ found in the catalogue.")
+    if empty := [t for t, c in cands.items() if not c]:
+        raise PlanError(f"No {' or '.join(empty)} found in the catalogue.")
+    return {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
+            "searched_at": datetime.now(timezone.utc).isoformat(), "passes": passes, "l1a": l1a, "starts": starts,
+            "skipped": skipped, "left_out": found["left_out"], "incomplete": incomplete,
+            "dropped_ids": sorted({*found["dropped_ids"], *seen["dropped_ids"]}), "warnings": found["warnings"],
+            "aux_candidates": cands, "estimates": _estimates(cfg, passes, l1a, covered)}
+
+
+def format_l1c_plan(plan) -> str:
+    est, passes = plan["estimates"], plan["passes"]
+    L = [f"L1C: {est['l1a_stacks']} stack(s) from ESA's L1A, about {est['l0_stacks']} made from L0 "
+         f"({len(passes)} pass{'' if len(passes) == 1 else 'es'}, {est['raw0s']} L0 products, "
+         f"about {est['l1_runs']} L1 runs)",
+         f"To download: {est['download_gb']:.1f} GB", f"Disk needed: {est['disk_gb']:.1f} GB",
+         f"Memory for stacking: up to {est['ram_gb']} GB (with AUX_PPS's heaviest steps on; "
+         "the run checks the AUX_PPS it chooses)",
+         f"Time: about {est['hours'][0]:.1f} to {est['hours'][1]:.1f} hours"]
+    for sid, s in plan["starts"].items():
+        if s["start"] == "L1A":
+            L.append(f"Stack {sid}: from ESA's L1A, baseline {s['baseline']}, "
+                     f"{len(plan['l1a'][sid]['products'])} dates")
+        elif s["start"] == "L0":
+            L.append(f"Stack {sid}: from L0 ({s['why']})")
+    for pid, ps in passes.items():
+        have = sorted(int(f) for f, sid in ps["skip"].items() if sid in plan["l1a"])
+        L.append(f"Pass {pid}: " + ", ".join(e["raw0s"]["id"] for e in ps["cycles"])
+                 + (f" (frames from ESA's L1A: {', '.join(map(str, have))})" if have else ""))
+    L += [f"Skipped stack {x['stack']}: {x['reason']}" for x in plan["skipped"]]
+    no_tec = sorted({(pid, e["cycle"]) for pid, ps in passes.items() for e in ps["cycles"] if not e["tec"]})
+    if no_tec:
+        L.append("No AUX_TEC yet for " + ", ".join(f"{pid} C{c:02d}" for pid, c in no_tec) + ": that date is made "
+                 "only if AUX_PP1 turns the ionospheric calibration off, and it doesn't count against ESA's L1A.")
+    return "\n".join(L + l0plan.plan_notes(plan))
+
+
+def _marked(path: Path, version: str) -> bool:
+    """True when the unit's marker (written by the L1C run) is of this version and its tag."""
+    try:
+        m = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(m, dict) and m.get("version") == version and m.get("tag") == tag_for(version)
+
+
+def check_l1c_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
+    v = cfg.bps_version
+    d = Path(out_dir) / f"v{v}" / "L1C"
+    rem = sum(_l1a_gb(s) for sid, s in plan["l1a"].items() if not _marked(d / sid / ".complete", v))
+    # a product shared by several passes is downloaded once
+    entries = [e for pid, ps in plan["passes"].items() if not _marked(d / f".pass_{pid}.complete", v)
+               for e in ps["cycles"]]
+    rem += sum(l0plan._l0_products(entries).values())
+    l0plan.refuse_over_limits(rem, plan["estimates"]["disk_gb"], cfg, in_dir)

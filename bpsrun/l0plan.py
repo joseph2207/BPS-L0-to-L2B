@@ -243,6 +243,12 @@ def find_l1a(aoi, phase: str, coverage: int, search=catalogue.search) -> dict:
     return {"groups": groups, "dropped_ids": sorted(dropped)}
 
 
+def known_footprints(groups: dict, ps: dict) -> dict:
+    """{str(frame): WKT} of the L1A groups (find_l1a) with the pass's swath, global coverage, major cycle and track."""
+    key = itemgetter("swath", "coverage", "major", "track")
+    return {str(g["frame"]): g["footprint_wkt"] for g in groups.values() if key(g) == key(ps)}
+
+
 def _gb(p, kind) -> float:
     return p["size"] / 1e9 if p.get("size") is not None else SIZE_GB[kind]
 
@@ -272,7 +278,9 @@ def build_l1_plan(cfg, search=catalogue.search) -> dict:
     cands = {t: catalogue.aux_items(t, search=search, newest_only=False) for t in ("AUX_INS___", "AUX_PP1___")}
     if empty := [t for t, c in cands.items() if not c]:
         raise PlanError(f"No {' or '.join(empty)} found in the catalogue.")
+    groups = find_l1a(cfg.aoi, cfg.mission_phase, cfg.global_coverage, search=search)["groups"]
     for ps in found["passes"].values():
+        ps["known"] = known_footprints(groups, ps)
         for e in ps["cycles"]:
             slices = estimate_frames(wkt.loads(e["footprint_wkt"]), _slice_s(e))
             e["est_frames"], e["est_runs"] = len(slices), sum(f.intersects(cfg.aoi) for f in slices)
@@ -297,17 +305,22 @@ def format_l1_plan(plan) -> str:
          f"Time: about {est['hours'][0]:.1f} to {est['hours'][1]:.1f} hours"]
     for pid, ps in plan["passes"].items():
         L.append(f"Pass {pid}: " + ", ".join(e["raw0s"]["id"] for e in ps["cycles"]))
+    return "\n".join(L + plan_notes(plan))
+
+
+def plan_notes(plan) -> list[str]:
+    """What was left out, is still being acquired, was not understood, and the warnings: the summary's last lines."""
+    L = []
     if plan["left_out"]:
         L.append("Left out:")
         L += [f"  {x['pass']} L0 frame {x['l0_frame']} C{x['cycle']:02d}: {x['reason']}" for x in plan["left_out"]]
     if plan["incomplete"]:
         L.append("Major cycles still being acquired:")
-        L += [f"  {x['pass']} L0 frame {x['l0_frame']}: cycles {x['cycles']}, newest {x['newest']}"
-              for x in plan["incomplete"]]
+        L += [f"  {x.get('stack') or x['pass'] + ' L0 frame ' + str(x['l0_frame'])}: cycles {x['cycles']}, "
+              f"newest {x['newest']}" for x in plan["incomplete"]]
     if plan["dropped_ids"]:
         L.append(f"Ids not understood ({len(plan['dropped_ids'])}): " + ", ".join(plan["dropped_ids"]))
-    L += [f"Warning: {w}" for w in plan["warnings"]]
-    return "\n".join(L)
+    return L + [f"Warning: {w}" for w in plan["warnings"]]
 
 
 def _done(out_dir: Path, version: str, pid: str, entries) -> bool:
@@ -333,12 +346,16 @@ def remaining_disk_gb(plan, out_dir: Path, version: str) -> float:
 
 
 def check_l1_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
-    rem = remaining_l1_gb(plan, out_dir, cfg.bps_version)
+    refuse_over_limits(remaining_l1_gb(plan, out_dir, cfg.bps_version),
+                       remaining_disk_gb(plan, out_dir, cfg.bps_version), cfg, in_dir)
+
+
+def refuse_over_limits(rem: float, need: float, cfg, in_dir: Path) -> None:
+    """rem GB still to download against max_download_gb, need GB against the free space."""
     if rem > cfg.max_download_gb:
         raise PlanError(f"The run needs to download {rem:.1f} GB, more than "
                         f"max_download_gb={cfg.max_download_gb:g}. Raise max_download_gb "
                         "or choose a smaller area.")
-    need = remaining_disk_gb(plan, out_dir, cfg.bps_version)
     probe = Path(in_dir)
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
