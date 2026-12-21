@@ -158,6 +158,7 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
     found = l0plan.find_passes(cfg.aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search)
     seen = l0plan.find_l1a(cfg.aoi, cfg.mission_phase, cfg.global_coverage, search=search)
     l1a, starts, skipped, incomplete, done = {}, {}, [], list(found["incomplete"]), {}
+    from_l0 = {}  # stack id -> (pass id, the number of cycles in which L0 has its frame)
     for sid, g in seen["groups"].items():
         if not g["over_aoi"]:
             continue
@@ -167,9 +168,11 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
             continue
         pid = l0plan.pass_id(g["swath"], g["coverage"], g["major"], g["track"])
         entries = found["passes"].get(pid, {}).get("cycles", [])
-        s = start_of(g, l0_cycles_of_frame(g, entries), cfg.baseline, cfg.force_l0)
+        cycles = l0_cycles_of_frame(g, entries)
+        s = start_of(g, cycles, cfg.baseline, cfg.force_l0)
         starts[sid] = {k: s[k] for k in ("start", "baseline", "why")}
         if s["start"] == "L0":
+            from_l0[sid] = pid, len(cycles)
             continue
         done.setdefault(pid, {})[str(g["frame"])] = sid
         if s["start"] == "skip":
@@ -185,9 +188,21 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
         if pass_needed(ps["cycles"], area, cfg.aoi, cfg.force_l0):
             passes[pid] = ps | {"skip": skip, "known": l0plan.known_footprints(seen["groups"], ps)}
             covered[pid] = area
+    for sid, (pid, n) in from_l0.items():  # no stack is "from L0" unless a planned pass can make it
+        if n < MIN_DATES:
+            why = f"L0 has fewer than {MIN_DATES} dates of this frame"
+        elif pid not in passes:
+            why = "its part of the area is inside ESA's L1A of other frames"
+        else:
+            continue
+        starts[sid] = {"start": "skip", "baseline": None, "why": why}
+        skipped.append({"stack": sid, "reason": why})
     if not l1a and not passes:
         msg = (f"No {cfg.mission_phase} L1A or L0 found for global_coverage {cfg.global_coverage} "
                "over the area of interest.")
+        if skipped:
+            msg = (f"No {cfg.mission_phase} stack can be made for global_coverage {cfg.global_coverage} over the area "
+                   "of interest: " + "; ".join(f"{x['stack']}: {x['reason']}" for x in skipped) + ".")
         if incomplete:
             msg += (" (major cycles still being acquired: "
                     + ", ".join(sorted({i.get("stack") or i["pass"] for i in incomplete})) + ")")

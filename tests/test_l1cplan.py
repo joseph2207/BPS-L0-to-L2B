@@ -283,3 +283,32 @@ def test_l1c_limits_count_only_units_without_a_marker(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(10, 10, 1))
     with pytest.raises(PlanError, match="Not enough disk space"):
         check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
+
+
+def test_force_l0_skips_a_frame_without_l0():
+    other = l1a_of(frame=18)
+    for it in other:  # a time of day no RAW_0S has
+        day = it["properties"]["start_datetime"][:10]
+        it["properties"]["start_datetime"] = f"{day}T15:00:00+00:00"
+    p = l1c_plan(l1a_of() + other, cfg=l1c_cfg(force_l0=True))
+    why = "L0 has fewer than 2 dates of this frame"
+    assert p["skipped"] == [{"stack": F18, "reason": why}]
+    assert p["starts"][F18] == {"start": "skip", "baseline": None, "why": why}
+    lines = format_l1c_plan(p).splitlines()
+    assert f"Stack {F17}: from L0 (force_l0)" in lines and f"Skipped stack {F18}: {why}" in lines
+    assert not any(x.startswith(f"Stack {F18}: from L0") for x in lines)
+
+
+def test_a_stack_inside_other_frames_l1a_is_skipped():
+    p = l1c_plan(l1a_of(geometry=beside(0.01)) + l1a_of(range(1, 7), frame=18))
+    why = "its part of the area is inside ESA's L1A of other frames"
+    assert p["passes"] == {} and list(p["l1a"]) == [F17]
+    assert p["skipped"] == [{"stack": F18, "reason": why}]
+    assert p["starts"][F18] == {"start": "skip", "baseline": None, "why": why}
+
+
+def test_nothing_to_stack_names_the_skipped_stacks():
+    with pytest.raises(PlanError) as e:
+        l1c_plan(l1a_of([1]), l0=[])
+    assert str(e.value) == ("No TOMOGRAPHIC stack can be made for global_coverage 1 over the area of interest: "
+                            f"{F17}: a stack needs 2 to 8 dates: L1A has 1 and L0 no more.")
