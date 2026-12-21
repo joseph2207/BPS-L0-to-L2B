@@ -158,7 +158,9 @@ def test_fh_end_to_end(tmp_path, srv, stub_bin):
     assert rep["exit_code"] == exit_code(rep) == 0
     assert json.loads((ctx.out_dir / "run_report.json").read_text()) == rep
     assert rep["tag"] == "04.45" and rep["inputs"]["bps_version"] == "4.4.5"
-    assert rep["bps_fixes"] == ["L2B FH quick-look mask (from BPS 4.5.0)", "L2B FD quick-look masks (from BPS 4.5.0)"]
+    assert rep["bps_fixes"] == ["L2B FH quick-look mask (from BPS 4.5.0)", "L2B FD quick-look masks (from BPS 4.5.0)",
+                                "L1 framing orbit times (from BPS 4.5.0)", "L1 product orbit times (from BPS 4.5.0)",
+                                "stack calibration Doppler time (from BPS 4.5.0)"]
     vd = ver_dir(ctx)
     jos = sorted((vd / "joborders").glob("*.xml"))
     assert len(jos) == 4

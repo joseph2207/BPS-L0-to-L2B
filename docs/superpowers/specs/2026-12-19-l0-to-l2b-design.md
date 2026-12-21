@@ -277,8 +277,10 @@ serve every version in the same outDir.
      ESA's JOBuilder does); AUX_ORB and AUX_ATT covering its times, allowing 10 s except for daily files
      (JOBuilder's margins), ordered closest start, then newest generation, then id; and every daily
      AUX_TEC that overlaps it, at most 2.
-   - Ask for RAW_0M and AUX in one search per type and pass, covering the pass's time span, and match
-     locally, rather than four searches per RAW_0S.
+   - Ask for AUX in one search per type and pass, covering the pass's time span, and match locally,
+     rather than three searches per RAW_0S. Ask for each RAW_0S's RAW_0M by product type and the RAW_0S's
+     times only, as ESA's scripts do: a datatake runs on into the next track, and the catalogue may give
+     its RAW_0M either track (ESA MAAP run, 2026-12-21: 15 L0 products left out when searched by track).
    - More than 8 cycles in a group: keep the cycles of a catalogue L1C stack with the same key if there is
      one, else the latest 8 (STA_P's maximum), and list the others.
 5. **Start levels.** Stacks found at L1C start there. Stacks found at L1A start there when in full, else

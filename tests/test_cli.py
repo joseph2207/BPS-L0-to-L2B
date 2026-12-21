@@ -96,7 +96,9 @@ def test_check_logs_the_bps_fixes(env, monkeypatch, capsys):
     with_plan(env, monkeypatch, {})
     assert go(env, "check") == 0
     line = ("BPS 4.4.5 includes ESA's fixes from a later BPS release: "
-            "L2B FH quick-look mask (from BPS 4.5.0), L2B FD quick-look masks (from BPS 4.5.0)")
+            "L2B FH quick-look mask (from BPS 4.5.0), L2B FD quick-look masks (from BPS 4.5.0), "
+            "L1 framing orbit times (from BPS 4.5.0), L1 product orbit times (from BPS 4.5.0), "
+            "stack calibration Doppler time (from BPS 4.5.0)")
     assert line in capsys.readouterr().out and line in (env["work"] / "outDir" / "run.log").read_text()
 
 
