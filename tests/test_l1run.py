@@ -2,6 +2,7 @@ import copy
 import dataclasses
 import json
 import logging
+import threading
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -278,18 +279,39 @@ def test_l1_without_scs_fails_the_unit(l1ctx, monkeypatch):
     assert not (ver_dir(l1ctx) / "L1" / f".pass_{P1}.complete").exists() and (l1ctx.in_dir / "L0" / P1).is_dir()
 
 
-def test_frame_outside_the_aoi_after_l1_is_dropped_not_exported(l1ctx, monkeypatch):
+def test_a_frame_whose_first_date_misses_the_aoi_is_dropped_without_its_other_dates(l1ctx, monkeypatch, count):
     monkeypatch.setenv("STUB_FAR_FRAMES", "18")
     l1ctx.export = True
     r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert count() == ["L1F", "L1F", "L1", "L1", "L1"]  # frame 18: one date, not two
     assert [u["id"] for u in r["results"]] == [f"{P1}_F017_C01", f"{P1}_F017_C02"]
-    assert r["info"]["dropped"] == [{"frame": 18, "why": "its L1 footprint is outside the area"}]
+    assert r["info"]["dropped"] == [{"frame": 18, "why": f"the L1 footprint of {P1}_F018_C01 is outside the area, "
+                                                         "so its other dates were not processed"}]
     assert r["info"]["frames_processed"] == 2
     zips = sorted(p.name for p in (l1ctx.out_dir / "products").glob("*.zip"))
     assert zips == sorted(f"{Path(p).name}.zip" for u in r["results"] for p in u["products"]) and len(zips) == 6
     assert all("_F017_" in z for z in zips)
     assert not [p for p in (ver_dir(l1ctx) / "L1").iterdir() if "_F018_" in p.name]
     assert not [p for u in r["results"] for p in u["products"] if Path(p).exists()]  # zipped, then deleted
+
+
+def test_the_date_nearest_the_aoi_is_checked_first(l1ctx, monkeypatch):
+    # cycle 1's RAW_0S lies 0.25 deg further east, so cycle 2's estimate of frame 18 overlaps the area more
+    l1ctx.plan["passes"][P1]["cycles"][0]["footprint_wkt"] = box(-79.65, 6.0, -79.15, 13.0).wkt
+    monkeypatch.setenv("STUB_FAR_FRAMES", "18")
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert [d["why"].split()[4] for d in r["info"]["dropped"]] == [f"{P1}_F018_C02"]
+    jo = ver_dir(l1ctx) / "joborders"
+    assert (jo / f"L1_{P1}_F018_C02.xml").exists() and not (jo / f"L1_{P1}_F018_C01.xml").exists()
+    assert [u["id"] for u in r["results"]] == [f"{P1}_F017_C01", f"{P1}_F017_C02"]  # still in date order
+
+
+def test_a_failed_first_date_does_not_skip_the_others(l1ctx, monkeypatch, count):
+    monkeypatch.setenv("STUB_FAR_FRAMES", "18")
+    monkeypatch.setenv("STUB_FAIL", f"{P1}_F018_C01")
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert count().count("L1") == 4
+    assert r["info"]["dropped"] == [{"frame": 18, "why": "its L1 footprint is outside the area"}]
 
 
 def test_an_error_in_a_later_frame_keeps_the_products_exported_so_far(l1ctx, monkeypatch):
@@ -352,10 +374,33 @@ def test_a_new_version_redoes_framing_and_l1(l1ctx, stub_bin, count):
 def test_a_failed_first_pass_stops_the_run(l1ctx, monkeypatch):
     monkeypatch.setattr(l1run, "choose_aux", given_choices)
     monkeypatch.setenv("STUB_FAIL", raw_id(P1, 1))
+    calls, download = [], l1run._download
+    monkeypatch.setattr(l1run, "_download", lambda ctx, pid, choices: calls.append(pid) or download(ctx, pid, choices))
     with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first pass {P1}, so the run stops. "
                                        "BPS reported a failure; see "):
         run_l1(l1ctx)
     assert not (ver_dir(l1ctx) / "framing" / raw_id(P2, 1)).exists()  # the next pass never started
+    assert P2 not in calls  # its framing failed before any L1 run, so the next pass was not even downloaded
+
+
+def test_the_next_pass_downloads_once_the_first_pass_has_made_an_l1_product(l1ctx, monkeypatch):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    started, seen = threading.Event(), []
+    download, unit = l1run._download, l1run._unit
+
+    def spy_download(ctx, pid, choices):
+        if pid == P2:
+            started.set()
+        return download(ctx, pid, choices)
+
+    def spy_unit(ctx, pid, sw, l0, r, choices):
+        if pid == P1:  # had the next pass's download started when this L1 run began?
+            seen.append(started.wait(5) if seen else started.is_set())
+        return unit(ctx, pid, sw, l0, r, choices)
+    monkeypatch.setattr(l1run, "_download", spy_download)
+    monkeypatch.setattr(l1run, "_unit", spy_unit)
+    run_l1(l1ctx)
+    assert seen == [False, True, True, True]
 
 
 def test_a_later_failed_date_keeps_the_others(l1ctx, monkeypatch):
