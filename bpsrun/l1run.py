@@ -229,9 +229,10 @@ def _unit(ctx: Context, pid: str, sw: str, l0: Path, r: dict, choices: dict) -> 
     return u
 
 
-def run_pass(ctx: Context, pid: str, choices: dict) -> dict:
+def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
     """One pass: download, framing of every RAW_0S, frame choice, L1 per frame and date, real footprints, export of each frame's products,
-    then its L0 is deleted and its marker written, unless a result failed (a rerun retries those)."""
+    then its L0 is deleted and its marker written, unless a result failed (a rerun retries those).
+    on_l1() is called after each L1 run while nothing in the pass has failed."""
     path, want = _pass_key(ctx, pid, choices)
     if (m := _marker(path, want)):
         return {"results": m["results"], "info": m["info"]}
@@ -256,26 +257,51 @@ def run_pass(ctx: Context, pid: str, choices: dict) -> dict:
     for (_, fr, _), r in sorted(frames.one_record_per_frame(records).items()):
         by_frame.setdefault(fr, []).append(r)
 
-    def estimate(r):
+    def estimate(r, margin_s=5.0):
         e = r["entry"]
         return frames.frame_footprint(wkt.loads(e["footprint_wkt"]), catalogue._utc(e["raw0s"]["start"]),
-                                      catalogue._utc(e["raw0s"]["end"]), r)
+                                      catalogue._utc(e["raw0s"]["end"]), r, margin_s)
     kept = [fr for fr, rs in by_frame.items() if any(estimate(r).intersects(aoi) for r in rs)]
     for fr in by_frame:
         if fr not in kept:
             ctx.log.info("%s frame %03d: outside the area (estimated)", pid, fr)
 
+    def near(r):  # the margin-free estimate came within about 2 km of BPS's footprints on a real MAAP run
+        f = estimate(r, 0.0)
+        return f.distance(aoi), -f.intersection(aoi).area
+
     scs = f"BIO_{sw}_SCS__1S_"
-    for fr in kept:
-        units = [_unit(ctx, pid, sw, l0, r, choices) for r in by_frame[fr]]
-        # dropped only on positive evidence: a done date without a readable footprint keeps its frame
+
+    def misses(units):  # dropped only on positive evidence: a done date without a readable footprint keeps its frame
         real = [frames.scs_footprint(Path(next(p for p in u["products"] if Path(p).name.startswith(scs))))
                 for u in units if u["status"] == "done"]
-        if real and all(fp is not None and not fp.intersects(aoi) for fp in real):
+        return bool(real) and all(fp is not None and not fp.intersects(aoi) for fp in real)
+
+    statuses = [u["status"] for u in results]  # framing failures so far
+
+    def unit(r):
+        u = _unit(ctx, pid, sw, l0, r, choices)
+        statuses.append(u["status"])
+        if on_l1 and "failed" not in statuses:
+            on_l1()
+        return u
+
+    for fr in kept:
+        # the date nearest the area first: when BPS's footprint of it misses the area, the other dates (a few km of
+        # orbit drift apart) miss it too, so they are not processed
+        rs = by_frame[fr]
+        probe = min(rs, key=near)
+        units = [unit(probe)]
+        if len(rs) > 1 and misses(units):
+            why = f"the L1 footprint of {units[0]['id']} is outside the area, so its other dates were not processed"
+        else:
+            units = [units[0] if r is probe else unit(r) for r in rs]
+            why = "its L1 footprint is outside the area" if misses(units) else None
+        if why:
             for u in units:
                 shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
-            dropped.append({"frame": fr, "why": "its L1 footprint is outside the area"})
-            ctx.log.info("%s frame %03d: dropped, its L1 footprint is outside the area", pid, fr)
+            dropped.append({"frame": fr, "why": why})
+            ctx.log.info("%s frame %03d: dropped, %s", pid, fr, why)
         else:
             results += units
             if ctx.export:  # as soon as they are final: a later error keeps them
@@ -290,8 +316,8 @@ def run_pass(ctx: Context, pid: str, choices: dict) -> dict:
 
 
 def run_l1(ctx: Context) -> dict:
-    """The AUX choice and resource checks, then the first pass alone as a gate, then the others while the next
-    pass downloads; writes and returns the report."""
+    """The AUX choice and resource checks, then the first pass as a gate, then the others while the next pass
+    downloads; writes and returns the report."""
     cfg, plan = ctx.cfg, ctx.plan
     manifest = versions.load_manifest()
     start, secs, t = _now(), {}, time.monotonic()
@@ -308,22 +334,28 @@ def run_l1(ctx: Context) -> dict:
     order = sorted(pid for pid, ps in plan["passes"].items() if ps["cycles"])  # a pass may have lost every cycle
     res = {}
     if order:
-        first = order[0]
+        first, rest = order[0], order[1:]
         if (err := _download(ctx, first, choices)):  # first-pass gate
             raise RunError(f"Could not download the first pass {first}, so the run stops. {err}")
-        res[first] = run_pass(ctx, first, choices)
-        if (bad := [u for u in res[first]["results"] if u["status"] == "failed"]):
-            raise RunError(f"BPS {cfg.bps_version} could not process the first pass {first}, so the run stops. "
-                           f"{bad[0]['message']}")
         # ponytail: today's non-daemon prefetch worker (runner.run_all); each pass downloads into its own folder,
-        # so the prefetch never touches the L0 that the current pass deletes
-        ex = ThreadPoolExecutor(max_workers=1)
+        # so the prefetch never touches the L0 that the current pass deletes. A first pass that fails after its
+        # first L1 run makes the job wait for that download before it ends.
+        ex, futs = ThreadPoolExecutor(max_workers=1), {}
+
+        def prefetch(i: int) -> None:  # starts the download of rest[i], once
+            if i < len(rest) and i not in futs:
+                futs[i] = ex.submit(_download, ctx, rest[i], choices)
         try:
-            rest = order[1:]
-            nxt = ex.submit(_download, ctx, rest[0], choices) if rest else None
+            # the gate still stops the run on any failure, but the next pass downloads once BPS has made an L1
+            # product of the first pass with nothing failed so far
+            res[first] = run_pass(ctx, first, choices, on_l1=lambda: prefetch(0))
+            if (bad := [u for u in res[first]["results"] if u["status"] == "failed"]):
+                raise RunError(f"BPS {cfg.bps_version} could not process the first pass {first}, so the run stops. "
+                               f"{bad[0]['message']}")
             for i, pid in enumerate(rest):
-                err = nxt.result()
-                nxt = ex.submit(_download, ctx, rest[i + 1], choices) if i + 1 < len(rest) else None
+                prefetch(i)
+                err = futs[i].result()
+                prefetch(i + 1)
                 res[pid] = _download_failed(pid, err) if err else run_pass(ctx, pid, choices)
         finally:
             ex.shutdown(wait=False, cancel_futures=True)

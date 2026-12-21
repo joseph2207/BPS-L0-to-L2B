@@ -331,7 +331,10 @@ For each pass that the run needs:
 5. **Real footprints:** after L1, read each SCS__1S footprint from its main annotation (as ESA's
    BiomassProduct reads footprint_polygon). A frame is kept with all its dates when any date's real
    footprint touches the area, and dropped with all its dates otherwise. The run log names each dropped
-   frame.
+   frame. BPS makes first the date whose margin-free estimate is nearest the area (the largest overlap, else
+   the smallest distance): when its real footprint misses the area, the frame is dropped and its other dates
+   are not processed. On the first MAAP run (Borneo, 3 passes) that chose the same date as BPS's own raw-data
+   footprints in 5 of 6 frames, and would have left out 24 of the 42 L1 runs with the same products.
 6. **Stacks made from L0:** group the SCS__1S products by (swath, global coverage, major cycle, track,
    frame id). As in ESA's createJOSTA_chain, every date must overlap the reference footprint by at least
    0.7, with overlap = intersection area divided by the smaller footprint's area, else the stack is skipped
@@ -397,7 +400,8 @@ image, expecting the same statuses and identical L2A and L2B checksums.
 - **Order:** the AUX checks and the resource checks first. Then the first unit of each start level in the
   plan, L1C first, then L1A, then L0; each runs to its last step before the next starts. Then the other
   units, then L2B per target. While BPS works on one unit, the next unit's downloads run, as today's
-  one-worker prefetch does; the prefetch never touches files the current unit may still delete.
+  one-worker prefetch does; the prefetch never touches files the current unit may still delete. From L0,
+  the second pass starts downloading once the first pass has made an L1 product with nothing failed so far.
 - **Gates:** each of those first units is a gate, like today's first-stack gate: if it fails, or any of its
   L1 dates fails, the run stops with BPS's reason. A version that can't read ESA's L1C, an L1 input
   problem or a stacking problem shows up within the first hour.
