@@ -162,9 +162,9 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
         lo, hi = min(r["start"] for r in raws), max(r["stop"] for r in raws)
         hour, day = timedelta(hours=1), timedelta(days=1)
         raw0ms = l0_records(catalogue.l0_filter(sw, coverage, mc, tr, ptype="RAW__0M"),
-                            datetime=f"{(lo - hour).isoformat()}/{(hi + hour).isoformat()}")
+                            datetime=catalogue.stac_range(lo - hour, hi + hour))
         orbs, atts, tecs = (catalogue.aux_items(t, search=search,
-                                                datetime=f"{(lo - day).isoformat()}/{(hi + day).isoformat()}")
+                                                datetime=catalogue.stac_range(lo - day, hi + day))
                             for t in ("AUX_ORB___", "AUX_ATT___", "AUX_TEC___"))
         entries = []
         for r in sorted(raws, key=itemgetter("frame", "cycle")):

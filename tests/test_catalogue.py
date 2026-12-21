@@ -302,6 +302,28 @@ def test_any_l0_after():
     assert not any_l0_after(datetime(2026, 12, 1, tzinfo=timezone.utc), search=cat.search)
 
 
+Z_RANGE = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+
+
+def test_any_l0_after_sends_a_closed_range_ending_in_z():
+    # MAAP's catalogue answered HTTP 400 to "2026-12-01T00:00:00+00:00/.."; ESA's scripts send closed Z ranges
+    cat = FakeCatalogue({"BiomassLevel0": []})
+    any_l0_after(datetime(2026, 12, 1, tzinfo=timezone.utc), search=cat.search)
+    sent = cat.calls[0][3]
+    assert re.fullmatch(Z_RANGE, sent) and sent.startswith("2026-12-01T00:00:00Z/")
+
+
+def test_a_refused_search_names_the_query_and_the_reason():
+    def handler(h):
+        reply(h, {"code": "InvalidParameterValue", "description": "Invalid datetime"}, 400)
+    with serve({("GET", "/search"): handler}) as base:
+        with pytest.raises(CatalogueError) as e:
+            catalogue.search("BiomassLevel0", "x='1'", url=base, datetime="2026-12-01T00:00:00Z/2026-12-02T00:00:00Z")
+    msg = str(e.value)
+    assert "HTTP 400" in msg and "Invalid datetime" in msg
+    assert "collections=BiomassLevel0" in msg and "datetime=2026-12-01T00:00:00Z/2026-12-02T00:00:00Z" in msg
+
+
 def test_fake_catalogue_route_serves_the_same_answers():
     cat = FakeCatalogue({"BiomassLevel0": [item(RAW0S), item(level_id(track=31, frame=5))]})
     with serve({("GET", "/search"): cat.route()}) as base:

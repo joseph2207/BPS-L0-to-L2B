@@ -87,9 +87,21 @@ def _get(url, params=None):
             last = f"HTTP {r.status_code}"
             continue
         if r.status_code != 200:
-            raise CatalogueError(f"catalogue answered HTTP {r.status_code} for {url}")
+            why = " ".join(r.text.split())[:300]
+            raise CatalogueError(f"catalogue answered HTTP {r.status_code} for {_query(url, params)}: {why}")
         return r.json()
-    raise CatalogueError(f"catalogue unreachable after {RETRIES + 1} attempts ({last}): {url}")
+    raise CatalogueError(f"catalogue unreachable after {RETRIES + 1} attempts ({last}): {_query(url, params)}")
+
+
+def _query(url, params):
+    """The request as a readable URL (catalogue searches carry no credentials)."""
+    return url + ("?" + "&".join(f"{k}={v}" for k, v in params.items()) if params else "")
+
+
+def stac_range(start: datetime, end: datetime) -> str:
+    """A closed STAC datetime range in UTC ending in Z, as ESA's scripts send it (MAAP's catalogue answered
+    HTTP 400 to a range written with "+00:00" and an open end)."""
+    return "/".join(t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t in (start, end))
 
 
 def search(collection, cql, bbox=None, url=None, datetime=None, max_items=None):
@@ -245,8 +257,11 @@ def aux_candidates(product_type, baseline, acq_times, search=search) -> list[dic
     return rank_aux(items, baseline, acq_times)
 
 
+FAR_END = datetime(2100, 1, 1, tzinfo=timezone.utc)  # ponytail: a closed range's end for "any L0 after t"
+
+
 def any_l0_after(t, search=search) -> bool:
-    return bool(search("BiomassLevel0", None, datetime=f"{t.isoformat()}/..", max_items=1))
+    return bool(search("BiomassLevel0", None, datetime=stac_range(t, FAR_END), max_items=1))
 
 
 def previous_fd(stack, phase, coverage, search=search):

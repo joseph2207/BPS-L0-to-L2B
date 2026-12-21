@@ -165,6 +165,18 @@ def test_major_cycle_still_being_acquired_is_left_out():
     assert not [c for c in cat.calls if c[1] is None]
 
 
+def test_every_date_range_sent_to_the_catalogue_is_closed_and_ends_in_z():
+    import re
+    z_range = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+    dec = {"day1": datetime(2026, 12, 9, 10, tzinfo=timezone.utc)}
+    # a complete pass (RAW_0M, AUX_ORB, AUX_ATT, AUX_TEC by date), then a cycle still being acquired (any later L0)
+    for l0s, later in ((complete(*range(1, 8)), True), (complete(1, 2, 3, **dec), False)):
+        cat = catalogue(l0s, later=later)
+        find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=cat.search)
+        sent = [c[3] for c in cat.calls if c[3]]
+        assert sent and all(re.fullmatch(z_range, s) for s in sent), sent
+
+
 def test_more_than_8_cycles_keeps_the_latest_8():
     out = passes(complete(*range(1, 10)))
     assert cycles(out) == [2, 3, 4, 5, 6, 7, 8, 9]
