@@ -79,3 +79,15 @@ def test_pass_needed():
     assert not pass_needed(entries, translate(aoi, 0.01), aoi, False)
     assert pass_needed(entries, translate(aoi, 0.05), aoi, False)
     assert pass_needed(entries, foot, aoi, True)
+
+
+def test_a_baseline_with_fewer_dates_gives_way():
+    g = group({"02": ALL, "03": [3]})
+    cycles = l0_cycles_of_frame(g, [])
+    s = start_of(g, cycles, "02", False)
+    assert (s["start"], s["baseline"]) == ("L1A", "02")
+    s = start_of(g, cycles, "03", False)
+    assert (s["start"], s["baseline"]) == ("L1A", "02")
+    g = group({"01": ALL, "03": ALL})
+    s = start_of(g, l0_cycles_of_frame(g, []), "02", False)
+    assert (s["start"], s["baseline"]) == ("L1A", "03")

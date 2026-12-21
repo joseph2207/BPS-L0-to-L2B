@@ -24,7 +24,8 @@ def l0_cycles_of_frame(group: dict, entries: list[dict]) -> set[int]:
 
 def start_of(group: dict, l0_cycles: set[int], baseline: str, force_l0: bool) -> dict:
     """{"start": "L1A" | "L0" | "skip", "baseline", "products", "why"}: the L1A of one baseline, the chosen one if it
-    has every cycle L0 has, else the most recent that does; else L0. A stack never mixes baselines."""
+    has every cycle L0 has, else the most recent that does; else L0. A baseline with a strict subset of another's
+    cycles gives way. A stack never mixes baselines."""
     def from_l0(why):
         return {"start": "L0", "baseline": None, "products": [], "why": why}
 
@@ -34,6 +35,7 @@ def start_of(group: dict, l0_cycles: set[int], baseline: str, force_l0: bool) ->
     for p in group["products"]:
         have.setdefault(p["baseline"], set()).add(p["cycle"])
     full = [b for b, cycles in have.items() if l0_cycles <= cycles]
+    full = [b for b in full if not any(have[b] < have[o] for o in full)]
     if not full:
         b = max(have, key=lambda b: (len(have[b]), int(b)))
         missing = sorted(l0_cycles - have[b])
