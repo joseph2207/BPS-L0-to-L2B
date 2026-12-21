@@ -30,7 +30,9 @@ def test_buildcheck_ok(envs_root, tmp_path):
     assert {v: e["tag"] for v, e in m["versions"].items()} == {
         "4.4.2": "04.42", "4.4.3": "04.43", "4.4.4": "04.44", "4.4.5": "04.45", "4.5.0": "04.50"}
     assert all(Path(e["bin"]).is_absolute() for e in m["versions"].values())
-    fixed = ["L2B FH quick-look mask (from BPS 4.5.0)", "L2B FD quick-look masks (from BPS 4.5.0)"]
+    fixed = ["L2B FH quick-look mask (from BPS 4.5.0)", "L2B FD quick-look masks (from BPS 4.5.0)",
+             "L1 framing orbit times (from BPS 4.5.0)", "L1 product orbit times (from BPS 4.5.0)",
+             "stack calibration Doppler time (from BPS 4.5.0)"]
     assert {v: e["fixes"] for v, e in m["versions"].items()} == {
         "4.4.2": fixed, "4.4.3": fixed, "4.4.4": fixed, "4.4.5": fixed, "4.5.0": []}
     assert len(m["image"]["lock_sha256"]) == 64
@@ -38,10 +40,10 @@ def test_buildcheck_ok(envs_root, tmp_path):
 
 def test_buildcheck_catches_bad_env(tmp_path):
     env = tmp_path / "envs" / "bps-4.4.5"
-    for _, _, rel, _, new in FIXES:  # BPS code with the fixes already in, so the version check runs
+    for _, _, rel, _, new, places in FIXES:  # BPS code with the fixes already in, so the version check runs
         f = env / "lib" / "python3.12" / "site-packages" / "bps" / rel
         f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(new)
+        f.write_text("\n".join([new] * places))
     exe = env / "bin" / "bps_l2a_processor"
     exe.parent.mkdir(parents=True)
     exe.write_text("#!/bin/sh\necho 'bps_l2a_processor, version 4.4.4'\n")
