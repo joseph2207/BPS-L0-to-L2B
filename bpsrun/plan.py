@@ -12,7 +12,7 @@ from bpsrun.config import Config
 UNKNOWN_GB = 0.5  # per product of unknown size
 AUX_TYPES = {"FH": "AUX_PP2_FH", "FD": "AUX_PP2_FD", "AGB": "AUX_PP2_AB"}
 RAM_GB = {"FH": 30, "FD": 30, "AGB": 64}
-SCHEMA = 3  # 3: L1 plans; 2: aux_candidates (plans of another schema are rebuilt)
+SCHEMA = 4  # 4: L1C plans and force_l0; 3: L1 plans; 2: aux_candidates (plans of another schema are rebuilt)
 
 
 class PlanError(Exception):
@@ -20,7 +20,8 @@ class PlanError(Exception):
 
 
 def inputs_hash(cfg: Config) -> str:
-    d = [cfg.aoi.wkt, cfg.mission_phase, cfg.desired_output, cfg.baseline, cfg.global_coverage]
+    d = [cfg.aoi.wkt, cfg.mission_phase, cfg.desired_output, cfg.baseline, cfg.global_coverage,
+         cfg.force_l0]
     return hashlib.sha256(json.dumps(d).encode()).hexdigest()
 
 

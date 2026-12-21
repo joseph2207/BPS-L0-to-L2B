@@ -284,7 +284,7 @@ def test_l1_plan_counts_runs_over_the_aoi():
     assert set(p["aux_candidates"]) == {"AUX_INS___", "AUX_PP1___"}
     assert len(p["aux_candidates"]["AUX_INS___"]) == 2  # every creation, not only the newest
     lo, hi = p["estimates"]["hours"]
-    assert 0 < lo < hi and p["estimates"]["disk_gb"] > 5 and p["schema"] == 3
+    assert 0 < lo < hi and p["estimates"]["disk_gb"] > 5 and p["schema"] == 4
     json.dumps(p)
 
 
