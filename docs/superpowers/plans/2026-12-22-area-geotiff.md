@@ -503,8 +503,8 @@ count is 2.
   - `test_tiff_only_from_the_catalogue_to_the_files`: with `INTELLECT_OUTPUTS=1`: exit 0, two `.tiff` in
     `outDir/products` (their first bytes are a TIFF's) and no zip, share 1.0 in the report, the report zip, and the token
     in no file under the work folder except the inputs.
-  - `test_tiff_only_from_l0_delivers_bps_products_when_they_cannot_be_drawn`: `force_l0=true` with the stand-in, whose
-    products have no tables: exit 2 without the switch, the zips of the products, and the reason in the report.
+  - `test_tiff_only_from_l0_delivers_bps_products_when_they_cannot_be_drawn`: the same switch and `force_l0=true` with
+    the stand-in, whose products have no tables: exit 2, the zips of the products, and the reason in the report.
 - [ ] **Step 2: Run them; fix what they show.**
 - [ ] **Step 3: README**: the input table (`desired_output`, `force_l0`, `keep_l1c`, the new `tiff_only`); a section "The
   area as GeoTIFF" after "L1C" (what it gives, which products and levels, what `bps_version` means, how to open the files
