@@ -141,7 +141,7 @@ def check_env(env: Path, version: str) -> None:
             raise RuntimeError(f"{version}: {f.relative_to(env)} has missing libraries: {missing}")
     if extra := unexpected_vars(env):
         raise RuntimeError(f"{version}: activation sets variables the runner does not: {sorted(extra)}")
-    for kind in ("AUX_INS___", "AUX_PP1___"):
+    for kind in ("AUX_INS___", "AUX_PP1___", "AUX_PPS___", "FNF"):
         r = auxread.read_aux(py, kind, env / "no-such-product", version)
         if "import_error" in r:
             raise RuntimeError(f"{version}: no {kind} reader: {r['import_error']}")
@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as e:
             print(f"FAIL: {e}", file=sys.stderr)
             return 1
-        print(f"ok {v}: 7 processors, tags, JobOrder parsers, framing libraries, ldd, activation, AUX readers, stack forecast, CRS"
+        print(f"ok {v}: 7 processors, tags, JobOrder parsers, framing libraries, ldd, activation, AUX and FNF readers, stack forecast, CRS"
               + (f"; fixes: {', '.join(fixes)}" if fixes else ""))
         versions[v] = {"tag": tag_for(v), "bin": str((env / "bin").resolve()), "fixes": fixes,
                           "processors": sorted(PROCESSORS.values())}
