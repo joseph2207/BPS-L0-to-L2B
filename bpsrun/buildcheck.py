@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import bpsfixes
 from . import auxread
-from .joborder import KINDS, bps_parse, render, sample_values
+from .joborder import bps_parse, render, sample_values
 from .l1cplan import stack_needs
 from .versions import PROCESSORS, bps_env, tag_for
 
@@ -125,8 +125,6 @@ def check_env(env: Path, version: str) -> None:
         if r.returncode or got not in (tag, "-"):
             raise RuntimeError(f"{version}: {kind} EXPECTED_PROCESSOR_VERSION is {got!r}, "
                                f"expected {tag!r} {r.stderr.strip()[-200:]}")
-        if kind not in KINDS:
-            continue  # the stack processor has no JobOrder kind yet
         err = bps_parse(py, kind, render(kind, sample_values(kind, tag)))
         if err:
             raise RuntimeError(f"{version}: BPS {kind} parser rejects our JobOrder: {err}")

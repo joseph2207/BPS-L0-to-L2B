@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import re
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
-KINDS = ("L2A", "FH", "FD", "AGB", "L1F", "L1")
+KINDS = ("L2A", "FH", "FD", "AGB", "L1F", "L1", "STA")
 _COMMON = {"VERSION", "CPU_CORES", "RAM_MB", "OUTPUT_DIR", "BASELINE"}
 PLACEHOLDERS: dict[str, set[str]] = {
     "L2A": _COMMON | {"PATH_FNF", "TYPE_STA1S", "LIST_OF_STA_FILES",
@@ -22,11 +23,13 @@ PLACEHOLDERS: dict[str, set[str]] = {
                      "TYPE_RAW0S", "PATH_RAW0S", "TYPE_RAW0M", "PATH_RAW0M", "PATH_AUX_ORB",
                      "PATH_AUX_ATT", "AUX_TEC_INPUT", "PATH_AUX_INS", "PATH_AUX_PP1",
                      "TYPE_SCS__1S", "TYPE_SCS__1M", "TYPE_DGM__1S"},
+    "STA": _COMMON | {"DISK_MB", "MISSION_PHASE", "SWATH", "PATH_FNF", "TYPE_SCS1S", "LIST_OF_SCS_FILES",
+                      "PATH_AUX_PPS", "TYPE_STA__1S", "TYPE_STA__1M"},
 }
 RAW = {"PREVIOUS_FD_INPUT", "CFG_FILES", "AUX_TEC_INPUT"}  # already-built XML (blocks below); not escaped
 _TEMPLATES = Path(__file__).parent / "templates"
 _FILES = {"L2A": "l2a.xml", "FH": "l2b_fh.xml", "FD": "l2b_fd.xml", "AGB": "l2b_agb.xml",
-          "L1F": "l1f.xml", "L1": "l1.xml"}
+          "L1F": "l1f.xml", "L1": "l1.xml", "STA": "sta.xml"}
 PARSERS = {
     "L2A": "bps.l2a_processor.core.parsing:parse_l2a_job_order",
     "FH": "bps.l2b_fh_processor.core.parsing:parse_l2b_job_order",
@@ -34,6 +37,7 @@ PARSERS = {
     "AGB": "bps.l2b_agb_processor.core.parsing:parse_l2b_job_order",
     "L1F": "bps.l1_framing_processor.core.parsing:parse_l1_job_order",
     "L1": "bps.l1_processor.core.parsing:parse_l1_job_order",
+    "STA": "bps.stack_processor.interface.external.parsing:parse_stack_job_order",
 }
 _SNIPPET = ("import sys, importlib\n"
             "m, f = sys.argv[1].split(':')\n"
@@ -124,4 +128,13 @@ def sample_values(kind: str, tag: str = "04.45", fd: str | None = None) -> dict:
                  CFG_FILES=cfg_files_block({k: f"/res/{k.lower()}" for k in ("DEM", "GMF", "IRI")}),
                  AUX_TEC_INPUT=aux_tec_block(["/in/BIO_AUX_TEC____T1", "/in/BIO_AUX_TEC____T2"]),
                  TYPE_SCS__1S="S3_SCS__1S", TYPE_SCS__1M="S3_SCS__1M", TYPE_DGM__1S="S3_DGM__1S")
+    if kind == "STA":
+        scs = []
+        for c in (1, 2, 3):
+            start = datetime(2026, 9, 15, 22, 13, 22) + timedelta(days=3 * (c - 1))
+            scs.append(f"/in/BIO_S1_SCS__1S_{start:%Y%m%dT%H%M%S}_{start + timedelta(seconds=20):%Y%m%dT%H%M%S}"
+                       f"_T_G01_M05_C0{c}_T029_F001_01_E2RNT{c}")
+        v.update(LIST_OF_SCS_FILES=scs, DISK_MB="56320", MISSION_PHASE="TOMOGRAPHIC", SWATH="S1",
+                 TYPE_SCS1S="S1_SCS__1S", TYPE_STA__1S="S1_STA__1S", TYPE_STA__1M="S1_STA__1M",
+                 PATH_FNF="/in/fnf", PATH_AUX_PPS="/in/BIO_AUX_PPS")
     return v
