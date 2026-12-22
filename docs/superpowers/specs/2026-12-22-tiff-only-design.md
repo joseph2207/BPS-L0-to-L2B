@@ -1,8 +1,8 @@
 # One GeoTIFF of the area (`tiff_only`), and L1A and L1B outputs: design
 
-Status: draft for Joseph's review, 2026-12-22. Builds on release 2026.12.5 (`main` at b22b369).
-Parent design: `docs/superpowers/specs/2026-12-19-l0-to-l2b-design.md` (its decisions still hold unless this
-document changes them).
+Status: revised after three reviews (SAR science, software and operations, build plan), 2026-12-22. For Joseph's
+review. Builds on release 2026.12.5 (`main` at b22b369). Parent design:
+`docs/superpowers/specs/2026-12-19-l0-to-l2b-design.md`; its decisions hold unless section 13 lists them as replaced.
 
 ## 1. Intent
 
@@ -25,198 +25,299 @@ products to geocode and mosaic themselves.
 
 ## 2. Goals, non-goals, anti-goals
 
-Goals
+Goals (this release)
 - A `tiff_only` input (true or false, default false) on the L0 to L2B service.
 - `desired_output` accepts L1A, L1B, L1C, FH, FD and AGB. L1A and L1B replace L1.
-- `tiff_only=false`: one zip with every product the run made.
-- `tiff_only=true`: one GeoTIFF over the area, covering as much of it as the acquisitions allow.
+- `tiff_only=false`: one zip with every product the run made, for every desired_output.
+- `tiff_only=true` with L1A or L1B: one GeoTIFF over the area, covering as much of it as the acquisitions allow.
+
+Next release (question Q1)
+- `tiff_only=true` with L1C, FH, FD and AGB (outline in 5.6). Until then config refuses the combination.
 
 Non-goals
-- L2A as a desired_output (still delivery 3 of the parent design).
-- New calibration or geolocation algorithms: the TIFF uses BPS's own calibration and geolocation tables.
-- Phase, coherence or polarimetric decompositions in the TIFF.
+- L2A as a desired_output (delivery 3 of the parent design).
+- Terrain flattening, a noise model or a geolocation of our own: the TIFF uses BPS's calibration (beta nought),
+  and the incidence angles and geolocation BPS writes in each product's LUT file.
+- Balancing the seams between swaths empirically.
+- Phase, coherence or polarimetric decompositions.
 
 Anti-goals (a failure even if it runs)
-- Radiometric steps at swath joins caused by mosaicking a quantity that depends on the incidence angle.
-- Pixels that cannot be traced to the swath and dates they came from.
-- A broken products zip that loses a whole run's output.
-- Any change for `tiff_only=false` runs beyond packaging (same products, same processing).
+- Mixing the incidence angles or dates of different passes in one pixel.
+- A pixel that cannot be traced to the pass and dates it came from.
+- Counting one acquisition twice in a mean.
+- A products zip that loses earlier products when the disk fills.
+- A run that stops early and delivers nothing it had finished.
+- Any change to the processing for `tiff_only=false` (packaging only).
 
 ## 3. Inputs
 
-- `tiff_only`: true or false, default false, parsed like `force_l0` (`config._bool`).
+- `tiff_only`: parsed like `force_l0` (`config._bool`). Not part of `inputs_hash`: the plan does not depend on it.
 - `desired_output`: L1A, L1B, L1C, FH, FD or AGB. `L1` is refused: "desired_output=L1 is now L1A (the SCS
   products) or L1B (the DGM products)."
-- `force_l0` works with L1A, L1B and L1C (today: L1 and L1C).
-- L1A and L1B run the same processing as today's L1: framing and L1 runs produce SCS__1S, SCS__1M and DGM__1S
-  together (`l1run.L1_TYPES`). They differ only in what is delivered.
-- `plan_only` with `tiff_only=true` shows the passes in the order the TIFF would use them (section 6).
+- `config.level(out)` returns "L1" for L1A and L1B and `out` otherwise. Every place that dispatches on the
+  processing level uses it: the plan's build and limits, `inputs_hash`, the runner's dispatch, the resource-folder
+  and memory checks (`__main__.py`, `preflight.check_memory`) and the `force_l0` check. Only delivery (section 4)
+  and messages read L1A or L1B. L1A and L1B therefore share `plan.json` and the pass markers, and plans made for
+  L1 stay valid.
+- `force_l0` works with L1A, L1B and L1C.
+- `tiff_only=true` is refused with L1C, FH, FD and AGB: "tiff_only works with desired_output L1A or L1B in this
+  release; L1C, FH, FD and AGB come in the next one."
+- `tiff_only=true` is refused for an area across the antimeridian (a MultiPolygon split at ±180°): its bounding
+  box would span the globe.
+- `plan_only` with `tiff_only=true` also prints the TIFF's grid size and its size in MB.
 
 ## 4. Outputs
 
 Today on Intellect (`INTELLECT_OUTPUTS=1`): `outDir/products` holds one zip per product, `outDir/report` holds
 `BPS_report_<UTC time>.zip` (`intellect.py`). Local runs keep products as folders in `outDir`.
 
+On Intellect, in both modes
+- Each final product is appended, as soon as it is final, to one zip,
+  `outDir/products/BPS_products_<UTC time>.zip` (ZIP_STORED, the rasters are compressed already), with the product
+  folder at the top of the zip; then its folder is deleted. Same points and same disk as today's per-product zips:
+  L1A and L1B per frame (`l1run.run_pass`), L1C per stack (`l1crun`), FH, FD and AGB at the end
+  (`intellect.export_outputs`).
+- What is delivered follows desired_output, through one helper `delivered(products, desired_output)` used by every
+  export, the end-of-run export included: L1A gives SCS__1S and SCS__1M, L1B gives DGM__1S, L1C gives STA__1S and
+  STA__1M, FH, FD and AGB give their L2B products. The folders of the types L1A or L1B leave out are deleted when
+  their pass is done.
+- Append with rollback: before appending, keep the offset where the zip's central directory starts and the bytes
+  from there to the end. On any error, a full disk included, write them back at that offset and truncate, so the
+  zip is exactly as before, then raise. A zip that does not open is never appended to (`zipfile` would start a new
+  archive at its end and hide the earlier members without an error): log it and start a new zip with a new name.
+  Names already in the zip are skipped, so exporting twice changes nothing. An existing `BPS_products_*.zip` in
+  `outDir/products` is reused. ZIP64 covers zips over 4 GB and over 65,535 members.
+- `_export`'s "Saved N products" counts the zip's members.
+
 `tiff_only=false`
-- Intellect: `outDir/products` holds one file, `BPS_products_<UTC time>.zip` (ZIP_STORED, the rasters are
-  compressed already), with each product folder at the top of the zip. L1A delivers SCS__1S and SCS__1M, L1B
-  delivers DGM__1S, L1C the STA__1S, FH, FD and AGB the L2B products (as today).
-- Each product is appended to the zip as soon as it is final, the zip is closed after each product, then the
-  product folder is deleted: the same points and the same disk as today's per-product zips. The zip is valid after
-  every product. Known ceiling: a kill during the seconds of one append leaves the zip unreadable by standard tools
-  (repairable with `zip -FF`); today's `.part` trick cannot apply to a file that grows.
-- Local runs: unchanged (folders).
+- `outDir/products` holds the products zip. Local runs: unchanged (folders).
 
-`tiff_only=true`
-- The TIFF is made in both modes: Intellect puts it in `outDir/products` as the only file there; a local run
-  writes it to `outDir`. Name: `BPS_<desired_output>_<UTC time>.tif`.
-- The products it was made from are not delivered: on Intellect they are deleted once the TIFF is written.
-- If the TIFF step fails or no product covers the area, the products are delivered as with `tiff_only=false`, and
-  the report says why. The run's work is never lost to the TIFF step.
-- The report zip is unchanged and also lists, per pass, the dates and products the TIFF used.
+`tiff_only=true` (L1A or L1B)
+- After the last pass, the TIFF step reads the products from the zip (on Intellect, one product at a time,
+  extracted into the TIFF step's temp folder and deleted after use) or from their folders (local runs).
+- The TIFF is written in the work folder and moved into `outDir/products` (Intellect) or `outDir` (local runs)
+  only once complete. On Intellect the products zip is then deleted, so `products` holds the TIFF alone.
+- Name: `BPS_<desired_output>_<UTC time>.tif`. A local rerun replaces an earlier `BPS_<desired_output>_*.tif`.
+- If the TIFF step fails, the products zip stays and is delivered instead, and the report says why. This needs no
+  extra code: the zip is already complete.
+- If no product reaches the area (every frame was dropped as outside it), there is no TIFF and no zip. The run
+  ends `no_data` and `run.log` says so.
+- The report zip also holds the TIFF step's log, its job file and its result.
 
-## 5. What the TIFF holds
+## 5. What the TIFF holds (L1A and L1B)
 
-### 5.1 L1A and L1B
+### 5.1 Bands and the mosaic
 
-Output bands (float32):
+Output bands, float32:
 
 | Band | Content |
 |------|---------|
-| 1-4 | HH, HV, VH, VV: gamma nought, linear power, the mean over every date of one pass that reaches the pixel |
-| 5 | Which pass the pixel came from: its rank in the TIFF's metadata list (1 = the pass covering most of the area), 0 = not covered |
-| 6 | How many dates were averaged at the pixel |
+| 1-4 | HH, HV, VH, VV: gamma nought, ellipsoid incidence (5.2), linear power, the mean over the dates of one pass at the pixel |
+| 5 | Source pass: its index in the TIFF's metadata list of passes; 0 = not covered |
+| 6 | Number of dates averaged at the pixel |
+| 7 | Incidence angle on the ellipsoid, degrees, the mean over those dates |
 
-A pass is one swath of one major cycle on one track, as in the plan (`S1_G01_M05_T029`). Its dates are the repeat
-cycles of that pass (7 in TOMOGRAPHIC, 3 in INTERFEROMETRIC), all the frames of a date included.
+A pass is one swath of one major cycle on one track, as in the plan (`S1_G01_M05_T029`). Its dates are its repeat
+cycles (7 in TOMOGRAPHIC, 3 in INTERFEROMETRIC).
 
-Mosaic rule. Passes are ranked by how much of the area the union of their dates covers, most first; ties go to the
-pass with more dates over the area, then the most recent. Each pixel takes the highest-ranked pass that has at
-least one date there. Passes are never averaged together: different incidence angles and dates are not mixed in
-one pixel. Joseph's example (S1 90%, S2 5%, S3 5%) gives S1 wherever S1 reaches, S2 in the part only S2 reaches,
-then S3.
+Per pass:
+1. Each product is geocoded onto the output grid (5.3).
+2. The products of one date, the frames of one acquisition, are merged first. Where two frames overlap (2 s, about
+   14 km along track: `FRAME_OVERLAP` in `transcoder/utils/constants.py`), their values are averaged into one
+   sample, so a date counts once.
+3. The pass's value is the mean of its dates in linear power. Band 6 counts distinct dates.
 
-L1A is made from SCS__1S (single-look), L1B from DGM__1S (BPS's multilooked ground-range product).
+Mosaic, one rule, applied once all passes are geocoded:
+- A pass holds a cell when at least half its dates reach it, rounded up (4 of 7, 2 of 3). Near a pass's edge the
+  orbit baselines shift the dates' footprints, so only some dates reach there; such cells are not held.
+- Passes are ranked by the share of the area they hold, then by their number of dates, then by their most recent
+  date, then by pass id, so the order is always the same.
+- Each cell takes the highest-ranked pass that holds it. A cell that no pass holds takes the pass with the most
+  dates there (ties by rank). A cell that no date reaches is uncovered.
+- Passes are never averaged together. Joseph's example (S1 90%, S2 5%, S3 5%) gives S1 wherever S1 holds, S2 where
+  only S2 does, then S3.
+
+L1A is made from SCS__1S, L1B from DGM__1S.
 
 ### 5.2 Radiometry
 
-- **Gamma nought, not beta nought.** L1 rasters hold beta nought (`biomass_l1product_writer.py:680`,
-  `PixelQuantityType.BETA_NOUGHT`), which depends strongly on the incidence angle, so swaths in beta nought do not
-  join. Gamma nought varies far less with incidence angle over vegetation, which is what makes a mosaic of swaths
-  consistent. BPS's own table gives it: `gammaNought = tan(theta)`, `sigmaNought = sin(theta)`, with theta the
-  incidence angle corrected for the range terrain slope from the DEM (`l1_lut_writer.compute_geometric_lut`).
-  BPS L2A multiplies power by the table (`fh_commands.py:1429`), so: gamma0 = |DN|^2 * tan(theta).
-- **Noise.** BPS's per-polarization denoising table is the noise in sigma nought (L2A computes
-  `power * sigmaNought - denoising`, `fh_commands.py:1427-1430`). Per date: gamma0 = (|DN|^2 * sin(theta) - N) /
-  cos(theta). Noise changes across the swath, so without this the cross-polarizations show steps at swath joins.
-  Joseph decides (question Q1). Means that end at or below zero are set to 1e-5 (-50 dB), so 0 keeps meaning "no
-  data".
-- **Averaging in linear power**, never in amplitude or dB, so the mean is not biased by speckle.
-- **Output in linear power**, float32. Band descriptions name the quantity and polarization.
+- BPS writes beta nought (`biomass_l1product_writer.py`, `PixelQuantityType.BETA_NOUGHT`; line 680 in 4.5.0, 684
+  in 4.4.x): beta0 = |DN|^2 for SCS (complex) and DN^2 for DGM, whose pixels are amplitudes (pixel representation
+  ABS; BPS's quick-look and ESA's scripts square them). Borneo's L1A and L1B TIFFs agreeing within about 0.1 dB on
+  average confirms it on real data (section 10).
+- Beta nought depends strongly on the incidence angle, so swaths in beta nought do not join. The TIFF holds
+  gamma0 = beta0 * tan(theta_ell), with theta_ell the incidence angle on the ellipsoid from the LUT's
+  `incidenceAngle` layer. It is smooth across the swath, so interpolating it between LUT nodes is exact enough.
+- Not BPS's own `gammaNought` table: that is tan of the local incidence angle, terrain slope included
+  (`l1_lut_writer.compute_geometric_lut`), sampled at the LUT nodes, by default every 20 range samples and 120
+  lines (`biomass_l1product._default_lut_parameters`; AUX_PP1 sets the real values), a few hundred metres apart.
+  Interpolated to 46 m cells it paints blotches of several dB that follow the node grid, and in layover and shadow
+  it is 0, negative or infinite. BPS L2A uses it at its own coarse scale.
+- The TIFF is therefore "gamma nought, ellipsoid incidence, not terrain-flattened", and its band descriptions and
+  metadata say so. Slopes facing the radar stay brighter, as in Sentinel-1's ellipsoid gamma nought.
+- Thermal noise: not subtracted (question Q2). BPS never denoises SCS, and denoises DGM only when AUX_PP1's thermal
+  denoising flag is on; the product's `thermalDenoisingFlag` says which, and the TIFF's metadata records it.
+- Averaging is in linear power, never in amplitude or dB (averaging single-look data in dB biases it low by about
+  2.5 dB). Output in linear power. With no noise subtracted every value is positive, so 0 can only mean "no data"
+  and no floor is needed.
+- Inputs: NaN and the products' no-data value (-9999, in the focusing margins and as the LUT's fill value) are
+  masked in the rasters and in every LUT layer used, before squaring or interpolating. NaN is the no-data value in
+  between. BPS's reader writes the file's no-data value back with its default fill
+  (`biomass_l1product_reader.py:89` in 4.5.0), so the TIFF step masks it itself, the same way in every version.
+- Products made without the DEM (the annotation's height-model flag is false: BPS fell back to the ellipsoid, which
+  misplaces hilly terrain by about 1 km per 500 m of height) are left out of the TIFF and listed in the report.
 
 ### 5.3 Geocoding
 
-- Each product's latitude and longitude come from its own LUT file (`latitude`, `longitude`, `height` layers that
-  BPS computes from the DEM). It is the same geolocation BPS L2A geocodes from (Delaunay interpolation of the
-  table's latitude and longitude, `l2a_common_functionalities.geocoding`). The GCPs in the GeoTIFFs are not
-  enough: they are every 125 range samples and 750 lines (`footprint_utils.py:87-88`), kilometres apart, and
-  interpolating between them misplaces hilly terrain by hundreds of metres.
-- LUT axes are azimuth time (from the file's reference time) and slant-range time (`l1_lut_reader.py`). They map
-  to SCS pixels with the product's time axes, and to DGM pixels through the product's ground-to-slant polynomials.
-  Both are read with BPS's own `BIOMASSL1ProductReader` and `read_lut_file`, present with the same calls in 4.4.2
-  to 4.5.0.
-- Warping uses GDAL 3.10, already in every BPS environment (the orchestrator environment has none): one VRT per
-  product with geolocation arrays (latitude and longitude resampled onto a regular grid of that product's pixels),
-  warped to the output grid with `average` resampling of linear power. Output pixels finer than the input are
-  filled by GDAL's inverse mapping, not left empty.
-- Output grid: EPSG:4326, the bounding box of the area's polygon snapped to the cell size. The cell is the larger
-  of the DGM's range and azimuth pixel spacings (from its annotation), converted to degrees at the area's central
-  latitude separately for x and y so cells are about square on the ground. L1A uses the same cell as L1B.
-- Pixels outside the polygon and pixels no pass reaches are 0 in every band (Joseph's "black pixels").
+- Geolocation comes from each product's LUT latitude and longitude, which BPS computes with the DEM: the same
+  geolocation BPS L2A geocodes from (`l2a_common_functionalities.geocoding`). The GeoTIFFs' GCPs are not used: they
+  are much sparser, and their spacing differs between versions.
+- LUT axes are slant-range time and azimuth time from the file's `startTime`. Each layer group has its own axes,
+  which `l1_lut_reader` returns per layer. They map to pixels: for SCS through its range and azimuth time axes; for
+  DGM through its ground-to-slant polynomials, evaluated at each node's own azimuth time (BPS's helper evaluates
+  them at the first line only).
+- Warping uses GDAL 3.10, present in every BPS environment: per product, a VRT with geolocation arrays at the LUT
+  node spacing (`PIXEL_STEP`, `LINE_STEP`, `GEOREFERENCING_CONVENTION=PIXEL_CENTER`), warped onto the output grid
+  with `average` for power and `bilinear` for the incidence angle, NaN as source and destination no-data.
+- Accuracy, stated in the TIFF's metadata and the README: as BPS L2A's, about one cell on flat terrain, and in hills
+  up to a few hundred metres between LUT nodes (height difference / tan(incidence)). Layover and shadow are not
+  flagged in this release.
+- Output grid: EPSG:4326 on BPS's DGG lattice at half its 3" spacing (`transcoder/utils/dgg_utils.py`): 1.5" in
+  latitude (about 46 m), and in longitude 1.5" between 50°S and 50°N, 2.25" up to 60° and 3" beyond, with pixel
+  centres on the lattice. The TIFF therefore overlays FD pixel for pixel and FH and AGB two to one. The grid covers
+  the area's bounding box, snapped outward to the lattice. An area across two longitude bands uses its centre's
+  band. L1A and L1B use the same grid.
+- Cells outside the polygon and uncovered cells are 0 in every band, and 0 is tagged as the TIFF's no-data value.
+  Viewers that ignore the tag show those cells black (Joseph's "black pixels"). QGIS and statistics skip them; QGIS
+  draws them transparent unless its no-data colour is set to black.
 
-### 5.4 L1C
+### 5.4 File
 
-Not decided (question Q3). Proposal: the same layout and rules as L1A, made from each stack's coregistered SCS
-and its own LUT, one pass per stack.
+- GeoTIFF with `TILED=YES`, `COMPRESS=DEFLATE`, `PREDICTOR=3`, `BIGTIFF=IF_SAFER`.
+- Metadata: per pass, its index, id, dates, the products used and those left out with the reason; per product, the
+  BPS version, AUX_PP1 and AUX_INS; the notes on quantity, noise and accuracy. Band descriptions name the quantity
+  and polarization.
+- Size before compression: cells * 7 * 4 bytes. Borneo's area: about 576 * 591 cells, about 10 MB.
 
-### 5.5 FH, FD and AGB
+### 5.5 Seams
 
-The L2B products are already on a latitude-longitude grid (geotransform, no GCPs:
-`biomass_l2bfhproduct_writer.py:686-693`). The TIFF holds the map and its quality layer (FH: `_i_fh.tiff` and
-`_i_fhquality.tiff`; FD and AGB: their map and quality or uncertainty layers), on the products' own grid with no
-resampling, cut to the area. Several tiles are mosaicked (tiles do not overlap). Uncovered pixels: see Q5.
+Seams remain, and this release does not balance them:
+- HH and VV keep a few tenths of a dB between swaths several degrees apart (angle dependence that gamma nought does
+  not remove); HV and VH much less.
+- Passes up to 10 weeks apart can differ by 0.5 to 1 dB at P-band (moisture, rain).
+- In hills each swath sees the slopes differently, since gamma nought here is not terrain-flattened.
 
-## 6. Which passes run when `tiff_only=true` (L1A and L1B)
+Bands 5 to 7 show where each pass, date count and angle applies, so users can tell a seam from a change on the
+ground.
 
-Today every pass over the area runs, in name order (`l1run.run_l1`). With `tiff_only=true`:
+### 5.6 Next release: L1C, FH, FD and AGB (outline, depends on Q1)
 
-- Passes are ranked by the area their planned L0 footprints cover. The first-ranked pass is the first-pass gate.
-- After each pass, the part of the area still uncovered is the area minus the union of that pass's done products'
-  L1 footprints (`frames.scs_footprint`), each shrunk by 1 km, because the estimate came within about 2 km of
-  BPS's footprints. The next pass runs only if its planned footprint reaches the uncovered part; otherwise it is
-  skipped and logged. The TIFF's actual coverage then comes from the geocoded pixels, so a pass that turns out to
-  add nothing changes nothing in the TIFF.
-- The prefetch still downloads the next pass during the current one's L1 runs; a skipped pass's download is
-  deleted.
-- Borneo example: S1 alone covers the area, so S2 and S3 are skipped, about half of today's L1 runs.
-- `tiff_only=false`, L1C, FH, FD and AGB: unchanged.
-- `plan_only`: the plan lists passes in rank order with their planned coverage; its run and disk estimates still
-  count every pass (an upper bound) and say so.
+- L1C: per stack, average the coregistered dates in the stack's primary geometry and warp once, so there is no
+  misregistration between dates. The STA LUT's azimuth axis is relative to its first node, so its axes are rebuilt
+  as L2A does (`l2a_processor/commands.py`). The bands allow XX where AUX_PPS combines HV and VH. The stacks
+  themselves are the input, since `l1crun` deletes a pass's L1 products after stacking.
+- FH, FD and AGB: mosaic the tiles (neighbouring tiles share one row and one column: take one), cut to the polygon,
+  keep the products' grid. Layers: FH `fh` and `fhquality`; AGB `agb` and `agb_std_dev`; FD `fd` and
+  `probability`, as float32. No-data -9999, not 0, since 0 is a real height, biomass or "no disturbance".
+
+## 6. Which passes run
+
+Every pass over the area runs, as today (`l1run.run_l1`), whatever `tiff_only` says, and the TIFF picks from all of
+them (5.1). This is the simplest rule that stays consistent: the result does not depend on footprint estimates, a
+pass whose products fail is covered by the next one, and the download, prefetch and marker logic do not change.
+
+Cost: passes the TIFF ends up not using are processed anyway. In Borneo that is S2 and S3, about 10 L1 runs or 50
+minutes at the logged 5 to 5.5 minutes per run. Skipping them can come later, decided per pass from the TIFF step's
+own coverage.
 
 ## 7. Where the TIFF is made
 
-A script shipped in the image (`bpsrun/tiffjob.py`) runs as a subprocess of the chosen BPS version's Python
-(`envs/bps-<version>/bin/python -I tiffjob.py job.json`): that environment has GDAL, numpy, netCDF4 and BPS's
-readers for the very version that made the products. The script imports nothing from `bpsrun`. The orchestrator
-writes the job file (area, products per pass with their dates, ranks, output path, desired_output) and reads a
-JSON result (bands written, coverage, products used or skipped with reasons). The script's output goes to
-`run.log`.
+- `bpsrun/tiffjob.py`, shipped in the image, runs as a subprocess of the chosen BPS version's Python
+  (`envs/bps-<version>/bin/python -I tiffjob.py job.json`), with the environment from `versions.bps_env` (it sets
+  `PROJ_DATA`, without which GeoTIFFs get no CRS). That environment has GDAL, numpy, netCDF4 and the readers of the
+  very version that made the products. The script imports nothing from `bpsrun`.
+- Job file: the area, the grid, the passes with their products (folder, or zip and member) and dates,
+  desired_output, the output path and the temp folder. Result: a JSON file, not stdout (GDAL and numpy warn there):
+  coverage per pass, bands written, products used or left out with reasons.
+- `CPL_TMPDIR` and every temp file go under the work folder's `tiff/`, which Intellect's storage and the disk-full
+  cleanup cover, unlike /tmp.
+- The script's output goes to `v<version>/logs/TIFF_<desired_output>.log`, which the report collects, and
+  `run.log` gets a summary.
+- Ctrl-C is handled as `runner.run_processor` does (terminate, then kill). No timeout, like the other steps.
 
-## 8. Failures
+## 8. Report and exit code
 
-- A product that cannot be read or geocoded is left out of its pass's mean, logged and listed in the report.
-- A pass with no usable product counts as uncovered, and the next pass is considered.
-- No product over the area: no TIFF; products delivered as with `tiff_only=false`; the log says so.
-- The TIFF step failing: the products are delivered instead; exit code as for a partial run.
+- The TIFF is one more target in `run_report.json`: `{"id": <tif name>, "kind": "TIFF", "status": "done" |
+  "failed" | "no_data", "products": [path], "message": ..., "passes": [{"id", "index", "coverage", "dates",
+  "used", "left_out": [{"id", "why"}]}]}`.
+- `exit_code` follows from it as for any target: a failed TIFF beside done units gives 2 (partial), `no_data`
+  gives 0. The results table prints it, and `_done_products` ignores it (it is a file).
+- A product that cannot be read or geocoded is left out of its pass, logged, and listed under `left_out`.
 
-## 9. Disk
+## 9. Disk and memory
 
-- `tiff_only=true`: products stay until the TIFF is written, then are deleted. Worst case three passes, two frames
-  and seven dates: 42 runs * 0.7 GB = 29 GB; Borneo: 7 * 0.7 = 4.9 GB. The plan's disk figure adds the products
-  of the passes it lists.
-- `tiff_only=false`: as today.
+- Disk on Intellect: unchanged up to the TIFF step, since products are zipped as they are made. The TIFF step adds
+  one extracted product (about 0.7 GB) and the TIFF itself. The plan's disk figure adds both.
+- Memory: about 50 bytes per cell per pass (sums, counts, the angle and one date in progress): Borneo's area under
+  0.1 GB, a 1° by 1° area about 0.3 GB per pass, plus GDAL's warp buffers. `plan_only` prints the figure.
 
 ## 10. Testing
 
-- Synthetic products (numpy arrays plus latitude and longitude grids, no BPS) for the TIFF core: constant power
-  and table give the expected gamma0; the date mean; the noise subtraction and floor; two overlapping passes take
-  the higher-ranked one; the uncovered part and the outside of the polygon are 0; band 5 and band 6.
-- In CI, inside the image: the script runs in every BPS environment against a product written by that version's
-  own BPS writer from synthetic data, and the TIFF's georeferencing is checked against the product's GCPs (each
-  GCP within one cell of where its lat and lon put it).
-- Config: L1 refused with its message, L1A and L1B accepted, `tiff_only` parsed, `force_l0` with L1A and L1B.
-- Zip: appending keeps the zip valid after each product; an interrupted append is detected and reported.
-- On MAAP: Joseph runs Borneo with L1B and `tiff_only=true` and sends the report and the TIFF.
+- The TIFF core, with synthetic arrays (power, latitude and longitude grids, incidence angles), run under every BPS
+  version's Python from the orchestrator's pytest, as `tests/test_auxread.py` runs each version's AUX readers:
+  constant beta0 and angle give the expected gamma0; the mean over dates; two frames of one date count once; a
+  pass with fewer than half its dates there does not hold a cell; two passes give the higher-ranked one; outside
+  the polygon and uncovered cells are 0; bands 5 to 7; -9999 is masked; a product made without the DEM is left out.
+- A reader contract in `buildcheck.check_env` for every environment: `BIOMASSL1ProductReader` and `read_lut_file`
+  import, and the attributes and LUT layers `tiffjob` uses exist. A BPS version that breaks them fails the image
+  build.
+- End-to-end stub runs get a `tiff.make()` seam to monkeypatch (the stub's L1 products hold no rasters).
+- Zip: a full disk (`OSError` with `ENOSPC`) injected during an append's data and during its central directory
+  leaves the earlier products readable and the zip as it was; a broken zip is not appended to; exporting twice adds
+  nothing; ZIP64 with lowered limits (`zipfile.ZIP64_LIMIT`, `zipfile.ZIP_FILECOUNT_LIMIT`).
+- Config: L1 refused with its message; L1A and L1B accepted and sharing `plan.json`; `tiff_only` parsed and refused
+  with L1C, FH, FD and AGB and across the antimeridian; `force_l0` with L1A and L1B.
+- CI smoke test: loop over FH, L1A, L1B and L1C, each asserting its expected stop reason, so an input error cannot
+  pass unnoticed.
+- On MAAP, Joseph runs Borneo with `tiff_only=true`, once with L1A and once with L1B. Checks: each TIFF opens in
+  QGIS over the area; the two agree within about 0.1 dB on average (the DGM amplitude convention); seams and
+  geolocation look as expected.
 
-## 11. Open questions for Joseph
+## 11. Questions for Joseph
 
-- Q1. Subtract BPS's noise tables before averaging? Recommended: yes (section 5.2).
-- Q2. Tag 0 as NoData in the GeoTIFF? Statistics then skip it, but QGIS shows those pixels as transparent rather
-  than black. Recommended: yes.
-- Q3. L1C with `tiff_only`: the same as L1A from the coregistered stacks, or one band per date? Recommended: the
-  same as L1A.
-- Q4. L1A and L1B will look much alike: on a map grid an SCS product's fine azimuth pixels are averaged into
-  ground cells, as BPS's multilook does for DGM. Keep L1A on the DGM's cell, or a finer grid (larger file, more
-  speckle)? Recommended: the DGM's cell.
-- Q5. FH, FD and AGB: uncovered pixels as BPS's own NoData value rather than 0, since 0 is a real height, biomass
-  or "no disturbance"? Recommended: BPS's NoData.
+- Q1. `tiff_only` with L1C, FH, FD and AGB: in this release, or the next? Recommended: the next. L1A and L1B are
+  his two examples and share one geocoding path. L1C and the L2B maps each need their own layout (stacks are read
+  in their primary geometry; the maps need -9999 rather than black, since 0 is a real value) and their own checks,
+  and a Borneo run with L1A and L1B validates the geocoding first.
+- Q2. Subtract BPS's thermal noise from the TIFF? Recommended: not in this release. BPS does not denoise SCS, and
+  denoises DGM only when AUX_PP1 says so. The meaning and units of its noise table are not established in the code
+  (it is computed in BPS's compiled core), and subtracting it unvalidated can push dark areas negative. Over forest
+  HV is usually well above the noise floor, so the bias there is small; over water and bare soil it is not.
 
 ## 12. Calls I made (Joseph can overturn any)
 
-- Gamma nought as the TIFF's quantity (this replaces "values as BPS writes them" from my first proposal).
-- Linear power, float32, plus bands 5 and 6 for traceability.
-- Pass ranking: coverage, then number of dates, then most recent.
-- Cell size from the DGM's pixel spacing, for L1A and L1B alike.
-- Only the passes needed for coverage run when `tiff_only=true`.
-- One products zip built by appending; the TIFF falls back to the products zip when it cannot be made.
+- Gamma nought with the ellipsoid incidence angle: not beta nought, and not BPS's terrain table (5.2).
+- Every pass runs, and the TIFF picks from them (section 6).
+- A pass holds a cell only with at least half its dates there; the frames of one date merge before the mean.
+- Bands 5 to 7 for traceability (source pass, number of dates, incidence angle).
+- The DGG 1.5" grid for L1A and L1B alike.
+- 0 tagged as no-data.
+- No TIFF when nothing reaches the area.
+- Products made without the DEM are left out.
+- Every product zipped as it is made, in both modes; the TIFF falls back to the products zip.
 - File names `BPS_products_<UTC time>.zip` and `BPS_<desired_output>_<UTC time>.tif`.
+- Not in this release: a layover and shadow flag, seam balancing, a per-date quality check.
+
+## 13. Parent decisions this replaces
+
+- Decision 6 ("Products delivered: all of them, one zip each"): all of them, in one zip.
+- 6.1 and 6.2: desired_output L1 becomes L1A and L1B.
+- 6.9 (outputs): as section 4.
+- FH, FD and AGB packaging now differs from BPS-multi-versions' service (one zip, not one per product). It is
+  packaging only, as Joseph asked; the processing is unchanged.
+
+## 14. Measurements on one real product
+
+From one Borneo SCS__1S and one DGM__1S product (their `annotation` folders, which hold the LUT file): the LUT node
+spacing and height range (how fine the geolocation is), the LUT axes and fill values, the noise table against dark
+areas (for Q2 later), and DGM^2 against |SCS|^2 over the same area.
