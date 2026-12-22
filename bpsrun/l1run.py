@@ -15,6 +15,7 @@ from pathlib import Path
 from shapely import wkt
 
 from bpsrun import auxread, catalogue, download, frames, intellect, joborder, l0plan, versions
+from bpsrun.l1cplan import MIN_DATES
 from bpsrun.plan import _write
 from bpsrun.preflight import PreflightError
 from bpsrun.runner import Context, RunError, _fresh, _now, _run, exit_code, ver_dir
@@ -30,42 +31,53 @@ def _raws(plan: dict) -> dict[str, dict]:
     return {e["raw0s"]["id"]: e["raw0s"] for ps in plan["passes"].values() for e in ps["cycles"]}
 
 
+def aux_verdict(ctx: Context, cache: dict, kind: str, p: dict) -> dict:
+    """What the version's reader says about the AUX file p, downloaded into inDir/AUX; an unreadable one is deleted.
+    cache (by id) makes each file downloaded and read once."""
+    if p["id"] not in cache:
+        dest, v = ctx.in_dir / "AUX", ctx.cfg.bps_version
+        try:
+            download.fetch(p, dest, ctx.token)
+        except download.DownloadError as e:
+            raise RunError(f"Could not download the AUX files: {e}") from None
+        r = auxread.read_aux(ctx.bin_dir / "python", kind, dest / p["id"], v, ctx.resources.get("DEM"))
+        if not r["ok"]:
+            ctx.log.warning("BPS %s cannot read %s (%s), so the next %s file is tried.", v, p["id"], r["error"], kind)
+            download.remove(dest, p["id"])
+        cache[p["id"]] = r
+    return cache[p["id"]]
+
+
+def first_readable(ctx: Context, cache: dict, kind: str, cands: list[dict]) -> tuple[dict, dict]:
+    """The first of cands that the version can read, and its verdict."""
+    for p in cands:
+        r = aux_verdict(ctx, cache, kind, p)
+        if r["ok"]:
+            return p, r
+    raise RunError(f"BPS {ctx.cfg.bps_version} cannot read any {kind} file in the catalogue ({len(cands)} tried, see "
+                   "run.log): ask the image maintainer for a BPS version that can.")
+
+
+def not_valid(ctx: Context, kind: str, p: dict, t) -> str:
+    """Warns that the file chosen is not valid at t."""
+    msg = (f"{p['id']} is not valid on {t.date()}; it is the best {kind} file BPS {ctx.cfg.bps_version} can read "
+           "(chosen baseline first, then validity), so it is used.")
+    ctx.log.warning(msg)
+    return msg
+
+
 def choose_aux(ctx: Context) -> dict[str, dict]:
-    dest, v, py = ctx.in_dir / "AUX", ctx.cfg.bps_version, ctx.bin_dir / "python"
-    dem_root = ctx.resources.get("DEM")
-    verdicts: dict[str, dict] = {}  # each file is downloaded and read once
-
-    def verdict(kind: str, p: dict) -> dict:
-        if p["id"] not in verdicts:
-            try:
-                download.fetch(p, dest, ctx.token)
-            except download.DownloadError as e:
-                raise RunError(f"Could not download the AUX files: {e}") from None
-            r = auxread.read_aux(py, kind, dest / p["id"], v, dem_root)
-            if not r["ok"]:
-                ctx.log.warning("BPS %s cannot read %s (%s), so the next %s file is tried.", v, p["id"], r["error"], kind)
-                download.remove(dest, p["id"])
-            verdicts[p["id"]] = r
-        return verdicts[p["id"]]
-
+    cache: dict[str, dict] = {}
     out = {}
     for rid, raw in sorted(_raws(ctx.plan).items()):
         times = [catalogue._utc(raw["start"]), catalogue._utc(raw["end"])]
         c = {"warnings": []}
         for kind in KINDS:
             cands = catalogue.rank_aux(ctx.plan["aux_candidates"][kind], ctx.cfg.baseline, times)
-            for p in cands:
-                r = verdict(kind, p)
-                if r["ok"]:
-                    break
-            else:
-                raise RunError(f"BPS {v} cannot read any {kind} file in the catalogue ({len(cands)} tried, see "
-                               "run.log): ask the image maintainer for a BPS version that can.")
+            p, r = first_readable(ctx, cache, kind, cands)
             c[kind] = p
             if not all(catalogue._utc(p["start"]) <= t <= catalogue._utc(p["end"]) for t in times):
-                c["warnings"].append(f"{p['id']} is not valid on {times[0].date()}; it is the best {kind} file "
-                                     f"BPS {v} can read (chosen baseline first, then validity), so it is used.")
-                ctx.log.warning(c["warnings"][-1])
+                c["warnings"].append(not_valid(ctx, kind, p, times[0]))
             if kind == "AUX_PP1___":
                 c.update({k: r[k] for k in ("iono", "dem", "dem_missing")})
         out[rid] = c
@@ -107,12 +119,13 @@ def _stamp(ctx: Context, inputs: list, **more) -> dict:
 
 
 def _marker(path: Path, want: dict) -> dict | None:
-    """The marker at path if it holds every value of want; a torn, stale or other version's marker counts as absent."""
+    """The marker at path if it holds every value of want; a torn, stale or other version's marker counts as absent.
+    So does a pass marker with skipped frames when want skips none."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    return m if isinstance(m, dict) and all(m.get(k) == v for k, v in want.items()) else None
+    return m if isinstance(m, dict) and all(m.get(k) == v for k, v in {"skip": None, **want}.items()) else None
 
 
 def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
@@ -122,9 +135,16 @@ def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
 def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
     """The pass marker and what it must hold to count (l0plan._done reads its inputs, version and tag)."""
     ps = ctx.plan["passes"][pid]
+    skip = {"skip": sorted(ps["skip"])} if ps.get("skip") else {}  # none: delivery 1's marker
     return (ver_dir(ctx) / "L1" / f".pass_{pid}.complete",
             _stamp(ctx, sorted(l0plan._l0_products(ps.get("all_cycles", ps["cycles"]))),
-                   aux=_aux_ids(ps["cycles"], choices)))
+                   aux=_aux_ids(ps["cycles"], choices), **skip))
+
+
+def _pass_done(ctx: Context, pid: str, choices: dict) -> dict | None:
+    """The pass marker, if it counts. One in which an L1C run left frames out does not count for an L1 run."""
+    m = _marker(*_pass_key(ctx, pid, choices))
+    return m if m and (ctx.cfg.desired_output == "L1C" or not m["info"].get("left_out")) else None
 
 
 def _failed(uid: str, message: str) -> dict:
@@ -139,7 +159,7 @@ def _download_failed(pid: str, message: str) -> dict:
 def _download(ctx: Context, pid: str, choices: dict) -> str | None:
     """Fetch a pass's RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC; None when ready, else why it failed.
     MAAP refusing an L0 product stops the run: the account cannot download L0."""
-    if _marker(*_pass_key(ctx, pid, choices)):
+    if _pass_done(ctx, pid, choices):
         return None
     entries, dest = ctx.plan["passes"][pid]["cycles"], ctx.in_dir / "L0" / pid
     download.cleanup_partial(dest)
@@ -230,11 +250,13 @@ def _unit(ctx: Context, pid: str, sw: str, l0: Path, r: dict, choices: dict) -> 
 
 
 def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
-    """One pass: download, framing of every RAW_0S, frame choice, L1 per frame and date, real footprints, export of each frame's products,
-    then its L0 is deleted and its marker written, unless a result failed (a rerun retries those).
+    """One pass: download, framing of every RAW_0S, frame choice (frames in the plan's "skip" are left to ESA's L1A,
+    those in "known" are judged on ESA's footprint), L1 per frame and date, real footprints, export of each frame's
+    products when L1 is the output, then its L0 is deleted and its marker written, unless a result failed
+    (a rerun retries those).
     on_l1() is called after each L1 run while nothing in the pass has failed."""
     path, want = _pass_key(ctx, pid, choices)
-    if (m := _marker(path, want)):
+    if (m := _pass_done(ctx, pid, choices)):
         return {"results": m["results"], "info": m["info"]}
     if (err := _download(ctx, pid, choices)):
         return _download_failed(pid, err)
@@ -261,9 +283,20 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
         e = r["entry"]
         return frames.frame_footprint(wkt.loads(e["footprint_wkt"]), catalogue._utc(e["raw0s"]["start"]),
                                       catalogue._utc(e["raw0s"]["end"]), r, margin_s)
-    kept = [fr for fr, rs in by_frame.items() if any(estimate(r).intersects(aoi) for r in rs)]
-    for fr in by_frame:
-        if fr not in kept:
+    skip, known = ps.get("skip", {}), {int(f): wkt.loads(w) for f, w in ps.get("known", {}).items()}
+    kept, covered = [], []
+    for fr, rs in by_frame.items():
+        if str(fr) in skip:
+            covered.append(fr)
+            ctx.log.info("%s frame %03d: covered by ESA's L1A stack %s", pid, fr, skip[str(fr)])
+        elif fr in known:
+            if known[fr].intersects(aoi):
+                kept.append(fr)
+            else:
+                ctx.log.info("%s frame %03d: outside the area (ESA's L1A footprint)", pid, fr)
+        elif any(estimate(r).intersects(aoi) for r in rs):
+            kept.append(fr)
+        else:
             ctx.log.info("%s frame %03d: outside the area (estimated)", pid, fr)
 
     def near(r):  # the margin-free estimate came within about 2 km of BPS's footprints on a real MAAP run
@@ -286,13 +319,22 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
             on_l1()
         return u
 
+    left_out = []
     for fr in kept:
+        rs = by_frame[fr]
+        if ctx.cfg.desired_output == "L1C" and len(rs) < MIN_DATES:  # no L1 run for a frame that cannot be stacked
+            why = f"L0 has {len(rs)} date of it and a stack needs 2 to 8"
+            left_out.append({"stack": f"{pid}_F{fr:03d}", "reason": why})
+            ctx.log.info("Frame %03d of %s: left out, %s.", fr, pid, why)
+            continue
         # the date nearest the area first: when BPS's footprint of it misses the area, the other dates (a few km of
         # orbit drift apart) miss it too, so they are not processed
-        rs = by_frame[fr]
         probe = min(rs, key=near)
         units = [unit(probe)]
-        if len(rs) > 1 and misses(units):
+        if fr in known:  # ESA's footprint has decided: every date, whatever BPS's footprints say
+            units = [units[0] if r is probe else unit(r) for r in rs]
+            why = None
+        elif len(rs) > 1 and misses(units):
             why = f"the L1 footprint of {units[0]['id']} is outside the area, so its other dates were not processed"
         else:
             units = [units[0] if r is probe else unit(r) for r in rs]
@@ -304,11 +346,17 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
             ctx.log.info("%s frame %03d: dropped, %s", pid, fr, why)
         else:
             results += units
-            if ctx.export:  # as soon as they are final: a later error keeps them
+            # for L1C the stack step needs the products as folders
+            if ctx.export and ctx.cfg.desired_output == "L1":  # as soon as they are final: a later error keeps them
                 for prod in [Path(p) for u in units if u["status"] == "done" for p in u["products"]]:
                     if prod.is_dir():  # an earlier run of this pass may have exported it
                         intellect.export_product(prod, ctx.out_dir)
-    info = {"frames_found": len(by_frame), "frames_processed": len(kept), "dropped": dropped, "framing": notes}
+    info = {"frames_found": len(by_frame), "frames_processed": len(kept) - len(left_out), "dropped": dropped,
+            "framing": notes}
+    if left_out:
+        info["left_out"] = left_out
+    if covered:
+        info["covered"] = covered
     if not any(u["status"] == "failed" for u in results):
         shutil.rmtree(l0, ignore_errors=True)
         _write(path, want | {"results": results, "info": info})

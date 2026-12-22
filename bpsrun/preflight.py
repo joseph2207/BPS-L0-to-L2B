@@ -38,7 +38,8 @@ def find_resources(kind, roots):
         except OSError:
             continue
         if all(n in dirs for n in names):
-            return {n: dirs[n] if n == "FNF" else _aux_product(dirs[n], n) for n in names}
+            found = {n: dirs[n] if n == "FNF" else _aux_product(dirs[n], n) for n in names}
+            return found | _l1_resources(roots) if kind == "L1C" else found
     layout = "\n".join(f"  bps-resources/{n}" for n in names)
     raise PreflightError(
         "Resource folders not found. Looked in: " + ", ".join(str(r) for r in roots)
@@ -106,7 +107,7 @@ def check_memory(kind, gb):
             f"Docker has only {gb:.1f} GB of memory; BPS needs at least 20 GB.\n"
             "Mac: Docker Desktop > Settings > Resources > Memory.\n"
             "Windows: set memory= in %UserProfile%\\.wslconfig, then run: wsl --shutdown")
-    if kind == "L1":
+    if kind in ("L1", "L1C"):
         return []
     ref = 64 if kind == "AGB" else 30
     if gb < ref * SLACK:

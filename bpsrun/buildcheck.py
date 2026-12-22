@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import re
 import subprocess
@@ -12,12 +13,49 @@ from pathlib import Path
 
 from . import bpsfixes
 from . import auxread
-from .joborder import KINDS, bps_parse, render, sample_values
+from .joborder import bps_parse, render, sample_values
+from .l1cplan import stack_needs
 from .versions import PROCESSORS, bps_env, tag_for
 
 # BPS's own CRS helper: fails when PROJ cannot open its database (every GeoTIFF write needs it)
 CRS_CHECK = ("from bps.transcoder.utils.gdal_utils import get_wgs84_wkt; "
              "get_wgs84_wkt(4979); get_wgs84_wkt(4326)")
+# BPS's own stacking checks must accept exactly our forecast (argv[1]: JSON cases) and refuse 1 MB less
+STACK_CHECK = """
+import json, sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace as NS
+from bps.stack_processor.utils import memorycheck as mc
+
+
+def accepts(check, *args):
+    try:
+        check(*args)
+    except (mc.InsufficientMemoryAllocationError, mc.InsufficientDiskSpaceAllocationError):
+        return False
+    return True
+
+
+bad = []
+for n, d, azf, azf32, skp, skp32, ram, disk in json.loads(sys.argv[1]):
+    stop = datetime(2026, 9, 15, 22, 13, 22) + timedelta(seconds=d)
+    name = f"BIO_S1_SCS__1S_20260915T221322_{stop:%Y%m%dT%H%M%S}_T_G01_M05_C01_T029_F001_01_E2RNTI"
+    pps = NS(azimuth_spectral_filtering=NS(azimuth_spectral_filtering_flag=azf, use_32bit_flag=azf32),
+             skp_phase_calibration=NS(skp_phase_estimation_flag=skp, use_32bit_flag=skp32))
+
+    def jo(r, s):
+        return NS(input_stack=[Path(name)] * n, device_resources=NS(available_ram=r, available_space=s))
+
+    got = (accepts(mc.raise_if_memory_allocated_is_insufficient, jo(ram, disk), pps),
+           accepts(mc.raise_if_memory_allocated_is_insufficient, jo(ram - 1, disk), pps),
+           accepts(mc.raise_if_disk_memory_allocated_is_insufficient, jo(ram, disk)),
+           accepts(mc.raise_if_disk_memory_allocated_is_insufficient, jo(ram, disk - 1)))
+    if got != (True, False, True, False):
+        bad.append([n, d, azf, azf32, skp, skp32, ram, disk])
+if bad:
+    sys.exit(f"{len(bad)} cases, first [n, s, azf, azf32, skp, skp32, ram, disk] = {bad[0]}")
+"""
 # kind -> module whose EXPECTED_PROCESSOR_VERSION the version's translator checks
 TRANSLATE = {**{k: f"bps.{p}.core.translate_job_order" for k, p in (
     ("L2A", "l2a_processor"), ("FH", "l2b_fh_processor"), ("FD", "l2b_fd_processor"),
@@ -87,8 +125,6 @@ def check_env(env: Path, version: str) -> None:
         if r.returncode or got not in (tag, "-"):
             raise RuntimeError(f"{version}: {kind} EXPECTED_PROCESSOR_VERSION is {got!r}, "
                                f"expected {tag!r} {r.stderr.strip()[-200:]}")
-        if kind not in KINDS:
-            continue  # the stack processor has no JobOrder kind yet
         err = bps_parse(py, kind, render(kind, sample_values(kind, tag)))
         if err:
             raise RuntimeError(f"{version}: BPS {kind} parser rejects our JobOrder: {err}")
@@ -103,10 +139,17 @@ def check_env(env: Path, version: str) -> None:
             raise RuntimeError(f"{version}: {f.relative_to(env)} has missing libraries: {missing}")
     if extra := unexpected_vars(env):
         raise RuntimeError(f"{version}: activation sets variables the runner does not: {sorted(extra)}")
-    for kind in ("AUX_INS___", "AUX_PP1___"):
+    for kind in ("AUX_INS___", "AUX_PP1___", "AUX_PPS___", "FNF"):
         r = auxread.read_aux(py, kind, env / "no-such-product", version)
         if "import_error" in r:
             raise RuntimeError(f"{version}: no {kind} reader: {r['import_error']}")
+    cases = [[n, d, *flags, *stack_needs(n, d, *flags)]
+             for n, d in ((2, 20), (3, 21), (7, 21), (8, 33))
+             for flags in itertools.product((False, True), repeat=4)]
+    r = subprocess.run([str(py), "-I", "-c", STACK_CHECK, json.dumps(cases)], capture_output=True, text=True,
+                       env=bps_env(env))
+    if r.returncode:
+        raise RuntimeError(f"{version}: stack forecast differs from BPS: {r.stderr.strip()[-300:]}")
     r = subprocess.run([str(py), "-I", "-c", CRS_CHECK], capture_output=True, text=True,
                        env=bps_env(env))
     if r.returncode:
@@ -136,7 +179,7 @@ def main(argv: list[str] | None = None) -> int:
         except RuntimeError as e:
             print(f"FAIL: {e}", file=sys.stderr)
             return 1
-        print(f"ok {v}: 7 processors, tags, JobOrder parsers, framing libraries, ldd, activation, AUX readers, CRS"
+        print(f"ok {v}: 7 processors, tags, JobOrder parsers, framing libraries, ldd, activation, AUX and FNF readers, stack forecast, CRS"
               + (f"; fixes: {', '.join(fixes)}" if fixes else ""))
         versions[v] = {"tag": tag_for(v), "bin": str((env / "bin").resolve()), "fixes": fixes,
                           "processors": sorted(PROCESSORS.values())}

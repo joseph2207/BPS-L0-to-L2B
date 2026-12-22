@@ -8,6 +8,7 @@ from pathlib import Path
 
 from shapely import wkt
 from shapely.geometry import shape
+from shapely.ops import unary_union
 
 from bpsrun import catalogue, tiles as T
 from bpsrun.frames import estimate_frames
@@ -21,6 +22,7 @@ MAX_CYCLES = 8
 RAW0M_MARGIN_S = 20
 AUX_MARGIN_S = 10
 L0 = "BiomassLevel0"
+L1A = "BiomassLevel1a"
 MIDNIGHT, LAST_SECOND = time(0, 0, 0), time(23, 59, 59)
 # GB per product when the catalogue gives no size (SCS and DGM are estimates until the first MAAP run)
 SIZE_GB = {"RAW__0S": 1.69, "RAW__0M": 0.026, "AUX": 0.001, "SCS__1S": 0.5, "SCS__1M": 0.05, "DGM__1S": 0.15}
@@ -32,6 +34,20 @@ _group = itemgetter("swath", "gc", "mc", "track", "frame")
 
 def pass_id(swath, gc, mc, track) -> str:
     return f"{swath}_G{gc:02d}_M{mc:02d}_T{track:03d}"
+
+
+def stack_id(swath, gc, mc, track, frame) -> str:
+    return f"{pass_id(swath, gc, mc, track)}_F{frame:03d}"
+
+
+def major_cycle_complete(phase: str, cycles: int, newest: datetime, l0_after) -> bool:
+    """All nominal cycles, or any L0 acquired a repeat period after the newest (l0_after(t): is there one after t)."""
+    if cycles >= NOMINAL_CYCLES[phase]:
+        return True
+    # ponytail: rounded up to midnight so that groups share one query per day (up to a day late, never early)
+    due = newest + timedelta(days=DONE_AFTER_DAYS[phase])
+    after = due.replace(hour=0, minute=0, second=0) + (timedelta(days=1) if due.time() != MIDNIGHT else timedelta())
+    return l0_after(after)
 
 
 def _t(v) -> datetime:
@@ -144,10 +160,7 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
         raws = [min((r for r in recs if (r["cycle"], r["baseline"]) == cb),
                     key=lambda r: (r["start"] - r["stop"], -r["gen"], r["id"])) for cb in sorted(chosen.items())]
         newest = max(raws, key=lambda r: r["start"])
-        # ponytail: rounded up to midnight so that groups share one query per day (up to a day late, never early)
-        due = newest["start"] + timedelta(days=DONE_AFTER_DAYS[phase])
-        after = due.replace(hour=0, minute=0, second=0) + (timedelta(days=1) if due.time() != MIDNIGHT else timedelta())
-        if len(raws) < NOMINAL_CYCLES[phase] and not l0_after(after):
+        if not major_cycle_complete(phase, len(raws), newest["start"], l0_after):
             incomplete.append({"pass": pid, "l0_frame": fr, "cycles": [r["cycle"] for r in raws],
                                "newest": catalogue._product(newest["item"], L0)["start"]})
             continue
@@ -188,6 +201,57 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
             "warnings": warnings}
 
 
+def find_l1a(aoi, phase: str, coverage: int, search=catalogue.search) -> dict:
+    """The L1A (SCS__1S) groups (swath, global coverage, major cycle, track, frame) of the tiles over the AOI, by
+    stack id. Groups over the AOI have all their products; the others only what the tile search saw (footprints)."""
+    letter, dropped = PHASE_LETTER[phase], set()
+
+    def records(cql, **kw):
+        out = []
+        for it in search(L1A, cql, **kw):
+            try:
+                r = catalogue.parse_id(it["id"])
+            except ValueError:
+                dropped.add(it["id"])
+                continue
+            if r["frame"] is None:  # "F___": no stack can be named after it
+                dropped.add(it["id"])
+                continue
+            if r["phase"] == letter and it.get("geometry"):
+                out.append(r | {"id": it["id"], "item": it})
+        return out
+
+    tiles, _ = T.aoi_tiles(aoi)
+    hits = [r for t in tiles for sw in ("S1", "S2", "S3")
+            for r in records(catalogue.l0_filter(sw, coverage, ptype="SCS__1S"), bbox=T.tile_box(t).bounds)]
+    l0_after = functools.cache(lambda t: catalogue.any_l0_after(t, search=search))
+    groups = {}
+    for key in sorted({_group(r) for r in hits}):
+        sw, gc, mc, tr, fr = key
+        recs = [r for r in hits if _group(r) == key]
+        over = any(shape(r["item"]["geometry"]).intersects(aoi) for r in recs)
+        if over:
+            recs += records(catalogue.l0_filter(sw, coverage, mc, tr, fr, ptype="SCS__1S"))
+        recs = sorted(catalogue.latest(recs), key=itemgetter("start", "id"))
+        products = []
+        for r in recs:
+            p = catalogue._product(r["item"], L1A)
+            # the catalogue may lack a time: the id's stamps always exist
+            p["start"], p["end"] = p["start"] or r["start"].isoformat(), p["end"] or r["stop"].isoformat()
+            products.append(p | {"cycle": r["cycle"], "baseline": r["baseline"]})
+        groups[stack_id(*key)] = {
+            "swath": sw, "coverage": gc, "major": mc, "track": tr, "frame": fr, "products": products,
+            "footprint_wkt": unary_union([shape(r["item"]["geometry"]) for r in recs]).wkt, "over_aoi": over,
+            "complete": major_cycle_complete(phase, len({r["cycle"] for r in recs}), recs[-1]["start"], l0_after)}
+    return {"groups": groups, "dropped_ids": sorted(dropped)}
+
+
+def known_footprints(groups: dict, ps: dict) -> dict:
+    """{str(frame): WKT} of the L1A groups (find_l1a) with the pass's swath, global coverage, major cycle and track."""
+    key = itemgetter("swath", "coverage", "major", "track")
+    return {str(g["frame"]): g["footprint_wkt"] for g in groups.values() if key(g) == key(ps)}
+
+
 def _gb(p, kind) -> float:
     return p["size"] / 1e9 if p.get("size") is not None else SIZE_GB[kind]
 
@@ -217,7 +281,9 @@ def build_l1_plan(cfg, search=catalogue.search) -> dict:
     cands = {t: catalogue.aux_items(t, search=search, newest_only=False) for t in ("AUX_INS___", "AUX_PP1___")}
     if empty := [t for t, c in cands.items() if not c]:
         raise PlanError(f"No {' or '.join(empty)} found in the catalogue.")
+    groups = find_l1a(cfg.aoi, cfg.mission_phase, cfg.global_coverage, search=search)["groups"]
     for ps in found["passes"].values():
+        ps["known"] = known_footprints(groups, ps)
         for e in ps["cycles"]:
             slices = estimate_frames(wkt.loads(e["footprint_wkt"]), _slice_s(e))
             e["est_frames"], e["est_runs"] = len(slices), sum(f.intersects(cfg.aoi) for f in slices)
@@ -242,17 +308,22 @@ def format_l1_plan(plan) -> str:
          f"Time: about {est['hours'][0]:.1f} to {est['hours'][1]:.1f} hours"]
     for pid, ps in plan["passes"].items():
         L.append(f"Pass {pid}: " + ", ".join(e["raw0s"]["id"] for e in ps["cycles"]))
+    return "\n".join(L + plan_notes(plan))
+
+
+def plan_notes(plan) -> list[str]:
+    """What was left out, is still being acquired, was not understood, and the warnings: the summary's last lines."""
+    L = []
     if plan["left_out"]:
         L.append("Left out:")
         L += [f"  {x['pass']} L0 frame {x['l0_frame']} C{x['cycle']:02d}: {x['reason']}" for x in plan["left_out"]]
     if plan["incomplete"]:
         L.append("Major cycles still being acquired:")
-        L += [f"  {x['pass']} L0 frame {x['l0_frame']}: cycles {x['cycles']}, newest {x['newest']}"
-              for x in plan["incomplete"]]
+        L += [f"  {x.get('stack') or x['pass'] + ' L0 frame ' + str(x['l0_frame'])}: cycles {x['cycles']}, "
+              f"newest {x['newest']}" for x in plan["incomplete"]]
     if plan["dropped_ids"]:
         L.append(f"Ids not understood ({len(plan['dropped_ids'])}): " + ", ".join(plan["dropped_ids"]))
-    L += [f"Warning: {w}" for w in plan["warnings"]]
-    return "\n".join(L)
+    return L + [f"Warning: {w}" for w in plan["warnings"]]
 
 
 def _done(out_dir: Path, version: str, pid: str, entries) -> bool:
@@ -262,7 +333,9 @@ def _done(out_dir: Path, version: str, pid: str, entries) -> bool:
     except (OSError, ValueError):
         return False
     ids = sorted(_l0_products(entries))
-    return isinstance(m, dict) and m.get("inputs") == ids and m.get("version") == version and m.get("tag") == tag_for(version)
+    return (isinstance(m, dict) and m.get("inputs") == ids and m.get("version") == version
+            and m.get("tag") == tag_for(version)
+            and not m.get("info", {}).get("left_out"))  # an L1C run left frames out: the pass is not done for L1
 
 
 def remaining_l1_gb(plan, out_dir: Path, version: str) -> float:
@@ -278,12 +351,16 @@ def remaining_disk_gb(plan, out_dir: Path, version: str) -> float:
 
 
 def check_l1_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
-    rem = remaining_l1_gb(plan, out_dir, cfg.bps_version)
+    refuse_over_limits(remaining_l1_gb(plan, out_dir, cfg.bps_version),
+                       remaining_disk_gb(plan, out_dir, cfg.bps_version), cfg, in_dir)
+
+
+def refuse_over_limits(rem: float, need: float, cfg, in_dir: Path) -> None:
+    """rem GB still to download against max_download_gb, need GB against the free space."""
     if rem > cfg.max_download_gb:
         raise PlanError(f"The run needs to download {rem:.1f} GB, more than "
                         f"max_download_gb={cfg.max_download_gb:g}. Raise max_download_gb "
                         "or choose a smaller area.")
-    need = remaining_disk_gb(plan, out_dir, cfg.bps_version)
     probe = Path(in_dir)
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent

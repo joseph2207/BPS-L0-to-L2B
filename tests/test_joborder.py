@@ -1,3 +1,4 @@
+import subprocess
 from pathlib import Path
 
 from xml.etree import ElementTree
@@ -84,3 +85,28 @@ def test_l1_switches_intermediate_outputs_off():
 def test_every_version_reads_our_l1_joborders(manifest, kind):
     for v, info in manifest["versions"].items():
         assert bps_parse(Path(info["bin"]) / "python", kind, render(kind, sample_values(kind, tag_for(v)))) is None, v
+
+
+def test_sta_joborder_switches_intermediates_off_and_declares_resources():
+    root = ElementTree.fromstring(render("STA", sample_values("STA")))
+    assert root.findtext(".//Intermediate_Output_Enable") == "false"
+    assert list(root.find(".//List_of_Intermediate_Outputs")) == []
+    assert (root.findtext(".//Amount_of_RAM"), root.findtext(".//Disk_Space")) == ("30720", "56320")
+    assert [e.text for e in root.iter("File_Name_Pattern")] == ["BIO_S1_STA__1S_*", "BIO_S1_STA__1M_*"]
+    assert sum("_SCS__1S_" in e.text for e in root.iter("File_Name")) == 3
+
+
+_READ_STA = ("import sys\n"
+             "from bps.stack_processor.interface.external.parsing import parse_stack_job_order\n"
+             "jo = parse_stack_job_order(sys.stdin.read())\n"
+             "print(jo.processor_configuration.keep_intermediate, jo.device_resources.available_ram,\n"
+             "      jo.device_resources.available_space, len(jo.input_stack), jo.intermediate_files,\n"
+             "      jo.output_path.product_baseline)\n")
+
+
+def test_every_version_reads_our_sta_joborder(manifest):
+    for v, info in manifest["versions"].items():
+        r = subprocess.run([str(Path(info["bin"]) / "python"), "-I", "-c", _READ_STA],
+                           input=render("STA", sample_values("STA", tag_for(v))), capture_output=True, text=True)
+        assert r.returncode == 0, (v, r.stderr)
+        assert r.stdout.splitlines()[-1] == "False 30720 56320 3 {} 2", v

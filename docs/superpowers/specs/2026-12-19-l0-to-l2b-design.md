@@ -2,7 +2,7 @@
 
 Date: 19 Dec 2026, revised 20 Dec 2026 after three reviews (BPS processing, catalogue selection, software
 and operations). Repository: joseph2207/BPS-L0-to-L2B, seeded from joseph2207/BPS-multi-versions at 48eb4fe
-(with its history). Status: draft for Joseph's approval. Joseph answered the review's five questions on
+(with its history). Status: delivery 2 (L1C) built; for Joseph to check: frame knowledge comes from the L1A search only (the L1C search joins in delivery 3), and a 7-date TOM stack from L0 needs about 76 GB. Joseph answered the review's five questions on
 20 Dec (decisions 10 to 14).
 
 ## 1. Intent

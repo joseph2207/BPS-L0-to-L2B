@@ -116,6 +116,28 @@ def test_l1_is_a_desired_output(tmp_path):
     assert cfg.desired_output == "L1"
 
 
-def test_l1c_is_not_yet_accepted(tmp_path):
-    with pytest.raises(InputError, match="L1, FH, FD or AGB"):
-        load(tmp_path, desired_output="L1C")
+def test_l1c_and_force_l0(tmp_path):
+    cfg, _ = load(tmp_path, desired_output="l1c", force_l0="true")
+    assert cfg.desired_output == "L1C" and cfg.force_l0 is True
+    cfg, _ = load(tmp_path, desired_output="L1")
+    assert cfg.force_l0 is False and cfg.public_dict()["force_l0"] is False
+
+
+@pytest.mark.parametrize("out", ["FH", "FD", "AGB"])
+def test_force_l0_is_refused_for_l2b(tmp_path, out):
+    with pytest.raises(InputError) as e:
+        load(tmp_path, desired_output=out, force_l0="true", mission_phase="INT", global_coverage="2")
+    assert str(e.value) == ("force_l0 works with desired_output L1 or L1C in this release; "
+                            "L2A, FH, FD and AGB from L0 come in the next release.")
+
+
+def test_l2a_is_not_offered_yet(tmp_path):
+    with pytest.raises(InputError) as e:
+        load(tmp_path, desired_output="L2A")
+    assert str(e.value) == "desired_output must be L1, L1C, FH, FD or AGB (L2A comes in the next release)."
+
+
+def test_template_offers_l1c_and_force_l0(tmp_path):
+    write_template(tmp_path / "t")
+    text = (tmp_path / "t").read_text()
+    assert "# L1, L1C, FH, FD or AGB." in text and "\nforce_l0=false\n" in text

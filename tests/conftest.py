@@ -1,4 +1,5 @@
 import os
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -39,3 +40,33 @@ def stub_bin(tmp_path, manifest):
         return d
 
     return make
+
+
+OK_PP1 = {"ok": True, "iono": False, "dem": "/res/dem/x", "dem_missing": None}
+
+
+class Answers(dict):
+    default = {"ok": True}
+
+    def __init__(self):
+        super().__init__()
+        self.calls = Counter()
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    """auxread.read_aux answers by product name."""
+    from bpsrun import auxread
+    a = Answers()
+
+    def read(python, kind, product, version, dem_root=None):
+        a.calls[product.name] += 1
+        return a.get(product.name, OK_PP1 if kind == "AUX_PP1___" else a.default)
+    monkeypatch.setattr(auxread, "read_aux", read)
+    return a
+
+
+@pytest.fixture
+def fake_fetch(monkeypatch):
+    from bpsrun import download
+    monkeypatch.setattr(download, "fetch", lambda p, dest, token: (dest / p["id"]).mkdir(parents=True, exist_ok=True) or dest / p["id"])

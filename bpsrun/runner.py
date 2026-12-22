@@ -269,6 +269,9 @@ def run_all(ctx: Context) -> dict:
     if ctx.cfg.desired_output == "L1":
         from bpsrun import l1run  # l1run imports this module
         return l1run.run_l1(ctx)
+    if ctx.cfg.desired_output == "L1C":
+        from bpsrun import l1crun  # l1crun imports this module
+        return l1crun.run_l1c(ctx)
     cfg, plan = ctx.cfg, ctx.plan
     manifest = versions.load_manifest()
     image = manifest.get("image", {})

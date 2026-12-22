@@ -49,7 +49,7 @@ def test_fh_targets_are_aoi_tiles():
         ("N10E020", "tile", ["STK_AB"]), ("N10E021", "tile", ["STK_AB"])]
     assert p["aoi_tiles"] == ["N10E020", "N10E021"]
     assert set(p["stacks"]["STK_AB"]) == {"swath", "products", "footprint_wkt", "prev_fd"}
-    assert p["download_gb"] > 0 and p["schema"] == 3
+    assert p["download_gb"] > 0 and p["schema"] == 4
 
 
 def test_agb_targets_are_blocks():
@@ -95,7 +95,7 @@ def test_plan_without_aux_candidates_is_rebuilt(tmp_path):
     del old["aux_candidates"]
     f.write_text(json.dumps({**old, "schema": 1}))
     p, reused = P.load_or_build(c, tmp_path, fake_search)
-    assert not reused and p["schema"] == 3 and "aux_candidates" in p
+    assert not reused and p["schema"] == 4 and "aux_candidates" in p
 
 
 def test_fd_previous():
@@ -214,5 +214,28 @@ def test_plans_of_schema_2_are_rebuilt(tmp_path):
     plan, _ = P.load_or_build(l1_config(), tmp_path, s)
     P._write(tmp_path / "plan.json", plan | {"schema": 2})
     new, reused = P.load_or_build(l1_config(), tmp_path, s)
-    assert reused is False and new["schema"] == 3
+    assert reused is False and new["schema"] == 4
     assert "L1 from L0" in P.format_plan(new)
+
+
+def test_plans_of_schema_3_are_rebuilt(tmp_path):
+    s = l1_search()
+    plan, _ = P.load_or_build(l1_config(), tmp_path, s)
+    P._write(tmp_path / "plan.json", plan | {"schema": 3})
+    new, reused = P.load_or_build(l1_config(), tmp_path, s)
+    assert reused is False and new["schema"] == 4
+
+
+def test_force_l0_changes_the_inputs_hash():
+    c = l1_config()
+    assert P.inputs_hash(dataclasses.replace(c, force_l0=True)) != P.inputs_hash(c)
+
+
+def test_plan_sends_l1c_to_l1cplan(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(0, 0, 10**15))
+    from tests.test_l1cplan import l1a_of, l1c_catalogue, l1c_cfg
+    s = l1c_catalogue(l1a_of()).search
+    p = P.build_plan(l1c_cfg(), s)
+    assert p["schema"] == 4 and list(p["l1a"]) == ["S3_G01_M05_T030_F017"]
+    assert P.format_plan(p).startswith("L1C: 1 stack(s) from ESA's L1A")
+    P.check_limits(p, l1c_cfg(), tmp_path, tmp_path)

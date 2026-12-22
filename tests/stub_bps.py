@@ -5,7 +5,9 @@ Env: STUB_EXIT=<code>, STUB_FAIL=<text> (exit 128 if the JobOrder contains it),
 STUB_NO_OUTPUT=1, STUB_COUNT=<file> (one line appended per call),
 STUB_OMIT=<type>[:<text>] (leave out that L2A product, only where the JobOrder contains <text>).
 L1F and L1 (framing: STUB_DESCENDING, STUB_MERGED_FIRST, STUB_EOF_DUP, STUB_NO_FRAMES; L1: STUB_FOOTPRINT,
-STUB_FAR_FRAMES=<ids>, STUB_NO_SCS, STUB_WGS84) write frame files and SCS/DGM products; STA exits 0.
+STUB_FAR_FRAMES=<ids>, STUB_NO_SCS, STUB_WGS84) write frame files and SCS/DGM products.
+STA (STUB_NO_FNF=1: BPS's missing-FNF warning; STUB_STA_SHORT=1: no last STA__1S) writes one STA__1S per SCS__1S
+input and one STA__1M.
 L2A names end in a per-run creation field, as BPS's do, so a rerun gives new names."""
 import importlib
 import os
@@ -102,9 +104,24 @@ def l1_products(root, out, bl):
                 f"<main><sarImage><footprint>{fp}</footprint></sarImage></main>")
 
 
-def error(msg):
-    """An error line as BPS's logger writes it."""
-    print(f"2026-01-01T00:00:00.000000 stub {sys.argv[1]} 00.00 {sys.argv[1]} [0000000001]: [E] {msg}",
+def sta_products(root, out):
+    """STA: one STA__1S per SCS__1S input and one STA__1M, named after the inputs."""
+    if os.environ.get("STUB_NO_FNF") == "1":
+        error(f"Could not retrieve any FNF mask from {root.findtext('.//Cfg_File_Name')}", "W")
+    stems = [Path(e.text.strip()).name.replace("_SCS__1S_", "_STA__1S_").rsplit("_", 1)[0]
+             for e in root.iter("File_Name") if "_SCS__1S_" in e.text]
+    mask = stems[0].replace("_STA__1S_", "_STA__1M_")
+    if os.environ.get("STUB_STA_SHORT") == "1":
+        stems = stems[:-1]
+    for stem in stems + [mask]:
+        name = f"{stem}_{b36(time.time_ns())[-6:]}"
+        (out / name).mkdir(parents=True, exist_ok=True)
+        (out / name / "data.txt").write_text("STA")
+
+
+def error(msg, level="E"):
+    """An error line (or, with level W, a warning) as BPS's logger writes it."""
+    print(f"2026-01-01T00:00:00.000000 stub {sys.argv[1]} 00.00 {sys.argv[1]} [0000000001]: [{level}] {msg}",
           file=sys.stderr)
 
 
@@ -122,8 +139,6 @@ def main(argv):
     if os.environ.get("STUB_FAIL") and os.environ["STUB_FAIL"] in xml:
         error("stub: failing on request")
         return 128
-    if kind == "STA":
-        return 0
     mod, fn = PARSERS[kind].split(":")
     try:
         getattr(importlib.import_module(mod), fn)(xml)
@@ -135,6 +150,9 @@ def main(argv):
         return 0
     root = ElementTree.fromstring(xml)
     out = Path(root.find(".//File_Dir").text.strip())
+    if kind == "STA":
+        sta_products(root, out)
+        return 0
     if kind == "L1F":
         frame_files(root, out)
         return 0
