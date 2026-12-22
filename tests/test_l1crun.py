@@ -365,6 +365,19 @@ def test_l1_and_l1a_inputs_are_deleted_once_stacked(l1cctx, monkeypatch):
     assert [r["id"] for r in m["results"]] == PASS_STACKS[:2]
 
 
+def test_the_l1_pass_marker_goes_with_the_l1_it_lists(l1cctx, monkeypatch):
+    monkeypatch.setenv("STUB_FAIL", f"L1C/{P2}_F017<")  # every L1 date of P2 is made, one of its stacks fails
+    run_l1c(l1cctx)
+
+    def l1_done(pid):
+        marker = ver_dir(l1cctx) / "L1" / f".pass_{pid}.complete"
+        done = l0plan._done(l1cctx.out_dir, "4.4.5", pid, l1cctx.plan["passes"][pid]["cycles"])
+        assert marker.exists() == done
+        return done
+    assert not l1_done(P1)
+    assert l1_done(P2) and list((ver_dir(l1cctx) / "L1").glob(f"{P2}_*/BIO_*"))
+
+
 def test_a_rerun_skips_stacked_units(l1cctx, count):
     l1cctx.export = True
     first = run_l1c(l1cctx)

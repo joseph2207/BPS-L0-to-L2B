@@ -275,6 +275,7 @@ def _pass(ctx: Context, pid: str, choices: dict, pps: dict, err: str | None, pre
     if not any(t["status"] == "failed" for t in [*failed, *targets]):
         path, want = _pass_marker(ctx, pid, choices, pps)
         _write(path, want | {"results": targets, "info": info})
+        _pass_key(ctx, pid, choices)[0].unlink(missing_ok=True)  # it would tell an L1 run the products are there
         for u in r["results"]:
             shutil.rmtree(l1 / u["id"], ignore_errors=True)
     return {"results": targets, "info": info}
