@@ -214,6 +214,9 @@ def find_l1a(aoi, phase: str, coverage: int, search=catalogue.search) -> dict:
             except ValueError:
                 dropped.add(it["id"])
                 continue
+            if r["frame"] is None:  # "F___": no stack can be named after it
+                dropped.add(it["id"])
+                continue
             if r["phase"] == letter and it.get("geometry"):
                 out.append(r | {"id": it["id"], "item": it})
         return out
@@ -330,7 +333,9 @@ def _done(out_dir: Path, version: str, pid: str, entries) -> bool:
     except (OSError, ValueError):
         return False
     ids = sorted(_l0_products(entries))
-    return isinstance(m, dict) and m.get("inputs") == ids and m.get("version") == version and m.get("tag") == tag_for(version)
+    return (isinstance(m, dict) and m.get("inputs") == ids and m.get("version") == version
+            and m.get("tag") == tag_for(version)
+            and not m.get("info", {}).get("left_out"))  # an L1C run left frames out: the pass is not done for L1
 
 
 def remaining_l1_gb(plan, out_dir: Path, version: str) -> float:

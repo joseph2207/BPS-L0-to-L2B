@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
+from shapely import make_valid
 from shapely.geometry import Polygon
 
 STATUS_RANK = {"NOMINAL": 0, "MERGED": 1, "PARTIAL": 2, "INCOMPLETE": 3}
@@ -84,8 +85,8 @@ def frame_footprint(raw_fp, raw_start: datetime, raw_stop: datetime, rec: dict, 
 
 
 def scs_footprint(product: Path):
-    """The sarImage footprint (lat lon pairs) of an SCS product's first annotation that has one, as a (lon, lat) Polygon;
-    None when the footprint is unreadable, null, degenerate, or crosses the 180th meridian."""
+    """The sarImage footprint (lat lon pairs) of an SCS product's first annotation that has one, as a valid (lon, lat)
+    polygon; None when the footprint is unreadable, null, degenerate, or crosses the 180th meridian."""
     for f in sorted(Path(product, "annotation").glob("*.xml")):
         try:
             e = ET.parse(f).getroot().find(".//{*}sarImage/{*}footprint")
@@ -100,7 +101,7 @@ def scs_footprint(product: Path):
                 return None
             if max(v[1::2]) - min(v[1::2]) > 180:  # crosses the 180th meridian: wrapped longitudes make no real polygon
                 return None
-            p = Polygon(list(zip(v[1::2], v[0::2])))
+            p = make_valid(Polygon(list(zip(v[1::2], v[0::2]))))  # a self-intersection would crash intersection()
             return p if p.area > 0 else None
     return None
 

@@ -486,3 +486,88 @@ def test_a_run_without_any_cycle_left_makes_nothing(l1cctx, count, monkeypatch):
 def test_run_all_hands_l1c_to_run_l1c(pctx, monkeypatch):
     monkeypatch.setattr(l1crun, "run_l1c", lambda c: {"targets": [], "from": c})
     assert runner.run_all(pctx) == {"targets": [], "from": pctx}
+
+
+# --- frames and passes with too few dates for a stack ---
+
+def shorten_cycle2(ctx, pid):
+    """Cycle 2's RAW_0S covers 76 s, in which the stub frames 16 to 18: frames 19 and 20 have one date. ESA's L1A
+    knows frame 19 over the area."""
+    e = ctx.plan["passes"][pid]["cycles"][1]
+    e["raw0s"]["end"] = (datetime.fromisoformat(e["raw0s"]["start"]) + timedelta(seconds=76)).isoformat()
+    (ctx.in_dir / "L0" / pid / e["raw0s"]["id"] / "annotation.xml").write_text(
+        VALID.format(e["raw0s"]["start"], e["raw0s"]["end"]))
+    ctx.plan["passes"][pid]["known"] = {"19": ctx.cfg.aoi.wkt}
+
+
+@pytest.mark.parametrize("pid, fail", [(P2, None), (P2, f"{P2}_F019_C01"), (P1, f"{P1}_F019_C01")])
+def test_a_frame_with_one_date_gets_no_l1_run(make_l1cctx, stub_bin, monkeypatch, caplog, pid, fail):
+    caplog.set_level("INFO")
+    if fail:
+        monkeypatch.setenv("STUB_FAIL", fail)
+    ctx = make_l1cctx(stub_bin(), 2)
+    shorten_cycle2(ctx, pid)
+    rep = run_l1c(ctx)
+    assert not list((ver_dir(ctx) / "joborders").glob(f"L1_{pid}_F019_*"))
+    # the shorter RAW_0S puts frame 16, with both dates, on the area too
+    stacks = [S1, S2, *PASS_STACKS, f"{pid}_F016"]
+    assert done(rep) == dict.fromkeys(stacks, "done") and rep["exit_code"] == 0
+    info = rep["passes"][pid]
+    assert info["left_out"] == [{"stack": f"{pid}_F019", "reason": "L0 has 1 date of it and a stack needs 2 to 8"}]
+    assert info["frames_processed"] == 3
+    assert f"Frame 019 of {pid}: left out, L0 has 1 date of it and a stack needs 2 to 8." in caplog.text
+
+
+def test_an_l1_job_keeps_a_frame_with_one_date(make_l1cctx, stub_bin):
+    ctx = make_l1cctx(stub_bin(), 2)
+    shorten_cycle2(ctx, P2)
+    ctx.cfg = dataclasses.replace(ctx.cfg, desired_output="L1")
+    assert f"{P2}_F019_C01" in done(l1run.run_l1(ctx))
+
+
+def test_an_l1_run_after_an_l1c_run_makes_the_frame_it_left_out(make_l1cctx, stub_bin, monkeypatch):
+    monkeypatch.setenv("STUB_FAIL", f"L1C/{P2}_F017<")  # the L1 pass marker stays
+    ctx = make_l1cctx(stub_bin(), 2)
+    shorten_cycle2(ctx, P2)
+    run_l1c(ctx)
+    ctx.cfg = dataclasses.replace(ctx.cfg, desired_output="L1")
+    assert not l0plan._done(ctx.out_dir, "4.4.5", P2, ctx.plan["passes"][P2]["cycles"])
+    assert done(l1run.run_l1(ctx))[f"{P2}_F019_C01"] == "done"
+
+
+def test_a_frame_left_out_after_l1_is_logged(make_l1cctx, stub_bin, monkeypatch, caplog):
+    caplog.set_level("INFO")
+    real = l1crun._scs_footprint
+    monkeypatch.setattr(l1crun, "_scs_footprint",
+                        lambda u: box(0, 0, 1, 1) if u["id"] == f"{P2}_F017_C02" else real(u))
+    rep = run_l1c(make_l1cctx(stub_bin(), 2))
+    why = "date C02 overlaps the first date by 0.00, less than 0.7 (ESA's rule)"
+    assert rep["passes"][P2]["left_out"] == [{"stack": f"{P2}_F017", "reason": why}]
+    assert f"Frame 017 of {P2}: left out, {why}." in caplog.text
+
+
+def test_a_pass_left_with_one_cycle_is_not_downloaded(make_l1cctx, stub_bin, count, monkeypatch, caplog):
+    caplog.set_level("INFO")
+    ctx = make_l1cctx(stub_bin(), 2)
+    ctx.plan["l1a"], ctx.plan["starts"] = {}, {}
+    ctx.resources |= {"GMF": ctx.resources["DEM"], "IRI": ctx.resources["DEM"]}
+    ctx.plan["passes"][P2]["cycles"][1]["tec"] = []
+    monkeypatch.setattr(l1crun, "choose_aux", lambda c: given_choices(c, iono=True))
+    asked, real = [], l1crun._download_l0
+    monkeypatch.setattr(l1crun, "_download_l0", lambda c, pid, ch: asked.append(pid) or real(c, pid, ch))
+    rep = run_l1c(ctx)
+    assert asked == [P1] and count() == PASS_RUN and list(rep["passes"]) == [P1]
+    assert f"Pass {P2} left out: L0 has 1 date of it, and a stack needs 2 to 8." in caplog.text
+
+
+def test_a_self_intersecting_footprint_does_not_crash_the_overlap_check(tmp_path):
+    units = []
+    for c in (1, 2):
+        d = scs_product(tmp_path, c)
+        units.append({"id": f"{SID}_C{c:02d}", "kind": "L1", "status": "done", "products": [str(d)],
+                      "inputs": {"frame": {"id": 17}}})
+    xml = next((d / "annotation").glob("*.xml"))  # date 2: corners in bow-tie order, lat lon pairs
+    xml.write_text("<main><sarImage><footprint>9.1 -79.7 9.2 -79.6 9.2 -79.7 9.1 -79.55"
+                   "</footprint></sarImage></main>")
+    stacks, left = stacks_of_pass(P1, units)
+    assert [*stacks, *(x["stack"] for x in left)] == [SID]

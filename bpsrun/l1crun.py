@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from bpsrun import auxread, catalogue, download, frames, intellect, l0plan, versions
-from bpsrun.l1cplan import stack_dates, stack_needs
+from bpsrun.l1cplan import MIN_DATES, stack_dates, stack_needs
 from bpsrun.l1run import (_aux_ids, _download_failed, _marker, _pass_key, _stamp, check_l1_resources, choose_aux,
                           drop_cycles_without_tec, first_readable, not_valid, run_pass)
 from bpsrun.l1run import _download as _download_l0
@@ -236,7 +236,7 @@ def _pass(ctx: Context, pid: str, choices: dict, pps: dict, err: str | None, pre
     l1 = ver_dir(ctx) / "L1"
     r = _download_failed(pid, err) if err else run_pass(ctx, pid, choices, on_l1=prefetch_next)
     if any(u["status"] == "done" and not all(Path(p).is_dir() for p in u["products"]) for u in r["results"]):
-        # deleted after an earlier stacking, or zipped by an earlier L1 run over this outDir
+        # zipped by an earlier L1 run over this outDir, or a deletion after stacking was cut short
         ctx.log.info("Pass %s: L1 products of an earlier run are gone, so they are made again.", pid)
         _pass_key(ctx, pid, choices)[0].unlink(missing_ok=True)
         for u in r["results"]:
@@ -252,7 +252,10 @@ def _pass(ctx: Context, pid: str, choices: dict, pps: dict, err: str | None, pre
             bad_dates.setdefault(_sid(pid, u), []).append(u)
     stacks, left = stacks_of_pass(pid, r["results"])
     lost = {x["stack"]: x["reason"] for x in left if x["stack"] in bad_dates}
-    info = r["info"] | {"left_out": [x for x in left if x["stack"] not in lost]}
+    not_made = [x for x in left if x["stack"] not in lost]
+    for x in not_made:
+        ctx.log.info("Frame %s of %s: left out, %s.", x["stack"].rsplit("_F", 1)[1], pid, x["reason"])
+    info = r["info"] | {"left_out": r["info"].get("left_out", []) + not_made}
     targets = [u for u in failed if "inputs" not in u]
     for sid in sorted([*stacks, *lost]):
         units = stacks.get(sid) or sorted((u for u in r["results"] if u["status"] == "done" and "inputs" in u
@@ -296,7 +299,10 @@ def run_l1c(ctx: Context) -> dict:
         dropped = drop_cycles_without_tec(plan, choices)
         for x in dropped:
             ctx.log.info("Left out: %s L0 frame %s cycle %s: %s", x["pass"], x["l0_frame"], x["cycle"], x["reason"])
-        plan["passes"] = {pid: ps for pid, ps in plan["passes"].items() if ps["cycles"]}  # may have lost every cycle
+        for pid, ps in list(plan["passes"].items()):  # may have lost cycles
+            if (n := len({e["cycle"] for e in ps["cycles"]})) < MIN_DATES:
+                ctx.log.info("Pass %s left out: L0 has %d date of it, and a stack needs 2 to 8.", pid, n)
+                del plan["passes"][pid]
     pps = choose_pps(ctx)
     check_fnf(ctx)
     if pps:

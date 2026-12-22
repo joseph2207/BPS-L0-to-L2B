@@ -466,3 +466,10 @@ def test_l1_plans_carry_l1a_frame_footprints():
     cat.items["BiomassLevel1a"] = [scs(), scs(swath="S1", frame=18)]
     p = build_l1_plan(l1_cfg(), search=cat.search)
     assert p["passes"][PID]["known"] == {"17": FOOT.wkt}
+
+
+def test_an_l1a_id_without_a_frame_is_dropped():
+    odd = scs(frame=None)
+    cat = FakeCatalogue({"BiomassLevel1a": [scs(), odd]})
+    out = find_l1a(AOI, "TOMOGRAPHIC", 1, search=cat.search)
+    assert list(out["groups"]) == [f"{PID}_F017"] and out["dropped_ids"] == [odd["id"]]

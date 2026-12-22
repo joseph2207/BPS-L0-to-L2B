@@ -15,6 +15,7 @@ from pathlib import Path
 from shapely import wkt
 
 from bpsrun import auxread, catalogue, download, frames, intellect, joborder, l0plan, versions
+from bpsrun.l1cplan import MIN_DATES
 from bpsrun.plan import _write
 from bpsrun.preflight import PreflightError
 from bpsrun.runner import Context, RunError, _fresh, _now, _run, exit_code, ver_dir
@@ -140,6 +141,12 @@ def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
                    aux=_aux_ids(ps["cycles"], choices), **skip))
 
 
+def _pass_done(ctx: Context, pid: str, choices: dict) -> dict | None:
+    """The pass marker, if it counts. One in which an L1C run left frames out does not count for an L1 run."""
+    m = _marker(*_pass_key(ctx, pid, choices))
+    return m if m and (ctx.cfg.desired_output == "L1C" or not m["info"].get("left_out")) else None
+
+
 def _failed(uid: str, message: str) -> dict:
     return {"id": uid, "kind": "L1", "status": "failed", "products": [], "message": message}
 
@@ -152,7 +159,7 @@ def _download_failed(pid: str, message: str) -> dict:
 def _download(ctx: Context, pid: str, choices: dict) -> str | None:
     """Fetch a pass's RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC; None when ready, else why it failed.
     MAAP refusing an L0 product stops the run: the account cannot download L0."""
-    if _marker(*_pass_key(ctx, pid, choices)):
+    if _pass_done(ctx, pid, choices):
         return None
     entries, dest = ctx.plan["passes"][pid]["cycles"], ctx.in_dir / "L0" / pid
     download.cleanup_partial(dest)
@@ -249,7 +256,7 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
     (a rerun retries those).
     on_l1() is called after each L1 run while nothing in the pass has failed."""
     path, want = _pass_key(ctx, pid, choices)
-    if (m := _marker(path, want)):
+    if (m := _pass_done(ctx, pid, choices)):
         return {"results": m["results"], "info": m["info"]}
     if (err := _download(ctx, pid, choices)):
         return _download_failed(pid, err)
@@ -312,10 +319,16 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
             on_l1()
         return u
 
+    left_out = []
     for fr in kept:
+        rs = by_frame[fr]
+        if ctx.cfg.desired_output == "L1C" and len(rs) < MIN_DATES:  # no L1 run for a frame that cannot be stacked
+            why = f"L0 has {len(rs)} date of it and a stack needs 2 to 8"
+            left_out.append({"stack": f"{pid}_F{fr:03d}", "reason": why})
+            ctx.log.info("Frame %03d of %s: left out, %s.", fr, pid, why)
+            continue
         # the date nearest the area first: when BPS's footprint of it misses the area, the other dates (a few km of
         # orbit drift apart) miss it too, so they are not processed
-        rs = by_frame[fr]
         probe = min(rs, key=near)
         units = [unit(probe)]
         if fr in known:  # ESA's footprint has decided: every date, whatever BPS's footprints say
@@ -338,7 +351,10 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
                 for prod in [Path(p) for u in units if u["status"] == "done" for p in u["products"]]:
                     if prod.is_dir():  # an earlier run of this pass may have exported it
                         intellect.export_product(prod, ctx.out_dir)
-    info = {"frames_found": len(by_frame), "frames_processed": len(kept), "dropped": dropped, "framing": notes}
+    info = {"frames_found": len(by_frame), "frames_processed": len(kept) - len(left_out), "dropped": dropped,
+            "framing": notes}
+    if left_out:
+        info["left_out"] = left_out
     if covered:
         info["covered"] = covered
     if not any(u["status"] == "failed" for u in results):
