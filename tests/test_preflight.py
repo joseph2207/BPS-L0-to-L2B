@@ -154,3 +154,18 @@ def test_l1_memory_has_the_20_gb_floor_and_no_warning_above_it():
     assert check_memory("L1", 21) == []
     with pytest.raises(PreflightError):
         check_memory("L1", 10)
+
+
+def test_l1c_resources_need_fnf_and_take_the_l1_folders(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d in ("a/dem", "a/iri", "b/fnf"):
+        (tmp_path / d).mkdir(parents=True)
+    assert find_resources("L1C", [a, b]) == {"FNF": b / "fnf", "DEM": a / "dem", "IRI": a / "iri"}
+    with pytest.raises(PreflightError, match="bps-resources/FNF"):
+        find_resources("L1C", [a])
+
+
+def test_l1c_memory_has_only_the_20_gb_floor():
+    assert check_memory("L1C", 21) == []
+    with pytest.raises(PreflightError):
+        check_memory("L1C", 10)

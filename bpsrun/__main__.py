@@ -152,7 +152,7 @@ def _run(cmd: str, env, log_holder: list) -> int:
         raise InputError(f"BPS {v} is not installed correctly in this image.")
     preflight.check_writable(in_dir, out_dir)
     log = log_holder[0] = _setup_log(out_dir)
-    resources = preflight.find_resources({"AGB": "AGB", "L1": "L1"}.get(cfg.desired_output, "FH"), res_roots)
+    resources = preflight.find_resources({"AGB": "AGB", "L1": "L1", "L1C": "L1C"}.get(cfg.desired_output, "FH"), res_roots)
     gb = preflight.memory_gb()
     warns += preflight.check_memory(cfg.desired_output, gb)
     cpu = preflight.cpus()

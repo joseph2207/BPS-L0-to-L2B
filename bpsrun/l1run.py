@@ -30,42 +30,53 @@ def _raws(plan: dict) -> dict[str, dict]:
     return {e["raw0s"]["id"]: e["raw0s"] for ps in plan["passes"].values() for e in ps["cycles"]}
 
 
+def aux_verdict(ctx: Context, cache: dict, kind: str, p: dict) -> dict:
+    """What the version's reader says about the AUX file p, downloaded into inDir/AUX; an unreadable one is deleted.
+    cache (by id) makes each file downloaded and read once."""
+    if p["id"] not in cache:
+        dest, v = ctx.in_dir / "AUX", ctx.cfg.bps_version
+        try:
+            download.fetch(p, dest, ctx.token)
+        except download.DownloadError as e:
+            raise RunError(f"Could not download the AUX files: {e}") from None
+        r = auxread.read_aux(ctx.bin_dir / "python", kind, dest / p["id"], v, ctx.resources.get("DEM"))
+        if not r["ok"]:
+            ctx.log.warning("BPS %s cannot read %s (%s), so the next %s file is tried.", v, p["id"], r["error"], kind)
+            download.remove(dest, p["id"])
+        cache[p["id"]] = r
+    return cache[p["id"]]
+
+
+def first_readable(ctx: Context, cache: dict, kind: str, cands: list[dict]) -> tuple[dict, dict]:
+    """The first of cands that the version can read, and its verdict."""
+    for p in cands:
+        r = aux_verdict(ctx, cache, kind, p)
+        if r["ok"]:
+            return p, r
+    raise RunError(f"BPS {ctx.cfg.bps_version} cannot read any {kind} file in the catalogue ({len(cands)} tried, see "
+                   "run.log): ask the image maintainer for a BPS version that can.")
+
+
+def not_valid(ctx: Context, kind: str, p: dict, t) -> str:
+    """Warns that the file chosen is not valid at t."""
+    msg = (f"{p['id']} is not valid on {t.date()}; it is the best {kind} file BPS {ctx.cfg.bps_version} can read "
+           "(chosen baseline first, then validity), so it is used.")
+    ctx.log.warning(msg)
+    return msg
+
+
 def choose_aux(ctx: Context) -> dict[str, dict]:
-    dest, v, py = ctx.in_dir / "AUX", ctx.cfg.bps_version, ctx.bin_dir / "python"
-    dem_root = ctx.resources.get("DEM")
-    verdicts: dict[str, dict] = {}  # each file is downloaded and read once
-
-    def verdict(kind: str, p: dict) -> dict:
-        if p["id"] not in verdicts:
-            try:
-                download.fetch(p, dest, ctx.token)
-            except download.DownloadError as e:
-                raise RunError(f"Could not download the AUX files: {e}") from None
-            r = auxread.read_aux(py, kind, dest / p["id"], v, dem_root)
-            if not r["ok"]:
-                ctx.log.warning("BPS %s cannot read %s (%s), so the next %s file is tried.", v, p["id"], r["error"], kind)
-                download.remove(dest, p["id"])
-            verdicts[p["id"]] = r
-        return verdicts[p["id"]]
-
+    cache: dict[str, dict] = {}
     out = {}
     for rid, raw in sorted(_raws(ctx.plan).items()):
         times = [catalogue._utc(raw["start"]), catalogue._utc(raw["end"])]
         c = {"warnings": []}
         for kind in KINDS:
             cands = catalogue.rank_aux(ctx.plan["aux_candidates"][kind], ctx.cfg.baseline, times)
-            for p in cands:
-                r = verdict(kind, p)
-                if r["ok"]:
-                    break
-            else:
-                raise RunError(f"BPS {v} cannot read any {kind} file in the catalogue ({len(cands)} tried, see "
-                               "run.log): ask the image maintainer for a BPS version that can.")
+            p, r = first_readable(ctx, cache, kind, cands)
             c[kind] = p
             if not all(catalogue._utc(p["start"]) <= t <= catalogue._utc(p["end"]) for t in times):
-                c["warnings"].append(f"{p['id']} is not valid on {times[0].date()}; it is the best {kind} file "
-                                     f"BPS {v} can read (chosen baseline first, then validity), so it is used.")
-                ctx.log.warning(c["warnings"][-1])
+                c["warnings"].append(not_valid(ctx, kind, p, times[0]))
             if kind == "AUX_PP1___":
                 c.update({k: r[k] for k in ("iono", "dem", "dem_missing")})
         out[rid] = c

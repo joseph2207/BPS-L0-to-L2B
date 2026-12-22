@@ -1,17 +1,62 @@
-"""L1C: the STA_P run that stacks the SCS__1S of every date of a frame, and the grouping of a pass's L1
-results into stacks."""
+"""L1C: the start checks (AUX_PPS, FNF, memory), the STA_P run that stacks the SCS__1S of every date of a frame,
+and the grouping of a pass's L1 results into stacks."""
 from __future__ import annotations
 
+import math
 import shutil
+from datetime import datetime
 from pathlib import Path
 
-from bpsrun import catalogue, frames
-from bpsrun.l1run import _marker, _stamp
+from bpsrun import auxread, catalogue, frames
+from bpsrun.l1cplan import stack_dates, stack_needs
+from bpsrun.l1run import _marker, _stamp, first_readable, not_valid
 from bpsrun.plan import _write
-from bpsrun.runner import Context, _fresh, _run, ver_dir
+from bpsrun.preflight import PreflightError
+from bpsrun.runner import RAM_SHARE, Context, RunError, _fresh, _run, ver_dir
 
 OVERLAP_MIN = 0.7
 NO_FNF = "Could not retrieve any FNF mask"
+
+
+def pps_dates(plan: dict) -> dict[str, list[datetime]]:
+    """Unit id (L1A stack or pass) to its dates."""
+    dates = {sid: [p["start"] for p in s["products"]] for sid, s in plan["l1a"].items()}
+    dates |= {pid: [e["raw0s"]["start"] for e in ps["cycles"]] for pid, ps in plan["passes"].items()}
+    return {uid: sorted(map(catalogue._utc, d)) for uid, d in dates.items()}
+
+
+def choose_pps(ctx: Context) -> dict[str, dict]:
+    """Per unit, the AUX_PPS the BPS version can read, with its stacking flags."""
+    kind, cache, out = "AUX_PPS___", {}, {}
+    for uid, dates in sorted(pps_dates(ctx.plan).items()):
+        cands = catalogue.rank_aux(ctx.plan["aux_candidates"][kind], ctx.cfg.baseline, dates)
+        p, r = first_readable(ctx, cache, kind, cands)
+        bad = [t for t in dates if not catalogue._utc(p["start"]) <= t <= catalogue._utc(p["end"])]
+        out[uid] = {kind: p, **{k: r[k] for k in ("azf", "azf32", "skp", "skp32")},
+                    "warnings": [not_valid(ctx, kind, p, bad[0])] if bad else []}
+    return out
+
+
+def check_fnf(ctx: Context) -> None:
+    v, folder = ctx.cfg.bps_version, ctx.resources["FNF"]
+    r = auxread.read_aux(ctx.bin_dir / "python", "FNF", folder, v)
+    if not r["ok"]:
+        ctx.log.info("FNF check: %s", r.get("error") or r.get("import_error"))
+        raise PreflightError(f"BPS {v} finds no FNF product in {folder}. Put the unzipped FNF product folder "
+                             "(BIO_AUX_FNF_<start>_<end>_...) inside it.")
+
+
+def check_stack_memory(ctx: Context, pps: dict[str, dict]) -> None:
+    """Refuses when the heaviest stack needs more memory than BPS gets."""
+    needs = []
+    for uid, c in pps.items():
+        n, duration = stack_dates(ctx.plan, uid)
+        needs.append((stack_needs(n, duration, **{k: c[k] for k in ("azf", "azf32", "skp", "skp32")})[0], uid, n))
+    need, uid, n = max(needs)
+    if need > ctx.ram_mb:
+        raise RunError(f"Stacking {uid} ({n} dates) needs {need} MB of memory, but BPS gets {ctx.ram_mb} MB here "
+                       f"(90% of the container's memory). Give the container at least "
+                       f"{math.ceil(need / RAM_SHARE / 1024)} GB.")
 
 
 def sta(ctx: Context, sid: str, swath: str, scs: list[Path], pps: dict, inputs: dict) -> dict:

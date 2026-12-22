@@ -3,7 +3,6 @@ import dataclasses
 import json
 import logging
 import threading
-from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from bpsrun.preflight import PreflightError
 from bpsrun.runner import Context, RunError, exit_code, ver_dir
 from bpsrun.versions import tag_for
 from tests.catitems import aux_id, level_id
+from tests.conftest import OK_PP1
 
 R1, R2 = "BIO_S3_RAW__0S_20261027T100000_20261027T100117_T_G01_M05_C01_T030_F004_01_E005AA", \
          "BIO_S3_RAW__0S_20261030T100000_20261030T100117_T_G01_M05_C02_T030_F004_01_E005AA"
@@ -30,33 +30,6 @@ def aux_p(kind, created, start="2026-01-01T00:00:00+00:00", end="2027-01-01T00:0
 
 INS_NEW, INS_OLD = aux_p("AUX_INS___", "E00B"), aux_p("AUX_INS___", "E00A")
 PP1_NEW, PP1_OLD = aux_p("AUX_PP1___", "E00B"), aux_p("AUX_PP1___", "E00A")
-OK_PP1 = {"ok": True, "iono": False, "dem": "/res/dem/x", "dem_missing": None}
-
-
-class Answers(dict):
-    default = {"ok": True}
-
-    def __init__(self):
-        super().__init__()
-        self.calls = Counter()
-
-
-@pytest.fixture
-def answers(monkeypatch):
-    a = Answers()
-
-    def read(python, kind, product, version, dem_root=None):
-        a.calls[product.name] += 1
-        return a.get(product.name, OK_PP1 if kind == "AUX_PP1___" else a.default)
-    monkeypatch.setattr(auxread, "read_aux", read)
-    return a
-
-
-@pytest.fixture
-def fake_fetch(monkeypatch):
-    monkeypatch.setattr(download, "fetch", lambda p, dest, token: (dest / p["id"]).mkdir(parents=True, exist_ok=True) or dest / p["id"])
-
-
 def raw(i, start=START, end=END):
     return {"id": i, "start": start, "end": end}
 
