@@ -1,10 +1,12 @@
 # The area as GeoTIFF (`tiff_only`) for L1A, L1B and L1C: design
 
-Date: 22 Dec 2026. Repository: joseph2207/BPS-L0-to-L2B at release 2026.12.5. Status: for Joseph's approval,
-nothing is built. It answers Joseph's seven use cases of 22 Dec and does not build on the earlier `tiff-only` branch.
+Date: 22 Dec 2026. Repository: joseph2207/BPS-L0-to-L2B at release 2026.12.5. Status: Joseph answered the three open
+questions on 22 Dec (3.2), the rest is for approval, nothing is built. It answers Joseph's seven use cases of 22 Dec and
+does not build on the earlier `tiff-only` branch.
 
 Independent reviews (radar science, BPS and GDAL, catalogue, software, and a builder's reading) looked for problems in
-a first version. Section 4 lists what they found. The rules in section 5 already include the fixes.
+a first version. The corrected version was then tried on 25 real ESA products. Section 4 lists what was found. The rules
+in section 5 already include the fixes.
 
 ## 1. Intent
 
@@ -39,9 +41,11 @@ The rules of section 5 were tried on the catalogue of 22 Dec 2026 (`TOMOGRAPHIC`
 | 4. L1A, none, several passes | Newest L0 of each pass needed, then BPS L1 for each | Case 1 area with `force_l0=true`: the four passes of case 1 |
 | 5. L1A, partly covered | ESA's L1A is set aside and the area is made from L0 | Not found today in 1,245 areas (4, no. 2), so tested on a simulated catalogue |
 | 6. L1B | As L1A. When L1B does not cover, the job goes to L0 (4, no. 1) | Case 1 area: the same four passes. Case 2 area: the same product |
-| 7. L1C | ESA's L1C, else stacks from 3 to 7 L1A dates, else stacks from L0 | Case 1 area: ESA's L1C of the same four passes, 7 dates each, 100%. Central Sulawesi (121.36 to 121.44 E, 2.35 to 2.27 S): no L1C on 22 Dec, one stack from 7 L1A dates, 100% |
+| 7. L1C | ESA's L1C, else stacks from 3 to 7 L1A dates, else stacks from L0. The files show the newest date of each stack | Case 1 area: ESA's L1C of the same four passes and dates, 100%. Central Sulawesi (121.36 to 121.44 E, 2.35 to 2.27 S): no L1C on 22 Dec, one stack from 7 L1A dates, 100% |
 
 L1A and L1C give two files (absolute values and phase). L1B gives one, because BPS writes no phase in L1B.
+
+The files of cases 1, 2, 6 and 7 were made on 22 Dec from ESA's real products, with trial code (5.5).
 
 ## 3. Decisions
 
@@ -57,20 +61,14 @@ L1A and L1C give two files (absolute values and phase). L1B gives one, because B
 8. FH, FD and AGB come later.
 9. No filter or correction of any kind.
 
-### 3.2 Open questions for Joseph
+### 3.2 Joseph's answers to the open questions (22 Dec, evening)
 
-1. **What the L1C files hold.** (a) Every date of the stack, as bands (date by polarization) in the two files.
-   (b) Only the most recent date. Proposed: (a), because the dates together are what makes L1C different from L1A.
-   With 7 dates and 4 polarizations that is 28 bands and about 2.4 GB per file for the case 1 area.
-2. **Which passes to join when no single pass covers the area.** (a) Passes of one direction (ascending or descending)
-   when they can cover it, both directions only when needed. (b) Always the most recent passes. Proposed: (a), because
-   slopes and forest edges look different from the two sides. For the case 1 area, (a) uses four ascending passes from
-   13 Aug to 24 Oct, and (b) uses the descending pass of 15 Dec with three of them.
-3. **When ESA's products cover only part of the area.** (a) Remake the whole area from the level below, as written in
-   cases 5 to 7. (b) Keep ESA's products and make only what is missing. Proposed: (b). It matters for L1C: in a test
-   on 360 areas, 116 of the 178 stacks that (a) would make already exist in ESA's archive. With (b) one file can hold
-   both ESA's version and `bps_version`, each in its own part. Section 5.3 is written with (a), and (b) changes only its
-   second point.
+1. **What the L1C files hold**: only the newest date of the stack. The two files have the same bands as for L1A.
+2. **Which passes to join when no single pass covers the area**: passes of one direction (ascending or descending) when
+   they can cover it, both directions only when needed. For the case 1 area these are four ascending passes from 13 Aug
+   to 24 Oct.
+3. **When ESA's products cover only part of the area**: the whole area is remade from the level below. For L1C this can
+   take many hours. In a test on 360 areas, ESA's archive already had 116 of the 178 stacks to make.
 
 ### 3.3 Calls I made (for Joseph to check)
 
@@ -81,8 +79,8 @@ Which products:
 2. One pass that covers the area alone is preferred to newer passes joined together, as in case 2.
 3. When no level covers the whole area, the job delivers what exists, leaves the rest empty, and reports the share.
 4. The job steps back a level only when that reaches more than 1% of the area that the level above does not (5.3).
-5. For L1C, complete stacks (7 dates, or 3 in the interferometric phase) come first. A stack with fewer dates is used
-   only for ground that no complete one covers.
+5. For L1C the newest stack of each pass is used, also when it has fewer than 7 dates (3 are enough), because the files
+   show only its newest date.
 6. Two rules of 19 Dec do not apply with `tiff_only`: "complete major cycles only", which would hide the newest product
    of case 2, and "a stack goes to L0 when L1A misses a date that L0 has", because ESA's L1A follows a day later.
    The rule that a stack never mixes baselines or BPS versions stays.
@@ -95,9 +93,12 @@ The files:
 9. Pixels are square on the ground, about 6 m for L1A and L1C (BPS's azimuth spacing is 6.7 m) and about 18 m for L1B
    (BPS's is 22.4 by 25 m), small enough to keep every BPS sample in the file on ground without layover. EPSG:4326, so
    that the borders can match the area exactly.
-10. The TIFFs are delivered as they are, not zipped. If the TIFF step fails after BPS has run, the BPS products are
+10. Where passes join in L1C, the outermost 8 samples of a product are used only if no other product has data there
+    (4, no. 21).
+11. A product whose values are far too large (4, no. 11) is delivered as it is, with a warning.
+12. The TIFFs are delivered as they are, not zipped. If the TIFF step fails after BPS has run, the BPS products are
     delivered as zips instead, so the work is not lost.
-11. `desired_output` gains `L1A` and `L1B`, only with `tiff_only=true`. `L1` and `L1C` without `tiff_only` stay as they
+13. `desired_output` gains `L1A` and `L1B`, only with `tiff_only=true`. `L1` and `L1C` without `tiff_only` stay as they
     are (`L1C` keeps its 2 to 8 dates).
 
 ## 4. Criticalities
@@ -116,33 +117,35 @@ The files:
 | --- | --- | --- |
 | 4 | The absolute values are the square root of beta nought, so dB is 20·log10(value). They are not sigma or gamma nought: the same forest differs by 1.8 dB between 23 and 33 degrees of incidence, from geometry alone. | Units in the tags. No correction |
 | 5 | The phase of one L1A image looks like noise and does not continue from one pass to the next. Phase differences between polarizations of the same pixel are meaningful. | Said in the README |
-| 6 | Phase differences between L1C dates contain baseline and terrain fringes: by default BPS estimates that correction without applying it (ESA's product definition). They are not height or motion. Interferometry needs the L1C product and its tables. | Said in the README. The tags hold the two flags that say if BPS applied it |
+| 6 | An L1C file with one date shows the phase of one image, which looks like noise as in L1A. What L1C adds, the phase differences between dates, is not in the file. | Said in the README: interferometry and tomography need the L1C products (`desired_output=L1C` without `tiff_only`) |
 | 7 | Where a slope facing the radar is steeper than the incidence angle (layover), several points share one sample: the position is unreliable and some pixels can be empty. | Nothing is filled in. Said in the README |
-| 8 | Passes differ in date, incidence angle and moisture, so brightness steps show at their borders. | Question 2. The report lists the passes |
+| 8 | Passes differ in date, incidence angle and moisture, so brightness steps show at their borders. | Passes of one direction when possible (3.2). The report lists them |
 | 9 | One L1A sample fills about 8 pixels, so statistics over pixels count samples several times. | Said in the README |
+| 10 | Over the forest of the two areas, everything lies 35 to 50 m too far from the radar, in both flight directions. On bare mountains in Chile the same check gives 5 to 17 m. The likely reason: P band sees the ground below the trees, and the elevation model in BPS's tables includes the trees. | No correction, because this is BPS's own geometry. Said in the README |
+| 11 | Some products of baseline 01 hold absolute values about a million times too large: 5 of 100 sampled products of BPS 4.2.2 and 4.3.1 (dates from November 2025 to January 2026), none of 172 of later versions. The catalogue does not show it. | With the default `baseline=02` they are avoided: ESA has made 97% of those dates again as baseline 02. Nothing is rescaled. The report gives the typical value of each product, and the log warns above 100 (normal values are 0.04 to 0.9) |
 
 ### Coverage and catalogue
 
 | # | What was found | What the design does |
 | --- | --- | --- |
-| 10 | L0 footprints in the catalogue are 10 to 18 km too wide on the far side of the swath, and up to 5 km on the near side. S1 and S2 of the case 1 area cover 99.999% on paper and 92% in reality. | L0 is judged on ESA's L1A footprints of the same pass, or on a trimmed L0 footprint (5.2) |
-| 11 | Swaths drift by 0.9 km per date, 5 to 6 km over 7 dates. The L1C footprint in the catalogue is the one of the reference date, but L1C has data only where all dates do. | Footprints are narrowed before the choice (5.2), and the real share is counted on the pixels |
-| 12 | A simple "newest first" choice keeps products that the others make useless: 395 instead of 290 over 131 areas. | Useless ones are dropped after the choice (5.2) |
-| 13 | The track number of one acquisition changes near 0.5 S. From late November 2025 to April 2026 ESA's L1A exists in two baselines. | One acquisition is recognised by its datatake id. For one date the chosen baseline is used, else the highest |
-| 14 | One catalogue request in 16 hangs until its time-out, and works at the second try. | The time-out goes from 60 to 20 seconds |
+| 12 | L0 footprints in the catalogue are 10 to 18 km too wide on the far side of the swath, and up to 5 km on the near side. S1 and S2 of the case 1 area cover 99.999% on paper and 92% in reality. | L0 is judged on ESA's L1A footprints of the same pass, or on a trimmed L0 footprint (5.2) |
+| 13 | Swaths drift by 0.9 km per date, 5 to 6 km over 7 dates. The L1C footprint in the catalogue is the one of the reference date, but L1C has data only where all dates do. In 25 real products the data of L1A and L1B end within 2.4 km of the catalogue footprint (3.2 km in the Himalaya), those of L1C up to 4.7 km inside it. | Footprints are narrowed before the choice (5.2), and the real share is counted on the pixels |
+| 14 | A simple "newest first" choice keeps products that the others make useless: 395 instead of 290 over 131 areas. | Useless ones are dropped after the choice (5.2) |
+| 15 | The track number of one acquisition changes near 0.5 S. From late November 2025 to April 2026 ESA's L1A exists in two baselines. | One acquisition is recognised by its datatake id. For one date the chosen baseline is used, else the highest |
+| 16 | One catalogue request in 16 hangs until its time-out, and works at the second try. | The time-out goes from 60 to 20 seconds |
 
 ### BPS, GDAL and the job
 
 | # | What was found | What the design does |
 | --- | --- | --- |
-| 15 | The TIFFs inside BPS products are in radar geometry with a few tie points. QGIS cannot place them correctly on terrain. | Each pixel is found through BPS's own latitude and longitude tables, which include the terrain (5.5) |
-| 16 | GDAL pairs bands by number. Joining stacks with different dates or polarizations would put values in the wrong band. | Every pass or stack is first described with all the bands of the output, the missing ones empty |
-| 17 | L1C may have 3 polarizations (HH, the mean of HV and VH, VV). In stacks made by BPS 4.4.2 and 4.4.3 the position tables can differ a little from date to date, so the dates would take different samples. | Bands are read from each product's annotation. One table per stack, the reference date's, for all its dates |
-| 18 | Today's stack export zips and deletes each stack at once, before the TIFFs could be made. | The export is off with `tiff_only`, and nothing is deleted before both TIFFs are finished |
-| 19 | A 7-date stack needs about 49 GB of memory from L1A and 76 GB from L0. Today memory is checked before the plan exists. | With `tiff_only` it is checked after the plan is printed, and only if BPS has to run |
+| 17 | The TIFFs inside BPS products are in radar geometry with a few tie points. QGIS cannot place them correctly on terrain. | Each pixel is found through BPS's own latitude and longitude tables, which include the terrain (5.5) |
+| 18 | L1C may have 3 polarizations (HH, the mean of HV and VH, VV) instead of 4. GDAL pairs bands by number, so joining the two kinds would put values in the wrong band. | Bands are read from each product's annotation. Every product is first described with all the bands of the output, the missing ones empty |
+| 19 | Today's stack export zips and deletes each stack at once, before the TIFFs could be made. | The export is off with `tiff_only`, and nothing is deleted before both TIFFs are finished |
+| 20 | GDAL works out which part of an image it needs from 529 points only, and can lose pixels at the edge of a pass: 1,523 of 51 million with little memory. | It looks at every pixel instead (5.5). The file is then the same whatever the memory |
+| 21 | BPS's L1C images fade to zero over 5 samples (about 250 m) on one side. On top of another pass they show as dark lines. | Where passes join, the outermost 8 samples are used only if no other product has data there |
+| 22 | A 7-date stack needs about 49 GB of memory from L1A and 76 GB from L0. Today memory is checked before the plan exists. | With `tiff_only` it is checked after the plan is printed, and only if BPS has to run |
 
-What could not be checked here, because ESA's product files need Joseph's token: a real ESA product from download to
-QGIS, products of BPS 4.2.2 and 4.3.1 (baseline 01), and run times on MAAP. They are the first tests in section 8.
+Still to check on MAAP: the BPS runs that this job starts (cases 3, 4 and 5, and a stack of case 7) and their times.
 
 ## 5. Rules
 
@@ -170,12 +173,12 @@ QGIS, products of BPS 4.2.2 and 4.3.1 (baseline 01), and run times on MAAP. They
 4. **Joined passes** (case 1): otherwise go through the newest date of each pass, newest pass first, and add a product
    when it covers ground still missing. If ground is still missing, add among the older dates the product that covers
    most of it, and repeat. Then drop, oldest first, every product whose ground the others cover.
-5. **Direction** (question 2): step 4 runs on the ascending passes alone and on the descending passes alone. If one of
+5. **Direction**: step 4 runs on the ascending passes alone and on the descending passes alone. If one of
    them covers the area, it is used (if both do, the one with the newer product). Otherwise the better one is used,
    unless both together cover at least 1% more of the area.
 
 The area counts as covered from 99.9%, and a product is added when it brings at least 0.1% of the area. For L1C the
-units are stacks: steps 3 to 5 run on the complete ones, and the others are added by step 4 for the ground still missing.
+units are stacks with at least 3 dates, and the date of a stack is its newest one.
 
 ### 5.3 Which level
 
@@ -201,6 +204,7 @@ units are stacks: steps 3 to 5 run on the complete ones, and the others are adde
   (the chosen baseline if it has 3 such dates, else the set with the most dates), the newest 7. A date whose footprint
   overlaps the others by less than 70% is left out. Stacking runs as with `desired_output=L1C` today.
 - **L1C from L0**: every date of the pass (3 to 7, the newest 7), BPS L1 for each, then stacking, as today.
+- **ESA's L1C**: only the newest date of each stack is downloaded.
 
 BPS L1 takes 5.5 to 7.3 minutes per run on MAAP. The plan gives the number of runs and the time.
 
@@ -211,27 +215,36 @@ BPS L1 takes 5.5 to 7.3 minutes per run on MAAP. The plan gives the number of ru
   nearest the equator. For an area that is not a rectangle, pixels outside it are no-data.
 - **Position**: from the `geometry/latitude` and `geometry/longitude` tables of each product (`*_lut.nc`), placed on the
   image by their azimuth and slant range times. For L1B, the ground range columns are converted with the product's
-  own `groundToSlantCoefficients`, at every column. GDAL's geolocation arrays do the inverse, with `errorThreshold=0`.
-  Empty table nodes are declared as no-data.
+  own `groundToSlantCoefficients`, at every column. GDAL's geolocation arrays do the inverse, with `errorThreshold=0`,
+  `SAMPLE_GRID=YES` and `SAMPLE_STEPS=ALL`. Empty table nodes are declared as no-data.
 - **Value**: the BPS sample at the pixel centre (nearest neighbour), for the absolute values, the phase and every band
   alike. No averaging, also in the overviews. No-data is -9999, as in BPS.
-- **Order**: products are drawn oldest first, so the newest is on top (in L1C, complete stacks above the others). A
-  pixel takes all its bands from one product (`UNIFIED_SRC_NODATA=YES`).
-- **Bands**: L1A and L1B: the polarizations as BPS names them (`HH`, `HV`, `VH`, `VV`). L1C: date by polarization, dates
-  numbered within each stack from the oldest (`date 1 HH`), because joined stacks have different calendar dates. The
-  tags and the report give the calendar dates of each stack and its reference date.
+- **Order**: products are drawn oldest first, so the newest is on top. A pixel takes all its bands from one product
+  (`UNIFIED_SRC_NODATA=YES`). When an L1C file joins several products, they are drawn whole first, and then once more
+  without the outermost 8 lines and samples of their data.
+- **Bands**: the polarizations as BPS names them (`HH`, `HV`, `VH`, `VV`, and `XX` for the mean of HV and VH in L1C).
 - **Units**: absolute values are linear, the square root of beta nought. Phase is in radians.
 - **File**: float32, tiles of 512, DEFLATE (lossless), bands stored separately, BigTIFF when needed, internal overviews.
-- **Tags**: level, units, products from top to bottom (id, date, direction, BPS version, made by ESA or by the job), share
-  of the area with data, what was left out, and "nearest BPS sample, no filter or correction".
+  The passes are joined in a temporary file without compression, which is compressed once at the end. Joining them in a
+  compressed file makes it up to 30% larger.
+- **Tags**: level, units, products from top to bottom (id, date, direction, BPS version, made by ESA or by the job),
+  share of the area with data, what was left out, and "nearest BPS sample, no filter or correction".
 
-Checked on 22 Dec, on products written with BPS's own code (4.4.4, 4.4.5 and 4.5.0) whose samples hold their own line and
-column number: 100% of the pixels hold the right sample in L1A and L1C, 99.94% in L1B (the rest take the neighbour). A
-trial mosaic of the case 1 area (18310 x 2787 pixels, 4 bands, stand-in images from ESA's public previews at their real
-positions) took about a minute and 1.7 GB of memory, its borders were off by 0, and QGIS 4.4.1 showed it in place.
+Checked on 22 Dec with trial code:
 
-Expected for the case 1 area: 0.35 GB per L1A file, and 2.4 GB per L1C file with 28 bands (4 to 5 minutes and 4.3 GB of
-memory each). The downloads are 2.4 GB for L1A, 0.8 GB for L1B, 16 GB for L1C, and 7.2 GB for L1A or L1B from L0.
+- **Right sample**: with images whose samples hold their own line and column number, 100% of the pixels hold the nearest
+  sample in L1A and L1C, and 99.0 to 99.7% in L1B (the others hold its neighbour, on steep slopes).
+- **Real products**, 18 of ESA's (cases 1 and 2 at the three levels, and bare mountains in Chile): the borders are off
+  by 0, every value is a BPS sample, and the absolute value and the phase of a pixel come from the same sample. The four
+  passes of case 1 cover 100% of the area and fit together within 10 m.
+- **Position**, against the slopes of the Copernicus elevation model: within 17 m on bare ground, for ascending and
+  descending passes, L1A and L1B. For forest see 4, no. 10.
+- **QGIS** 4.4.1 shows the files in place over a satellite image, with the names of the bands and the no-data value.
+- **Versions**: products of the seven BPS versions in ESA's archive (4.2.2 to 4.5.0) have the same format.
+
+Measured for the case 1 area (18310 x 2801 pixels, 4 bands, 4 processors): about 0.34 GB per L1A or L1C file and 0.08 GB
+for L1B, 75 seconds per L1A file and two minutes per L1C file, less than 4 GB of memory. The downloads are 2.4 GB for
+L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for L1A or L1B from L0.
 
 ### 5.6 Outputs and report
 
@@ -240,11 +253,11 @@ memory each). The downloads are 2.4 GB for L1A, 0.8 GB for L1B, 16 GB for L1C, a
   `BPS4.5.0`, so that runs with different versions do not overwrite each other.
 - On Insula they are in the `products` output. In a local run they are in `outDir/v<version>/TIFF/`.
 - `run_report.json` gains `tiff`: the level used, the share that each level covers on paper, the share of pixels with
-  data, the products from top to bottom with pass, date, direction, BPS version and outline, and, when question 2 left one
-  out, the newer pass of the other direction.
-- The plan prints the same before anything is downloaded, with the number of BPS runs, the size of the files and the date
-  of the catalogue search. A saved plan is used again as today, and `refresh_plan=true` searches again. The disk check
-  counts the TIFFs at their size before compression.
+  data, the products from top to bottom with pass, date, direction, BPS version, typical value (the median of HH) and
+  outline (for L1C also the dates of the stack), and the newer pass of the other direction when there is one.
+- The plan prints the same before anything is downloaded, with the number of BPS runs, the size of the files and the
+  date of the catalogue search. A saved plan is used again as today, and `refresh_plan=true` searches again. The disk
+  check counts the TIFFs at their size before compression.
 - BPS products are not exported. In a local run, those the job made stay in `outDir/v<version>/`.
 
 ### 5.7 When something fails
@@ -295,17 +308,19 @@ For Joseph's service on Insula: a new input `tiff_only` (`false`, `true`), and `
 ## 8. Checks and tests
 
 - **Choice of products and levels**: one test per case on real catalogue records of the two areas, plus simulated holes,
-  both directions, two baselines, a useless product, a track number that changes, incomplete stacks, and a level below
-  that gains nothing.
-- **GeoTIFF**, in CI with the Python of every BPS version: a small crop of a real BPS table (only this test data is copied
-  from the `tiff-only` branch) with images whose values are their own line and column, so a test can say which sample each
-  pixel holds. Borders, a free-form area, two overlapping products, L1B columns, L1C bands with a missing date and with 3
-  polarizations, holes in the table.
-- **The run**: the BPS stand-in used by today's tests, from ESA's products, from L0 and from L1A, with each failure of 5.7.
-- **On MAAP, by Joseph**, each file over a satellite map in QGIS: `plan_only=true` for all cases, then case 2 (L1A and L1B),
-  case 1, case 3 (one L1 run), case 7 with ESA's L1C on the case 2 area, case 7 with a stack made by the job, then case 4
-  (at least 4 L1 runs). ESA publishes L1C 4 to 9 days after the last date, so the area for the stack is chosen on the
-  test day.
+  both directions, two baselines, a useless product, a track number that changes, stacks with 2, 3 and 7 dates, and a
+  level below that gains nothing.
+- **GeoTIFF**, in CI with the Python of every BPS version: a small crop of a real BPS table (only this test data is
+  copied from the `tiff-only` branch) with images whose values are their own line and column, so a test can say which
+  sample each pixel holds. Borders, a free-form area, two overlapping products, the edges of L1C, L1B columns, L1C with
+  3 and with 4 polarizations, holes in the table, the same file with little and with much memory, a product with values
+  that are too large.
+- **The run**: the BPS stand-in used by today's tests, from ESA's products, from L0 and from L1A, with each failure of
+  5.7.
+- **On MAAP, by Joseph**, each file over a satellite map in QGIS: `plan_only=true` for all cases, then case 2 (L1A and
+  L1B), case 1, case 3 (one L1 run), case 7 with ESA's L1C on the case 2 area, case 7 with a stack made by the job, then
+  case 4 (at least 4 L1 runs). ESA publishes L1C 4 to 9 days after the last date, so the area for the stack is chosen on
+  the test day.
 
 ## 9. Not in this delivery
 
