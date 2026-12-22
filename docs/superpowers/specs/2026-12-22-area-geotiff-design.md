@@ -243,7 +243,7 @@ Checked on 22 Dec with trial code:
 - **Versions**: products of the seven BPS versions in ESA's archive (4.2.2 to 4.5.0) have the same format.
 
 Measured for the case 1 area (18310 x 2801 pixels, 4 bands, 4 processors): about 0.34 GB per L1A or L1C file and 0.08 GB
-for L1B, 75 seconds per L1A file and two minutes per L1C file, less than 4 GB of memory. The downloads are 2.4 GB for
+for L1B, about 70 seconds per L1A file and two minutes per L1C file, about 4 GB of memory. The downloads are 2.4 GB for
 L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for L1A or L1B from L0.
 
 ### 5.6 Outputs and report
