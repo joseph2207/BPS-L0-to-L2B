@@ -1,8 +1,8 @@
 # The area as GeoTIFF (`tiff_only`) for L1A, L1B and L1C: design
 
-Date: 22 Dec 2026. Repository: joseph2207/BPS-L0-to-L2B at release 2026.12.5. Status: Joseph answered the three open
-questions on 22 Dec (3.2), the rest is for approval, nothing is built. It answers Joseph's seven use cases of 22 Dec and
-does not build on the earlier `tiff-only` branch.
+Date: 22 Dec 2026. Repository: joseph2207/BPS-L0-to-L2B at release 2026.12.5. Status: approved by Joseph on 22 Dec, with
+their answers to the three open questions in 3.2. Build plan: `docs/superpowers/plans/2026-12-22-area-geotiff.md`. The
+design answers Joseph's seven use cases of 22 Dec and does not build on the earlier `tiff-only` branch.
 
 Independent reviews (radar science, BPS and GDAL, catalogue, software, and a builder's reading) looked for problems in
 a first version. The corrected version was then tried on 25 real ESA products. Section 4 lists what was found. The rules
@@ -189,9 +189,9 @@ units are stacks with at least 3 dates, and the date of a stack is its newest on
 | L1C | ESA's L1C, then stacks from ESA's L1A, then stacks from L0 |
 
 - The first level that covers the area is used alone.
-- A level that does not cover the area is set aside for the next one if the next one covers more of the area, and
-  reaches more than 1% of it outside the full footprints of every product of the levels above. Otherwise going down
-  cannot gain ground, and the best level so far is used with the rest left empty.
+- A level that does not cover the area is set aside for a lower one if the lower one covers more of the area, and
+  reaches more than 1% of it outside the full footprints of every product of the levels above. Every level is looked at
+  until one covers the area. If none does, the best one is used with the rest left empty.
 - `force_l0=true` uses L0 only.
 - If no level has anything over the area, the job stops with a message, as today. If the chosen level needs BPS and BPS
   cannot run here (memory, DEM or FNF folders), the job stops and says why. It does not fall back to a worse level.
@@ -225,8 +225,8 @@ BPS L1 takes 5.5 to 7.3 minutes per run on MAAP. The plan gives the number of ru
 - **Bands**: the polarizations as BPS names them (`HH`, `HV`, `VH`, `VV`, and `XX` for the mean of HV and VH in L1C).
 - **Units**: absolute values are linear, the square root of beta nought. Phase is in radians.
 - **File**: float32, tiles of 512, DEFLATE (lossless), bands stored separately, BigTIFF when needed, internal overviews.
-  The passes are joined in a temporary file without compression, which is compressed once at the end. Joining them in a
-  compressed file makes it up to 30% larger.
+  The file is made in blocks of 4096 pixels, up to four at a time, with all passes joined in each block, so each tile is
+  compressed once and no temporary file is needed.
 - **Tags**: level, units, products from top to bottom (id, date, direction, BPS version, made by ESA or by the job),
   share of the area with data, what was left out, and "nearest BPS sample, no filter or correction".
 
@@ -242,9 +242,9 @@ Checked on 22 Dec with trial code:
 - **QGIS** 4.4.1 shows the files in place over a satellite image, with the names of the bands and the no-data value.
 - **Versions**: products of the seven BPS versions in ESA's archive (4.2.2 to 4.5.0) have the same format.
 
-Measured for the case 1 area (18310 x 2801 pixels, 4 bands, 4 processors): about 0.34 GB per L1A or L1C file and 0.08 GB
-for L1B, about 70 seconds per L1A file and two minutes per L1C file, about 4 GB of memory. The downloads are 2.4 GB for
-L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for L1A or L1B from L0.
+Measured for the case 1 area (18373 x 2816 pixels, 4 bands, 4 processors): about 0.34 GB per L1A or L1C file and 0.08 GB
+for L1B, 69 seconds for the two L1A files, 94 seconds for the two L1C files and 26 seconds for L1B, 3 to 4 GB of memory.
+The downloads are 2.4 GB for L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for L1A or L1B from L0.
 
 ### 5.6 Outputs and report
 
@@ -269,7 +269,7 @@ L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for L1A or L1B from L0.
 | BPS fails on the first pass or stack | Stops with the reason, as today | 1 |
 | BPS fails on a later one | Leaves it out, names it, delivers the rest | 2 |
 | The TIFF step fails after BPS has run | Delivers the BPS products as zips, with the reason in the report | 2 |
-| No pixel of the area has data | Says so, delivers no TIFF | 1 |
+| No pixel of the area has data | Says so, delivers no TIFF. After a BPS run it delivers the BPS products, as in the row above | 1, after a BPS run 2 |
 
 The job does not look for a substitute when a product fails: the hole stays empty, and the report says why.
 
