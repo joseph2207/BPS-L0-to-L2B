@@ -191,7 +191,7 @@ With `desired_output=L1` the run finds every pass over your area, downloads the 
 
 With `desired_output=L1C` the run makes, for every stack over your area, one `<swath>_STA__1S` per date and one `<swath>_STA__1M` (for example `S3_STA__1S`). A stack is one frame of a swath, seen on 2 to 8 dates of one major cycle. With more than 8 dates, the latest 8 are used. A stack id looks like `S1_G01_M05_T029_F002`: swath, global coverage, major cycle, track and frame.
 
-- **Where each stack starts.** From ESA's catalogue L1A when that L1A is complete, that is, when it has every date that L0 has of that frame. The chosen `baseline` is used if its L1A is complete, else the most recent baseline that is. Otherwise the whole stack is made from L0: BPS L1 for each date, then stacking. A stack never mixes baselines. `force_l0=true` makes every stack from L0. ESA's L1C is never downloaded or delivered.
+- **Where each stack starts.** From ESA's catalogue L1A when that L1A is complete, that is, when it has every date that L0 has of that frame. The chosen `baseline` is used if its L1A is complete and has 2 or more dates. If not, the most recent baseline with complete L1A is used (the chosen one among them first), and a baseline whose cycles are a strict subset of another baseline's cycles gives way. If no baseline is complete, the whole stack is made from L0: BPS L1 for each date, then stacking. A stack never mixes baselines. `force_l0=true` makes every stack from L0. ESA's L1C is never downloaded or delivered.
 - `run.log` says where each stack started:
 
 ```
@@ -201,11 +201,20 @@ Stack <stack id> is made from L0 with BPS <version> (<why>).
 
 `<why>` is for example `force_l0`, `no L1A in the catalogue` or `L1A baseline 02 lacks cycle 3, which L0 has`. The reason `no L1A in the catalogue` appears only in `run.log`: the plan has no line for a stack whose frame ESA's L1A does not know.
 
+- `run.log` also says what was left out, and why:
+
+```
+Frame <frame> of <pass>: left out, <reason>.
+Pass <pass> left out: L0 has 1 date of it, and a stack needs 2 to 8.
+```
+
+`<reason>` is for example `L0 has 1 date of it and a stack needs 2 to 8`. The `Pass` line appears when a pass has L0 on only one date, for example after the other dates were dropped for a missing AUX_TEC. Nothing of that pass's L0 is downloaded.
+
 - **Resources**: `FNF`. When a stack is made from L0, also `DEM`, `GMF` and `IRI`, as for L1.
 - **Memory**: stacking needs more than the 20 GB minimum. A 7-date TOMOGRAPHIC stack of 21 s frames needs about 49 GB, and one made from L0 about 76 GB, when the AUX_PPS file turns SKP on in 64-bit. The run chooses the AUX_PPS file at its start and, before it downloads any L1A or L0, stops if the memory is too small for the largest stack. `plan` does not stop on the stacks' memory (only below the 20 GB minimum): its `Memory for stacking` line assumes AUX_PPS's heaviest steps are on.
-- **Disk** holds one pass with its L1 products, the stacking working space and every stack made. Read the `Disk needed` line of the plan. A stack's L1A download is deleted once it is stacked, and a pass's L1 products once all its stacks are done.
+- **Disk** holds one pass with its L1 products, the stacking working space and every stack made. Read the `Disk needed` line of the plan. A stack's L1A download is deleted once it is stacked, and a pass's L1 products once all its stacks are done. An L1C run deletes the L1 products it has stacked, including ones an earlier L1 run left in the same `outDir`, so use another output folder to keep them.
 - The first L1A stack and the first pass are checks: if anything in them fails, the run stops with BPS's reason. In later stacks made from L0, a date whose L1 run failed drops out, and the stack is made from the other dates if 2 or more remain (`dropped_dates` in the report). If fewer remain, the stack is `failed`.
-- A frame that L0 has on fewer than 2 dates, or with a date that overlaps the first date by less than 0.7 (ESA's rule), is left out and listed in the report. That is not a failure.
+- A frame that L0 has on fewer than 2 dates is left out before any L1 run and listed in the report. That is not a failure. A stack made from L0 with a date that overlaps the first date by less than 0.7 (ESA's rule) is also left out and listed.
 - The run is safe to stop and start again: finished stacks and passes are skipped. A stack that is made again (for example with another AUX_PPS file, after `refresh_plan=true`) removes the zips of its earlier products from `outDir/products`.
 
 ## Check before you commit to a long run
@@ -250,7 +259,11 @@ Skipped stack <stack id>: <reason>
 No AUX_TEC yet for <pass> C<cycle>: that date is made only if AUX_PP1 turns the ionospheric calibration off, and it doesn't count against ESA's L1A.
 ```
 
-There is one `Stack` line for each stack whose frame ESA's L1A knows. A stack of that kind that is left out gets a `Skipped stack` line instead. Stacks of other frames have no line: they are only counted in `about <n> made from L0`, so over an area with no L1A the plan lists no stacks. There is one `Pass` line per pass that needs L0. The same lists and `Warning:` lines as for L1 follow.
+There is one `Stack` line for each stack whose frame ESA's L1A knows. A stack of that kind that is left out gets a `Skipped stack` line instead. Stacks of other frames have no line: they are only counted in `about <n> made from L0`, so over an area with no L1A the plan lists no stacks. There is one `Pass` line per pass that needs L0 and has it on 2 or more dates. The same lists and `Warning:` lines as for L1 follow. A pass with L0 on only one date is not planned, and gets this warning:
+
+```
+Warning: Pass <pass> left out: L0 has 1 date of it, and a stack needs 2 to 8.
+```
 
 ```
 ... ghcr.io/joseph2207/bps-l0-l2b:latest versions
