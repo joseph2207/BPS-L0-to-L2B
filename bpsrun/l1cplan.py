@@ -37,8 +37,9 @@ def l0_cycles_of_frame(group: dict, entries: list[dict]) -> set[int]:
 
 def start_of(group: dict, l0_cycles: set[int], baseline: str, force_l0: bool) -> dict:
     """{"start": "L1A" | "L0" | "skip", "baseline", "products", "why"}: the L1A of one baseline, the chosen one if it
-    has every cycle L0 has, else the most recent that does; else L0. A baseline with a strict subset of another's
-    cycles gives way. A stack never mixes baselines."""
+    has every cycle L0 has, else the most recent that does; else L0. Unless the chosen one has every cycle L0 has
+    and MIN_DATES dates, a baseline with a strict subset of another's cycles gives way. A stack never mixes
+    baselines."""
     def from_l0(why):
         return {"start": "L0", "baseline": None, "products": [], "why": why}
 
@@ -48,13 +49,15 @@ def start_of(group: dict, l0_cycles: set[int], baseline: str, force_l0: bool) ->
     for p in group["products"]:
         have.setdefault(p["baseline"], set()).add(p["cycle"])
     full = [b for b, cycles in have.items() if l0_cycles <= cycles]
-    full = [b for b in full if not any(have[b] < have[o] for o in full)]
     if not full:
         b = max(have, key=lambda b: (len(have[b]), int(b)))
         missing = sorted(l0_cycles - have[b])
         return from_l0(f"L1A baseline {b} lacks cycle{'s' if len(missing) > 1 else ''} "
                        f"{', '.join(map(str, missing))}, which L0 has")
-    b = baseline if baseline in full else max(full, key=int)
+    b = baseline
+    if b not in full or len(have[b]) < MIN_DATES:
+        full = [b for b in full if not any(have[b] < have[o] for o in full)]
+        b = baseline if baseline in full else max(full, key=int)
     dates = sorted(have[b])[-MAX_DATES:]
     products = [p for p in group["products"] if p["baseline"] == b and p["cycle"] in dates]
     if len(dates) < MIN_DATES:
@@ -190,12 +193,15 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
         else:
             l1a[sid] = {k: g[k] for k in ("swath", "coverage", "major", "track", "frame", "footprint_wkt")}
             l1a[sid] |= {"baseline": s["baseline"], "products": s["products"]}
-    passes, covered = {}, {}
+    passes, covered, short = {}, {}, []
     for pid, ps in found["passes"].items():
         skip = done.get(pid, {})
         feet = [wkt.loads(seen["groups"][sid]["footprint_wkt"]) for sid in skip.values()]
         area = unary_union(feet) if feet else None
         if pass_needed(ps["cycles"], area, cfg.aoi, cfg.force_l0):
+            if (n := len({e["cycle"] for e in ps["cycles"]})) < MIN_DATES:
+                short.append(f"Pass {pid} left out: L0 has {n} date of it, and a stack needs 2 to 8.")
+                continue
             passes[pid] = ps | {"skip": skip, "known": l0plan.known_footprints(seen["groups"], ps)}
             covered[pid] = area
     for sid, (pid, n) in from_l0.items():  # no stack is "from L0" unless a planned pass can make it
@@ -210,9 +216,10 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
     if not l1a and not passes:
         msg = (f"No {cfg.mission_phase} L1A or L0 found for global_coverage {cfg.global_coverage} "
                "over the area of interest.")
-        if skipped:
+        if skipped or short:
+            reasons = [f"{x['stack']}: {x['reason']}" for x in skipped] + [w.rstrip(".") for w in short]
             msg = (f"No {cfg.mission_phase} stack can be made for global_coverage {cfg.global_coverage} over the area "
-                   "of interest: " + "; ".join(f"{x['stack']}: {x['reason']}" for x in skipped) + ".")
+                   "of interest: " + "; ".join(reasons) + ".")
         if incomplete:
             msg += (" (major cycles still being acquired: "
                     + ", ".join(sorted({i.get("stack") or i["pass"] for i in incomplete})) + ")")
@@ -226,7 +233,7 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
     return {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
             "searched_at": datetime.now(timezone.utc).isoformat(), "passes": passes, "l1a": l1a, "starts": starts,
             "skipped": skipped, "left_out": found["left_out"], "incomplete": incomplete,
-            "dropped_ids": sorted({*found["dropped_ids"], *seen["dropped_ids"]}), "warnings": found["warnings"],
+            "dropped_ids": sorted({*found["dropped_ids"], *seen["dropped_ids"]}), "warnings": found["warnings"] + short,
             "aux_candidates": cands, "estimates": _estimates(cfg, passes, l1a, covered)}
 
 

@@ -55,6 +55,11 @@ def test_start_levels(name, l1a, l0, chosen, force, want):
     assert (s["start"], s["baseline"]) == want
 
 
+def test_a_chosen_baseline_in_full_that_can_make_a_stack_is_kept():
+    s = start({"02": range(1, 7), "01": ALL}, l0=range(1, 7))
+    assert (s["start"], s["baseline"], len(s["products"])) == ("L1A", "02", 6)
+
+
 def test_a_cycle_without_aux_tec_does_not_count():
     g = group({"02": range(1, 7)})
     cycles = l0_cycles_of_frame(g, [entry(c, tec=c != 7) for c in ALL])
@@ -336,3 +341,14 @@ def test_l1c_disk_check_counts_only_units_without_a_marker(tmp_path, monkeypatch
     assert p["estimates"]["disk_gb"] > 6
     free(6)
     check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
+
+
+def test_a_pass_with_one_cycle_is_not_planned():
+    with pytest.raises(PlanError) as e:
+        l1c_plan(l0=complete(1))
+    assert str(e.value) == ("No TOMOGRAPHIC stack can be made for global_coverage 1 over the area of interest: "
+                            f"Pass {PID} left out: L0 has 1 date of it, and a stack needs 2 to 8.")
+    p = l1c_plan(l1a_of(geometry=beside(0.05)), l0=complete(1))
+    assert p["passes"] == {} and list(p["l1a"]) == [F17]
+    line = f"Pass {PID} left out: L0 has 1 date of it, and a stack needs 2 to 8."
+    assert p["warnings"] == [line] and f"Warning: {line}" in format_l1c_plan(p).splitlines()
