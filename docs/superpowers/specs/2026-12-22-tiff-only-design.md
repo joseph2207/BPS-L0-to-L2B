@@ -194,10 +194,12 @@ L1A is made from SCS__1S, L1B from DGM__1S.
   likewise, and the ground-range pixel by inverting the product's one ground-to-slant polynomial
   (`groundToSlantCoefficients`: slant-range time as a polynomial of ground range in metres from `gr0`) and dividing
   by `rangePixelSpacing`. The node columns sit at the same pixels on every line.
-- Warping uses GDAL 3.10, present in every BPS environment: per product, a VRT with geolocation arrays on a regular
-  grid of pixels (latitude and longitude interpolated from the LUT nodes, at about the node spacing;
-  `GEOREFERENCING_CONVENTION=PIXEL_CENTER`), warped onto the output grid with `average` for gamma nought and the
-  local incidence angle, NaN as source and destination no-data.
+- Warping uses GDAL 3.10, present in every BPS environment: per product, geolocation arrays on a regular grid of
+  pixels (latitude and longitude interpolated from the LUT nodes, at about the node spacing), each sample at a pixel
+  centre (`PIXEL_OFFSET` and `LINE_OFFSET` 0.5 with the default `TOP_LEFT_CORNER` convention: `PIXEL_CENTER` would
+  put the samples (step - 1) / 2 pixels off, as a spike on GDAL 3.10.3 showed), warped onto the output grid with
+  `average` for gamma nought and the local incidence angle, NaN as source and destination no-data. The spike placed
+  values to 0.08 pixel and warped a full SCS frame in about 7 s.
 - Accuracy, stated in the TIFF's metadata and the README: as BPS L2A's. With nodes 75 to 86 m apart, interpolating
   between them adds little even in hills, so about one cell (46 m) is expected; the DEM BPS used (Copernicus GLO-90
   in Borneo) sets the limit. Layover and near-shadow cells are left out by the table rule (5.2).
@@ -253,8 +255,9 @@ own coverage.
 
 - `bpsrun/tiffjob.py`, shipped in the image, runs as a subprocess of the chosen BPS version's Python
   (`envs/bps-<version>/bin/python -I tiffjob.py job.json`), with the environment from `versions.bps_env` (it sets
-  `PROJ_DATA`, without which GeoTIFFs get no CRS). That environment has GDAL, numpy, netCDF4 and the readers of the
-  very version that made the products. The script imports nothing from `bpsrun`.
+  `PROJ_DATA`, without which GeoTIFFs get no CRS). That environment has GDAL, numpy, scipy and netCDF4. The script reads
+  the product format itself (annotation XML, LUT netCDF, `*_i_abs.tiff`), not through BPS's Python readers, whose
+  API is internal and reads whole products with their orbit and attitude. It imports nothing from `bpsrun`.
 - Job file: the area, the grid, the passes with their products (folder, or zip and member) and dates,
   desired_output, the output path and the temp folder. Result: a JSON file, not stdout (GDAL and numpy warn there):
   coverage per pass, bands written, products used or left out with reasons.
@@ -287,9 +290,12 @@ own coverage.
   constant beta0 and angle give the expected gamma0; the mean over dates; two frames of one date count once; a
   pass with fewer than half its dates there does not hold a cell; two passes give the higher-ranked one; outside
   the polygon and uncovered cells are 0; bands 5 to 7; -9999 is masked; a product made without the DEM is left out.
-- A reader contract in `buildcheck.check_env` for every environment: `BIOMASSL1ProductReader` and `read_lut_file`
-  import, and the attributes and LUT layers `tiffjob` uses exist. A BPS version that breaks them fails the image
-  build.
+- A product-format contract in `buildcheck.check_env` for every environment: the BPS version's own code still
+  writes what `tiffjob` reads (the LUT layer and axis names in `l1_lut_writer.py`, `PolarisationsSequence`, the
+  `_i_abs.tiff`, `_annot.xml` and `_lut.nc` file names, the annotation tags in its XSDs), and the libraries import.
+  A BPS version that breaks them fails the image build.
+- Real Borneo files as fixtures: the two annotations (gzipped) and their LUTs cut to 40 by 30 nodes, so the readers
+  are tested on what BPS 4.4.4 wrote.
 - End-to-end stub runs get a `tiff.make()` seam to monkeypatch (the stub's L1 products hold no rasters).
 - Zip: a full disk (`OSError` with `ENOSPC`) injected during an append's data and during its central directory
   leaves the earlier products readable and the zip as it was; a broken zip is not appended to; exporting twice adds
