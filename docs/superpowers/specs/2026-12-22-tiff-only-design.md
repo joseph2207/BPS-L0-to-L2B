@@ -1,7 +1,7 @@
 # One GeoTIFF of the area (`tiff_only`), and L1A and L1B outputs: design
 
-Status: revised after three reviews (SAR science, software and operations, build plan), 2026-12-22. For Joseph's
-review. Builds on release 2026.12.5 (`main` at b22b369). Parent design:
+Status: revised after three reviews (SAR science, software and operations, build plan) and checked on one real
+Borneo SCS__1S and DGM__1S (annotation and LUT files, section 14), 2026-12-22. Joseph answered Q1 and Q2 (section 11). Builds on release 2026.12.5 (`main` at b22b369). Parent design:
 `docs/superpowers/specs/2026-12-19-l0-to-l2b-design.md`; its decisions hold unless section 13 lists them as replaced.
 
 ## 1. Intent
@@ -31,13 +31,14 @@ Goals (this release)
 - `tiff_only=false`: one zip with every product the run made, for every desired_output.
 - `tiff_only=true` with L1A or L1B: one GeoTIFF over the area, covering as much of it as the acquisitions allow.
 
-Next release (question Q1)
+Next release (Joseph, Q1)
 - `tiff_only=true` with L1C, FH, FD and AGB (outline in 5.6). Until then config refuses the combination.
 
 Non-goals
 - L2A as a desired_output (delivery 3 of the parent design).
-- Terrain flattening, a noise model or a geolocation of our own: the TIFF uses BPS's calibration (beta nought),
-  and the incidence angles and geolocation BPS writes in each product's LUT file.
+- A full radiometric terrain flattening (illuminated-area integration), a noise model or a geolocation of our
+  own: the TIFF uses BPS's calibration (beta nought), and the gamma nought table, incidence angles and geolocation
+  BPS writes in each product's LUT file.
 - Balancing the seams between swaths empirically.
 - Phase, coherence or polarimetric decompositions.
 
@@ -112,10 +113,10 @@ Output bands, float32:
 
 | Band | Content |
 |------|---------|
-| 1-4 | HH, HV, VH, VV: gamma nought, ellipsoid incidence (5.2), linear power, the mean over the dates of one pass at the pixel |
+| 1-4 | HH, HV, VH, VV: gamma nought from BPS's own table (5.2), linear power, the mean over the dates of one pass at the pixel |
 | 5 | Source pass: its index in the TIFF's metadata list of passes; 0 = not covered |
 | 6 | Number of dates averaged at the pixel |
-| 7 | Incidence angle on the ellipsoid, degrees, the mean over those dates |
+| 7 | Local incidence angle used for gamma nought, degrees (atan of BPS's table), the mean over those dates |
 
 A pass is one swath of one major cycle on one track, as in the plan (`S1_G01_M05_T029`). Its dates are its repeat
 cycles (7 in TOMOGRAPHIC, 3 in INTERFEROMETRIC).
@@ -142,21 +143,32 @@ L1A is made from SCS__1S, L1B from DGM__1S.
 ### 5.2 Radiometry
 
 - BPS writes beta nought (`biomass_l1product_writer.py`, `PixelQuantityType.BETA_NOUGHT`; line 680 in 4.5.0, 684
-  in 4.4.x): beta0 = |DN|^2 for SCS (complex) and DN^2 for DGM, whose pixels are amplitudes (pixel representation
-  ABS; BPS's quick-look and ESA's scripts square them). Borneo's L1A and L1B TIFFs agreeing within about 0.1 dB on
+  in 4.4.x): beta0 = |DN|^2 for SCS (complex) and DN^2 for DGM, whose pixels are amplitudes (the Borneo DGM's
+  annotation: `pixelRepresentation` Abs, `pixelQuantity` Beta-Nought; BPS's quick-look and ESA's scripts square
+  them). Borneo's L1A and L1B TIFFs agreeing within about 0.1 dB on
   average confirms it on real data (section 10).
-- Beta nought depends strongly on the incidence angle, so swaths in beta nought do not join. The TIFF holds
-  gamma0 = beta0 * tan(theta_ell), with theta_ell the incidence angle on the ellipsoid from the LUT's
-  `incidenceAngle` layer. It is smooth across the swath, so interpolating it between LUT nodes is exact enough.
-- Not BPS's own `gammaNought` table: that is tan of the local incidence angle, terrain slope included
-  (`l1_lut_writer.compute_geometric_lut`), sampled at the LUT nodes, by default every 20 range samples and 120
-  lines (`biomass_l1product._default_lut_parameters`; AUX_PP1 sets the real values), a few hundred metres apart.
-  Interpolated to 46 m cells it paints blotches of several dB that follow the node grid, and in layover and shadow
-  it is 0, negative or infinite. BPS L2A uses it at its own coarse scale.
-- The TIFF is therefore "gamma nought, ellipsoid incidence, not terrain-flattened", and its band descriptions and
-  metadata say so. Slopes facing the radar stay brighter, as in Sentinel-1's ellipsoid gamma nought.
-- Thermal noise: not subtracted (question Q2). BPS never denoises SCS, and denoises DGM only when AUX_PP1's thermal
-  denoising flag is on; the product's `thermalDenoisingFlag` says which, and the TIFF's metadata records it.
+- Beta nought depends strongly on the incidence angle and on the terrain, so swaths in beta nought do not join.
+  The TIFF holds gamma0 = beta0 * gammaNought, with BPS's own `gammaNought` table from the product's LUT file,
+  interpolated to the product's pixels in radar geometry before geocoding, as BPS L2A applies its `sigmaNought`
+  table. On the Borneo product the table equals tan(`incidenceAngle` - `rangeTerrainSlope`) to 1e-5: the local
+  incidence angle corrected for the range slope from the DEM (`l1_lut_writer.compute_geometric_lut`). Azimuth
+  slopes are not in it.
+- The table is fine enough. On the real Borneo product (AUX_PP1 as used in Joseph's run) the LUT nodes lie every 2
+  SCS range samples and 12 SCS lines: 40 m in slant range and 80 m in azimuth, 75 to 86 m on the ground. BPS's
+  built-in default (every 20 samples and 120 lines, `biomass_l1product._default_lut_parameters`) would put them a
+  few hundred metres apart, which was the reviews' concern; the real file does not bear it out.
+- It matters in Joseph's area: heights 155 to 1702 m, range slopes -30° to +20°, local incidence 8° to 57° (1st to
+  99th percentile), so the terrain changes gamma nought by -5.7 to +4.7 dB compared with an ellipsoid-only version.
+  Correcting the range slopes removes most of what makes neighbouring swaths, which see the slopes at different
+  angles, disagree in hills.
+- Cells where the table is 0 or less (local incidence 0° or less: layover) or where the local incidence is 85° or
+  more (near shadow, where the correction multiplies noise) are no data for that product. In Joseph's area that is
+  2 of 76,595 LUT nodes.
+- Band descriptions and metadata say "gamma nought from BPS's LUT (local incidence from the range slope), not
+  terrain-flattened by area integration".
+- Thermal noise: not subtracted (Joseph, Q2). BPS never denoises SCS, and denoises DGM only when AUX_PP1's thermal
+  denoising flag is on; the product's `thermalDenoisingFlag` says which, and the TIFF's metadata records it. Both
+  Borneo products have it false.
 - Averaging is in linear power, never in amplitude or dB (averaging single-look data in dB biases it low by about
   2.5 dB). Output in linear power. With no noise subtracted every value is positive, so 0 can only mean "no data"
   and no floor is needed.
@@ -164,24 +176,31 @@ L1A is made from SCS__1S, L1B from DGM__1S.
   masked in the rasters and in every LUT layer used, before squaring or interpolating. NaN is the no-data value in
   between. BPS's reader writes the file's no-data value back with its default fill
   (`biomass_l1product_reader.py:89` in 4.5.0), so the TIFF step masks it itself, the same way in every version.
-- Products made without the DEM (the annotation's height-model flag is false: BPS fell back to the ellipsoid, which
-  misplaces hilly terrain by about 1 km per 500 m of height) are left out of the TIFF and listed in the report.
+- Products made without the DEM are left out of the TIFF and listed in the report. Their annotation has
+  `heightModelUsedFlag` false: BPS fell back to the ellipsoid, which misplaces hilly terrain by about 1 km per
+  500 m of height. (Both Borneo products have it true, with the Copernicus DEM GLO-90.)
 
 ### 5.3 Geocoding
 
 - Geolocation comes from each product's LUT latitude and longitude, which BPS computes with the DEM: the same
   geolocation BPS L2A geocodes from (`l2a_common_functionalities.geocoding`). The GeoTIFFs' GCPs are not used: they
   are much sparser, and their spacing differs between versions.
-- LUT axes are slant-range time and azimuth time from the file's `startTime`. Each layer group has its own axes,
-  which `l1_lut_reader` returns per layer. They map to pixels: for SCS through its range and azimuth time axes; for
-  DGM through its ground-to-slant polynomials, evaluated at each node's own azimuth time (BPS's helper evaluates
-  them at the first line only).
-- Warping uses GDAL 3.10, present in every BPS environment: per product, a VRT with geolocation arrays at the LUT
-  node spacing (`PIXEL_STEP`, `LINE_STEP`, `GEOREFERENCING_CONVENTION=PIXEL_CENTER`), warped onto the output grid
-  with `average` for power and `bilinear` for the incidence angle, NaN as source and destination no-data.
-- Accuracy, stated in the TIFF's metadata and the README: as BPS L2A's, about one cell on flat terrain, and in hills
-  up to a few hundred metres between LUT nodes (height difference / tan(incidence)). Layover and shadow are not
-  flagged in this release.
+- LUT axes: the `geometry` and `radiometry` layers use the RGC axes (`slantRangeTimeRGC`, `relativeAzimuthTimeRGC`),
+  regular, with azimuth times relative to the file's `startTime`, the product's first line. The SCS and DGM of one
+  frame carry the same layers, each referenced to its own start (49 ms apart in Borneo, consistent to the
+  microsecond). The nodes reach beyond the product, about 2.3 s before and after in azimuth.
+- Node to pixel: for SCS, pixel = (node slant-range time - `firstSampleSlantRangeTime`) / `rangeTimeInterval`, and
+  line = relative azimuth time / `azimuthTimeInterval` (Borneo: every 2 samples and 12 lines). For DGM, the line
+  likewise, and the ground-range pixel by inverting the product's one ground-to-slant polynomial
+  (`groundToSlantCoefficients`: slant-range time as a polynomial of ground range in metres from `gr0`) and dividing
+  by `rangePixelSpacing`. The node columns sit at the same pixels on every line.
+- Warping uses GDAL 3.10, present in every BPS environment: per product, a VRT with geolocation arrays on a regular
+  grid of pixels (latitude and longitude interpolated from the LUT nodes, at about the node spacing;
+  `GEOREFERENCING_CONVENTION=PIXEL_CENTER`), warped onto the output grid with `average` for gamma nought and the
+  local incidence angle, NaN as source and destination no-data.
+- Accuracy, stated in the TIFF's metadata and the README: as BPS L2A's. With nodes 75 to 86 m apart, interpolating
+  between them adds little even in hills, so about one cell (46 m) is expected; the DEM BPS used (Copernicus GLO-90
+  in Borneo) sets the limit. Layover and near-shadow cells are left out by the table rule (5.2).
 - Output grid: EPSG:4326 on BPS's DGG lattice at half its 3" spacing (`transcoder/utils/dgg_utils.py`): 1.5" in
   latitude (about 46 m), and in longitude 1.5" between 50°S and 50°N, 2.25" up to 60° and 3" beyond, with pixel
   centres on the lattice. The TIFF therefore overlays FD pixel for pixel and FH and AGB two to one. The grid covers
@@ -205,12 +224,12 @@ Seams remain, and this release does not balance them:
 - HH and VV keep a few tenths of a dB between swaths several degrees apart (angle dependence that gamma nought does
   not remove); HV and VH much less.
 - Passes up to 10 weeks apart can differ by 0.5 to 1 dB at P-band (moisture, rain).
-- In hills each swath sees the slopes differently, since gamma nought here is not terrain-flattened.
+- In hills, BPS's table corrects the range slopes, but not the azimuth slopes or the residual angle dependence.
 
 Bands 5 to 7 show where each pass, date count and angle applies, so users can tell a seam from a change on the
 ground.
 
-### 5.6 Next release: L1C, FH, FD and AGB (outline, depends on Q1)
+### 5.6 Next release: L1C, FH, FD and AGB (outline; Joseph chose the next release)
 
 - L1C: per stack, average the coregistered dates in the stack's primary geometry and warp once, so there is no
   misregistration between dates. The STA LUT's azimuth axis is relative to its first node, so its axes are rebuilt
@@ -283,23 +302,18 @@ own coverage.
   QGIS over the area; the two agree within about 0.1 dB on average (the DGM amplitude convention); seams and
   geolocation look as expected.
 
-## 11. Questions for Joseph
+## 11. Joseph's answers (22 Dec)
 
-- Q1. `tiff_only` with L1C, FH, FD and AGB: in this release, or the next? Recommended: the next. L1A and L1B are
-  his two examples and share one geocoding path. L1C and the L2B maps each need their own layout (stacks are read
-  in their primary geometry; the maps need -9999 rather than black, since 0 is a real value) and their own checks,
-  and a Borneo run with L1A and L1B validates the geocoding first.
-- Q2. Subtract BPS's thermal noise from the TIFF? Recommended: not in this release. BPS does not denoise SCS, and
-  denoises DGM only when AUX_PP1 says so. The meaning and units of its noise table are not established in the code
-  (it is computed in BPS's compiled core), and subtracting it unvalidated can push dark areas negative. Over forest
-  HV is usually well above the noise floor, so the bias there is small; over water and bare soil it is not.
+- Q1. `tiff_only` with L1C, FH, FD and AGB: the next release ("start with L1A and L1B and doing the rest in the
+  next release").
+- Q2. Thermal noise: "do not remove thermal noise".
 
 ## 12. Calls I made (Joseph can overturn any)
 
-- Gamma nought with the ellipsoid incidence angle: not beta nought, and not BPS's terrain table (5.2).
+- Gamma nought from BPS's own LUT table, with layover and near-shadow cells left out (5.2).
 - Every pass runs, and the TIFF picks from them (section 6).
 - A pass holds a cell only with at least half its dates there; the frames of one date merge before the mean.
-- Bands 5 to 7 for traceability (source pass, number of dates, incidence angle).
+- Bands 5 to 7 for traceability (source pass, number of dates, local incidence angle).
 - The DGG 1.5" grid for L1A and L1B alike.
 - 0 tagged as no-data.
 - No TIFF when nothing reaches the area.
@@ -316,8 +330,16 @@ own coverage.
 - FH, FD and AGB packaging now differs from BPS-multi-versions' service (one zip, not one per product). It is
   packaging only, as Joseph asked; the processing is unchanged.
 
-## 14. Measurements on one real product
+## 14. What the real Borneo product showed (22 Dec)
 
-From one Borneo SCS__1S and one DGM__1S product (their `annotation` folders, which hold the LUT file): the LUT node
-spacing and height range (how fine the geolocation is), the LUT axes and fill values, the noise table against dark
-areas (for Q2 later), and DGM^2 against |SCS|^2 over the same area.
+One SCS__1S and one DGM__1S of frame S1_G01_M05_T029_F002, cycle 1 (BPS 4.4.4), annotation and LUT files:
+- LUT `geometry` and `radiometry` nodes: 2123 by 707, every 2 SCS samples and 12 SCS lines, 75 to 86 m on the
+  ground. No fill values (-9999) in those layers; `faradayRotationStd` is all fill.
+- `gammaNought` = tan(`incidenceAngle` - `rangeTerrainSlope`) and `sigmaNought` = sin(the same), to 1e-5.
+- Heights in the area 155 to 1702 m. The table is 0 or less at 2 of 76,595 nodes there, 75 of 1.5 million in the
+  frame.
+- DGM: `pixelRepresentation` Abs, `pixelQuantity` Beta-Nought, 25 m by 22.4 m pixels, one ground-to-slant
+  polynomial. SCS: 19.8 m in slant range by 6.7 m in azimuth, 1368 samples by 20768 lines.
+- `thermalDenoisingFlag` false and `heightModelUsedFlag` true (Copernicus DEM GLO-90) in both.
+- Still to check on real rasters: mean DGM^2 against mean |SCS|^2, from Joseph's L1A and L1B TIFFs over the same
+  area (section 10).
