@@ -199,7 +199,7 @@ Stack <stack id> starts from catalogue L1A (baseline <xx>), made by ESA's proces
 Stack <stack id> is made from L0 with BPS <version> (<why>).
 ```
 
-`<why>` is for example `force_l0`, `no L1A in the catalogue` or `L1A baseline 02 lacks cycle 3, which L0 has`.
+`<why>` is for example `force_l0`, `no L1A in the catalogue` or `L1A baseline 02 lacks cycle 3, which L0 has`. The reason `no L1A in the catalogue` appears only in `run.log`: the plan has no line for a stack whose frame ESA's L1A does not know.
 
 - **Resources**: `FNF`. When a stack is made from L0, also `DEM`, `GMF` and `IRI`, as for L1.
 - **Memory**: stacking needs more than the 20 GB minimum. A 7-date TOMOGRAPHIC stack of 21 s frames needs about 49 GB, and one made from L0 about 76 GB, when the AUX_PPS file turns SKP on in 64-bit. The run chooses the AUX_PPS file at its start and, before it downloads any L1A or L0, stops if the memory is too small for the largest stack. `plan` does not stop on the stacks' memory (only below the 20 GB minimum): its `Memory for stacking` line assumes AUX_PPS's heaviest steps are on.
@@ -250,7 +250,7 @@ Skipped stack <stack id>: <reason>
 No AUX_TEC yet for <pass> C<cycle>: that date is made only if AUX_PP1 turns the ionospheric calibration off, and it doesn't count against ESA's L1A.
 ```
 
-There is one `Stack` line per stack and one `Pass` line per pass that needs L0. The same lists and `Warning:` lines as for L1 follow.
+There is one `Stack` line for each stack whose frame ESA's L1A knows. A stack of that kind that is left out gets a `Skipped stack` line instead. Stacks of other frames have no line: they are only counted in `about <n> made from L0`, so over an area with no L1A the plan lists no stacks. There is one `Pass` line per pass that needs L0. The same lists and `Warning:` lines as for L1 follow.
 
 ```
 ... ghcr.io/joseph2207/bps-l0-l2b:latest versions
