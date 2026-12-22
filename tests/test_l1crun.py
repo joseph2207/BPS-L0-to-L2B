@@ -1,5 +1,8 @@
 import dataclasses
+import json
 import logging
+import shutil
+import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -7,13 +10,15 @@ from pathlib import Path
 import pytest
 from shapely.geometry import box
 
-from bpsrun import intellect
+from bpsrun import download, intellect, l0plan, l1crun, l1run, runner
 from bpsrun.config import Config
-from bpsrun.l1crun import check_fnf, check_stack_memory, choose_pps, pps_dates, sta, stacks_of_pass
+from bpsrun.l1crun import check_fnf, check_stack_memory, choose_pps, pps_dates, run_l1c, sta, stacks_of_pass
 from bpsrun.preflight import PreflightError
-from bpsrun.runner import Context, RunError, ver_dir
+from bpsrun.runner import Context, RunError, exit_code, ver_dir
+from bpsrun.versions import tag_for
 from tests.catitems import level_id
-from tests.test_l1run import P1, aux_p, count, make_l1ctx  # noqa: F401  (count is a fixture)
+from tests.test_l1run import (INS_NEW, given_choices, P1, P2, PASSES, PP1_NEW, SECRET, VALID, aux_p, count, l1_entry,  # noqa: F401
+                              make_l1ctx, prepare_l0, product, raw_id)
 
 SID = f"{P1}_F017"
 PPS = {"AUX_PPS___": {"id": "BIO_AUX_PPS___20260101T000000_20270101T000000_01_E00A"}}
@@ -214,3 +219,257 @@ def test_missing_fnf_product_stops_at_the_start(pctx, answers):
         check_fnf(pctx)
     assert str(e.value) == (f"BPS 4.4.4 finds no FNF product in {folder}. Put the unzipped FNF product folder "
                             "(BIO_AUX_FNF_<start>_<end>_...) inside it.")
+
+
+# --- the L1C run (in-image: the BPS stub) ---
+
+S1, S2 = "S2_G01_M05_T040_F010", "S2_G01_M05_T041_F010"  # L1A stacks
+PASS_STACKS = [f"{p}_F{f:03d}" for p in (P1, P2) for f in (17, 18)]
+L1A_RUN = ["STA"]
+PASS_RUN = ["L1F", "L1F", "L1", "L1", "L1", "L1", "STA", "STA"]
+
+
+def esa_stack(track):
+    s = lambda d: d.strftime("%Y%m%dT%H%M%S")  # noqa: E731
+    products = [product(level_id(swath="S2", ptype="SCS__1S", start=s(day(c)), stop=s(day(c) + timedelta(seconds=21)),
+                                 cycle=c, track=track, frame=10), day(c).isoformat()) | {"cycle": c, "baseline": "01"}
+                for c in (1, 2, 3)]
+    return {"swath": "S2", "coverage": 1, "major": 5, "track": track, "frame": 10, "baseline": "01",
+            "products": products}
+
+
+@pytest.fixture
+def make_l1cctx(tmp_path, monkeypatch, answers):
+    """make(bin_dir, cycles): two L1A stacks of 3 dates and delivery 1's passes P1 and P2. download.fetch makes the
+    folder it would have extracted, so a rerun can fetch again what a run deleted."""
+    def fetch(p, dest, token):
+        d = dest / p["id"]
+        d.mkdir(parents=True, exist_ok=True)
+        if "_RAW__0S_" in p["id"]:
+            (d / "annotation.xml").write_text(VALID.format(p["start"], p["end"]))
+        (dest / f"{p['id']}.complete").write_text("")
+        return d
+    monkeypatch.setattr(download, "fetch", fetch)
+    answers.default = OK_PPS
+
+    def make(bin_dir, cycles=2):
+        ctx = make_l1ctx(tmp_path, bin_dir)
+        for pid, (track, t0) in PASSES.items():
+            ctx.plan["passes"][pid] |= {"cycles": [l1_entry(track, t0, c) for c in range(1, cycles + 1)],
+                                        "skip": {}, "known": {}}
+        l1a = {S1: esa_stack(40), S2: esa_stack(41)}
+        ctx.plan |= {"l1a": l1a, "skipped": [],
+                     "starts": {s: {"start": "L1A", "baseline": "01", "why": "L1A baseline 01 is in full"} for s in l1a},
+                     "aux_candidates": {"AUX_PPS___": [PPS_A], "AUX_INS___": [INS_NEW], "AUX_PP1___": [PP1_NEW]}}
+        for sid, stack in l1a.items():
+            for p in stack["products"]:
+                fetch(p, ctx.in_dir / "L1A" / sid, None)
+        prepare_l0(ctx)
+        fnf = tmp_path / "res" / "fnf"
+        fnf.mkdir(exist_ok=True)
+        ctx.resources["FNF"] = fnf
+        ctx.cfg = dataclasses.replace(ctx.cfg, desired_output="L1C")
+        ctx.ram_mb = 10**6  # 3 dates of 33 s frames need more than make_l1ctx's 32 GB
+        return ctx
+    return make
+
+
+@pytest.fixture
+def l1cctx(make_l1cctx, stub_bin):
+    return make_l1cctx(stub_bin())
+
+
+def done(rep):
+    return {t["id"]: t["status"] for t in rep["targets"]}
+
+
+def zips(ctx):
+    return sorted(p.name for p in (ctx.out_dir / "products").glob("*.zip"))
+
+
+def test_units_run_in_gate_order(l1cctx, count, caplog):
+    caplog.set_level("INFO")
+    rep = run_l1c(l1cctx)
+    assert count() == L1A_RUN + PASS_RUN + L1A_RUN + PASS_RUN
+    assert done(rep) == dict.fromkeys([S1, S2, *PASS_STACKS], "done")
+    assert (f"Stack {S1} starts from catalogue L1A (baseline 01), made by ESA's processing; stacking uses BPS 4.4.5."
+            in caplog.text)
+    assert f"Stack {PASS_STACKS[0]} is made from L0 with BPS 4.4.5 (no L1A in the catalogue)." in caplog.text
+
+
+def test_a_failed_first_l1a_stack_stops_the_run(l1cctx, count, monkeypatch):
+    monkeypatch.setenv("STUB_FAIL", S1)
+    l1cctx.export = True
+    with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first stack {S1}, so the run stops. "
+                                       "BPS reported a failure; see "):
+        run_l1c(l1cctx)
+    assert count() == ["STA"] and not zips(l1cctx)
+
+
+@pytest.mark.parametrize("fail, ran", [(f"{P1}_F017_C01", PASS_RUN[:-2]), (f"L1C/{P1}_F017<", PASS_RUN[:-1])])
+def test_a_failed_first_pass_stops_the_run(l1cctx, count, monkeypatch, fail, ran):
+    monkeypatch.setenv("STUB_FAIL", fail)
+    l1cctx.export = True
+    with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first pass {P1}, so the run stops. "):
+        run_l1c(l1cctx)
+    assert count() == ["STA", *ran]
+    assert zips(l1cctx) and all("_T040_" in z for z in zips(l1cctx))  # the L1A stack before it, nothing of the pass
+
+
+def test_a_failed_download_of_a_first_unit_stops_the_run(l1cctx, count, monkeypatch):
+    shutil.rmtree(l1cctx.in_dir / "L1A" / S1)
+
+    def fetch(p, dest, token):
+        raise download.DownloadError("no network")
+    monkeypatch.setattr(download, "fetch", fetch)
+    monkeypatch.setattr(l1crun, "choose_aux", lambda ctx: given_choices(ctx))
+    monkeypatch.setattr(l1crun, "choose_pps", lambda ctx: {u: PPS | FLAGS | {"warnings": []} for u in pps_dates(ctx.plan)})
+    with pytest.raises(RunError, match=f"^Could not download the first stack {S1}, so the run stops. "
+                                       "Download failed: no network"):
+        run_l1c(l1cctx)
+    assert count() == []
+
+
+@pytest.mark.parametrize("cycles, status, code", [(3, "done", 0), (2, "failed", 2)])
+def test_a_failed_l1_date_drops_out_of_its_stack(make_l1cctx, stub_bin, monkeypatch, cycles, status, code):
+    monkeypatch.setenv("STUB_FAIL", f"{P2}_F017_C02")
+    ctx = make_l1cctx(stub_bin(), cycles)
+    rep = run_l1c(ctx)
+    assert done(rep) == dict.fromkeys([S1, S2, *PASS_STACKS], "done") | {f"{P2}_F017": status}
+    assert rep["exit_code"] == exit_code(rep) == code
+    t = next(t for t in rep["targets"] if t["id"] == f"{P2}_F017")
+    assert [d["date"] for d in t["dropped_dates"]] == [f"{P2}_F017_C02"]
+    assert t["dropped_dates"][0]["why"].startswith("BPS reported a failure")
+    assert t["inputs"]["SCS__1S"] == [f"{P2}_F017_C{c:02d}" for c in range(1, cycles + 1) if c != 2]
+    if status == "failed":
+        assert t["message"] == "a stack needs 2 to 8 dates: 1 could be made"
+
+
+def test_a_framing_failure_is_a_target_and_the_other_dates_stack(make_l1cctx, stub_bin, monkeypatch):
+    monkeypatch.setenv("STUB_FAIL", raw_id(P2, 2))
+    rep = run_l1c(make_l1cctx(stub_bin(), 3))
+    assert done(rep) == dict.fromkeys([S1, S2, *PASS_STACKS], "done") | {f"{P2}_L0F004_C02": "failed"}
+    assert rep["exit_code"] == 2
+
+
+def test_l1_and_l1a_inputs_are_deleted_once_stacked(l1cctx, monkeypatch):
+    monkeypatch.setenv("STUB_FAIL", f"{P2}_F017_C02")
+    run_l1c(l1cctx)
+    l1 = ver_dir(l1cctx) / "L1"
+    assert not list(l1.glob(f"{P1}_*")) and not (l1cctx.in_dir / "L1A" / S1).exists()
+    assert not (l1cctx.in_dir / "L1A" / S2).exists()
+    assert list(l1.glob(f"{P2}_*/BIO_*")) and (l1cctx.in_dir / "L0" / P2).is_dir()
+    assert not (ver_dir(l1cctx) / "L1C" / f".pass_{P2}.complete").exists()
+    m = json.loads((ver_dir(l1cctx) / "L1C" / f".pass_{P1}.complete").read_text())
+    assert m["pps"] == PPS_A["id"] and (m["version"], m["tag"]) == ("4.4.5", "04.45")
+    assert [r["id"] for r in m["results"]] == PASS_STACKS[:2]
+
+
+def test_a_rerun_skips_stacked_units(l1cctx, count):
+    l1cctx.export = True
+    first = run_l1c(l1cctx)
+    n, z = len(count()), zips(l1cctx)
+    again = run_l1c(l1cctx)
+    assert len(count()) == n and zips(l1cctx) == z
+    assert again["targets"] == first["targets"] and again["passes"] == first["passes"]
+
+
+def test_a_rerun_with_another_aux_pps_remakes_deleted_l1(l1cctx, count):
+    run_l1c(l1cctx)
+    n = len(count())
+    l1cctx.plan["aux_candidates"]["AUX_PPS___"] = [PPS_B]
+    rep = run_l1c(l1cctx)
+    again = [k for k in PASS_RUN if k != "L1F"]  # framing does not depend on AUX_PPS
+    assert count()[n:] == L1A_RUN + again + L1A_RUN + again
+    assert done(rep) == dict.fromkeys([S1, S2, *PASS_STACKS], "done")
+    assert {t["inputs"]["AUX_PPS"] for t in rep["targets"]} == {PPS_B["id"]}
+
+
+def test_l1_products_zipped_by_an_earlier_l1_run_are_made_again(l1cctx):
+    l1cctx.export = True
+    l1cctx.cfg = dataclasses.replace(l1cctx.cfg, desired_output="L1")
+    rep = l1run.run_l1(l1cctx)
+    assert not [p for u in rep["targets"] for p in u["products"] if Path(p).exists()]
+    l1cctx.cfg = dataclasses.replace(l1cctx.cfg, desired_output="L1C")
+    assert done(run_l1c(l1cctx)) == dict.fromkeys([S1, S2, *PASS_STACKS], "done")
+
+
+def test_a_new_version_restacks(l1cctx, stub_bin, count):
+    run_l1c(l1cctx)
+    calls = count()
+    new = dataclasses.replace(l1cctx, cfg=dataclasses.replace(l1cctx.cfg, bps_version="4.5.0"),
+                              bin_dir=stub_bin("4.5.0"), tag=tag_for("4.5.0"))
+    assert {t["status"] for t in run_l1c(new)["targets"]} == {"done"}
+    assert count() == calls * 2
+    for v in ("4.4.5", "4.5.0"):
+        assert sorted(p.name for p in (new.out_dir / f"v{v}" / "L1C").iterdir() if p.is_dir()) == [S1, S2,
+                                                                                                  *PASS_STACKS]
+
+
+def test_the_next_unit_downloads_while_bps_stacks(l1cctx, monkeypatch):
+    started, seen = threading.Event(), []
+    real, run = l1run._download, runner.run_processor
+
+    def spy_download(ctx, pid, choices):  # the second unit is P1
+        if pid == P1:
+            started.set()
+        return real(ctx, pid, choices)
+
+    def spy_run(exe, jo, work, log):
+        if not seen:  # the first run is the first L1A stack's STA
+            seen.append(started.wait(5))
+        return run(exe, jo, work, log)
+    monkeypatch.setattr(l1crun, "_download_l0", spy_download)
+    monkeypatch.setattr(runner, "run_processor", spy_run)
+    run_l1c(l1cctx)
+    assert seen == [True]
+
+
+def test_l1c_report_lists_starts_inputs_and_no_token(l1cctx):
+    rep = run_l1c(l1cctx)
+    assert rep["exit_code"] == 0 and json.loads((l1cctx.out_dir / "run_report.json").read_text()) == rep
+    assert [t["id"] for t in rep["targets"]] == [S1, PASS_STACKS[0], PASS_STACKS[1], S2, *PASS_STACKS[2:]]
+    for sid, t in zip((S1, S2), (rep["targets"][0], rep["targets"][3])):
+        assert (t["start"], t["baseline"]) == ("L1A", "01")
+        assert t["inputs"] == {"SCS__1S": [p["id"] for p in l1cctx.plan["l1a"][sid]["products"]],
+                               "from": "ESA's L1A", "AUX_PPS": PPS_A["id"]}
+    t = rep["targets"][1]
+    assert t["start"] == "L0" and t["dropped_dates"] == [] and "baseline" not in t
+    assert rep["starts"] == l1cctx.plan["starts"] and rep["skipped"] == [] and rep["left_out"] == []
+    assert rep["aux_pps"] == {u: {"AUX_PPS": PPS_A["id"], "warnings": []} for u in (S1, S2, P1, P2)}
+    assert rep["aux"][raw_id(P2, 2)]["AUX_PP1"] == PP1_NEW["id"]
+    assert rep["passes"][P1]["frames_found"] == 5 and rep["passes"][P1]["left_out"] == []
+    assert len(rep["inputs_fingerprint"]) == 64 and rep["bps_version"] == "4.4.5"
+    assert not [p for p in l1cctx.out_dir.rglob("*") if p.is_file() and SECRET.encode() in p.read_bytes()]
+
+
+def test_l1c_exports_the_stack_products(l1cctx):
+    l1cctx.export = True
+    rep = run_l1c(l1cctx)
+    want = sorted(f"{Path(p).name}.zip" for t in rep["targets"] for p in t["products"])
+    assert zips(l1cctx) == want and len(want) == 2 * 4 + 4 * 3
+
+
+def test_a_failed_stack_exports_nothing(l1cctx, monkeypatch):
+    monkeypatch.setenv("STUB_FAIL", S2)
+    l1cctx.export = True
+    rep = run_l1c(l1cctx)
+    assert rep["exit_code"] == 2 and done(rep)[S2] == "failed"
+    assert len(zips(l1cctx)) == 4 + 4 * 3 and not [z for z in zips(l1cctx) if "_T041_" in z]
+
+
+def test_a_run_without_any_cycle_left_makes_nothing(l1cctx, count, monkeypatch):
+    l1cctx.plan["l1a"], l1cctx.plan["starts"] = {}, {}
+    l1cctx.resources |= {"GMF": l1cctx.resources["DEM"], "IRI": l1cctx.resources["DEM"]}
+    monkeypatch.setattr(l1crun, "choose_aux", lambda ctx: given_choices(ctx, iono=True))
+    for ps in l1cctx.plan["passes"].values():
+        for e in ps["cycles"]:
+            e["tec"] = []
+    l1cctx.ram_mb = 1
+    rep = run_l1c(l1cctx)
+    assert rep["targets"] == [] and rep["aux_pps"] == {} and len(rep["left_out"]) == 4 and count() == []
+
+
+def test_run_all_hands_l1c_to_run_l1c(pctx, monkeypatch):
+    monkeypatch.setattr(l1crun, "run_l1c", lambda c: {"targets": [], "from": c})
+    assert runner.run_all(pctx) == {"targets": [], "from": pctx}

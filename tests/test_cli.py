@@ -2,6 +2,7 @@ import errno
 import io
 import json
 import os
+import shutil
 import signal
 import zipfile
 from datetime import timedelta
@@ -390,8 +391,9 @@ def l1_catalogue(env, monkeypatch):
             a = item(aux_id(t, "20260101T000000", "20270101T000000"))
             aux[a["id"]] = served(a)
         later = served(dict(t0.LATER))
-        routes[("GET", "/search")] = FakeCatalogue(
-            {"BiomassLevel0": l0 + [later], "BiomassAux": list(aux.values())}).route()
+        cat = FakeCatalogue({"BiomassLevel0": l0 + [later], "BiomassAux": list(aux.values())})
+        routes[("GET", "/search")] = cat.route()
+        env["served"], env["catalogue"] = served, cat
         monkeypatch.setenv("BPSRUN_STAC_URL", base)
 
         dem = env["work"] / "resources" / "DEM"
@@ -499,3 +501,51 @@ def test_bps_works_under_the_work_folder(l1_catalogue, monkeypatch):
     assert l1(env) == 0
     assert len(seen) == 2 * 2 + 8  # 4 framing runs and 8 L1 runs
     assert all((env["work"] / "work") in w.parents for _, w in seen)
+
+
+L1C_PROPS = L1_PROPS.replace("desired_output=L1", "desired_output=L1C")
+
+
+@pytest.fixture
+def l1c_catalogue(l1_catalogue, monkeypatch):
+    """l1_catalogue plus two L1A stacks of 2 dates on other tracks and AUX_PPS."""
+    from bpsrun import auxread
+    from tests import test_l0plan as t0
+    from tests.catitems import aux_id, item
+
+    env = l1_catalogue
+    env["catalogue"].items["BiomassLevel1a"] = [env["served"](t0.scs(frame=10, cycle=c, track=track))
+                                                for track in (40, 41) for c in (1, 2)]
+    env["catalogue"].items["BiomassAux"].append(
+        env["served"](item(aux_id("AUX_PPS___", "20260101T000000", "20270101T000000"))))
+    read = auxread.read_aux
+    monkeypatch.setattr(auxread, "read_aux", lambda python, kind, product, version, dem_root=None: (
+        read(python, kind, product, version, dem_root) | {"azf": True, "azf32": False, "skp": True, "skp32": False}))
+    # the plan asks for about 33 GB of free disk, whatever this machine has
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 0, 10**12))
+    return env
+
+
+def test_l1c_full_run_delivers_every_stack(l1c_catalogue):
+    env = l1c_catalogue
+    env["INTELLECT_OUTPUTS"] = "1"
+    assert go(env, props=L1C_PROPS) == 0
+    out = env["work"] / "outDir"
+    rep = l1_report(env)
+    assert len(rep["targets"]) == 6 and {t["status"] for t in rep["targets"]} == {"done"}
+    assert sorted(t["start"] for t in rep["targets"]) == ["L0"] * 4 + ["L1A"] * 2
+    assert len(list((out / "products").glob("*.zip"))) == 6 * 3 and len(list((out / "report").glob("*.zip"))) == 1
+    assert not any(out.glob("v4.4.5/L1/*/BIO_*")) and not any((env["work"] / "inDir" / "L1A").glob("*"))
+
+
+def test_l1c_that_makes_nothing_says_so(env, monkeypatch, srv):
+    monkeypatch.setattr(runner, "run_all", lambda ctx: {"targets": [], "left_out": []})
+    with_plan(env, monkeypatch, {"passes": {}, "l1a": {}})
+    monkeypatch.setattr(plan_mod, "format_plan", lambda plan: "")
+    monkeypatch.setattr(plan_mod, "check_limits", lambda *a: None)
+    res = env["work"] / "resources"
+    (res / "DEM").mkdir()
+    assert go(env, props=L1C_PROPS) == 0
+    log = (env["work"] / "outDir" / "run.log").read_text()
+    assert "No stack over the area of interest: nothing was made." in log
+    assert "every tile is no_data" not in log

@@ -55,7 +55,7 @@ def _setup_log(out_dir: Path) -> logging.Logger:
 
 def _cleanup(in_dir: Path) -> None:
     for d in (in_dir / "AUX", in_dir / "L2A_PREV", *sorted((in_dir / "L1C").glob("*")),
-              *sorted((in_dir / "L0").glob("*"))):
+              *sorted((in_dir / "L1A").glob("*")), *sorted((in_dir / "L0").glob("*"))):
         download.cleanup_partial(d)
 
 
@@ -186,12 +186,13 @@ def _run(cmd: str, env, log_holder: list) -> int:
                          work_root=_work_root(env), export=env.get("INTELLECT_OUTPUTS") == "1")
     rep = runner.run_all(ctx)
     log.info("Results:\n%s", _table(rep))
-    if cfg.desired_output == "L1" and not rep["targets"]:
+    if cfg.desired_output in ("L1", "L1C") and not rep["targets"]:
         if rep["left_out"] and not any(ps["cycles"] for ps in plan["passes"].values()):
             log.info('No L1 product was made: every L0 product was left out (see "Left out" above), '
                      "for example: %s.", rep["left_out"][0]["reason"])
         else:
-            log.info("No L1 frame over the area of interest: nothing was made.")
+            log.info("No L1 frame over the area of interest: nothing was made." if cfg.desired_output == "L1"
+                     else "No stack over the area of interest: nothing was made.")
     elif all(t["status"] == "no_data" for t in rep["targets"]):
         log.info("No product was made: every tile is no_data.")
     return runner.exit_code(rep)
@@ -229,7 +230,7 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
             if env.get("INTELLECT_OUTPUTS") == "1":
                 # the job's work folder is thrown away afterwards: drop the downloads to make room
                 # for the log line and the export, which _hard_exit would otherwise skip
-                for d in (_in_dir(env) / "L1C", _in_dir(env) / "L0", _work_root(env)):
+                for d in (*(_in_dir(env) / n for n in ("L1C", "L1A", "L0")), _work_root(env)):
                     shutil.rmtree(d, ignore_errors=True)
                 _say(holder, env, f"The disk is full{where}. Choose a smaller area, "
                      "or ask the owner of the service to raise its Storage.")
