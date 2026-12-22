@@ -489,3 +489,49 @@ def test_run_all_hands_l1_to_run_l1(ctx, monkeypatch):
     # ctx's plan has no "aux": the FH, FD and AGB code would fail on it
     monkeypatch.setattr(l1run, "run_l1", lambda c: {"targets": [], "from": c})
     assert runner.run_all(ctx) == {"targets": [], "from": ctx}
+
+
+def test_frames_covered_by_l1a_are_not_processed(l1ctx, count, caplog):
+    caplog.set_level("INFO")
+    l1ctx.plan["passes"][P1]["skip"] = {"17": "S3_G01_M05_T030_F017"}
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert count() == ["L1F", "L1F", "L1", "L1"]
+    assert [u["id"] for u in r["results"]] == UNITS[2:]
+    assert r["info"]["covered"] == [17] and r["info"]["frames_processed"] == 1
+    assert f"{P1} frame 017: covered by ESA's L1A stack S3_G01_M05_T030_F017" in caplog.text
+
+
+def test_esa_footprint_decides_instead_of_the_estimate(l1ctx, caplog):
+    caplog.set_level("INFO")
+    l1ctx.plan["passes"][P1]["known"] = {"18": box(0, 0, 1, 1).wkt}
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert [u["id"] for u in r["results"]] == UNITS[:2]
+    assert f"{P1} frame 018: outside the area (ESA's L1A footprint)" in caplog.text
+
+
+def test_a_frame_esa_knows_is_not_dropped_on_the_l1_footprint(l1ctx, monkeypatch, count):
+    monkeypatch.setenv("STUB_FAR_FRAMES", "18")  # BPS's footprint misses the area, ESA's touches it
+    l1ctx.plan["passes"][P1]["known"] = {"18": AOI.wkt}
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert [u["id"] for u in r["results"]] == UNITS and r["info"]["dropped"] == [] and count().count("L1") == 4
+
+
+def test_l1_products_are_exported_only_for_desired_output_l1(l1ctx):
+    l1ctx.cfg = dataclasses.replace(l1ctx.cfg, desired_output="L1C")
+    l1ctx.export = True
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert all(Path(p).is_dir() for u in r["results"] for p in u["products"]) and r["results"]
+    assert not list(l1ctx.out_dir.glob("products/*"))
+
+
+def test_a_pass_marker_records_its_skipped_frames(l1ctx, count):
+    run_pass(l1ctx, P1, given_choices(l1ctx))
+    n = len(count())
+    l1ctx.plan["passes"][P1]["skip"] = {"17": "S3_G01_M05_T030_F017"}
+    prepare_l0(l1ctx)  # the clean pass deleted its L0
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert [u["id"] for u in r["results"]] == UNITS[2:]
+    assert run_pass(l1ctx, P1, given_choices(l1ctx)) == r and len(count()) == n  # units done: nothing runs again
+    del l1ctx.plan["passes"][P1]["skip"]  # e.g. force_l0: a marker with skipped frames does not cover them
+    prepare_l0(l1ctx)
+    assert [u["id"] for u in run_pass(l1ctx, P1, given_choices(l1ctx))["results"]] == UNITS

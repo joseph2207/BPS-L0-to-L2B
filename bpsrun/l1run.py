@@ -107,12 +107,13 @@ def _stamp(ctx: Context, inputs: list, **more) -> dict:
 
 
 def _marker(path: Path, want: dict) -> dict | None:
-    """The marker at path if it holds every value of want; a torn, stale or other version's marker counts as absent."""
+    """The marker at path if it holds every value of want; a torn, stale or other version's marker counts as absent.
+    So does a pass marker with skipped frames when want skips none."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    return m if isinstance(m, dict) and all(m.get(k) == v for k, v in want.items()) else None
+    return m if isinstance(m, dict) and all(m.get(k) == v for k, v in {"skip": None, **want}.items()) else None
 
 
 def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
@@ -122,9 +123,10 @@ def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
 def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
     """The pass marker and what it must hold to count (l0plan._done reads its inputs, version and tag)."""
     ps = ctx.plan["passes"][pid]
+    skip = {"skip": sorted(ps["skip"])} if ps.get("skip") else {}  # none: delivery 1's marker
     return (ver_dir(ctx) / "L1" / f".pass_{pid}.complete",
             _stamp(ctx, sorted(l0plan._l0_products(ps.get("all_cycles", ps["cycles"]))),
-                   aux=_aux_ids(ps["cycles"], choices)))
+                   aux=_aux_ids(ps["cycles"], choices), **skip))
 
 
 def _failed(uid: str, message: str) -> dict:
@@ -230,8 +232,10 @@ def _unit(ctx: Context, pid: str, sw: str, l0: Path, r: dict, choices: dict) -> 
 
 
 def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
-    """One pass: download, framing of every RAW_0S, frame choice, L1 per frame and date, real footprints, export of each frame's products,
-    then its L0 is deleted and its marker written, unless a result failed (a rerun retries those).
+    """One pass: download, framing of every RAW_0S, frame choice (frames in the plan's "skip" are left to ESA's L1A,
+    those in "known" are judged on ESA's footprint), L1 per frame and date, real footprints, export of each frame's
+    products when L1 is the output, then its L0 is deleted and its marker written, unless a result failed
+    (a rerun retries those).
     on_l1() is called after each L1 run while nothing in the pass has failed."""
     path, want = _pass_key(ctx, pid, choices)
     if (m := _marker(path, want)):
@@ -261,9 +265,20 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
         e = r["entry"]
         return frames.frame_footprint(wkt.loads(e["footprint_wkt"]), catalogue._utc(e["raw0s"]["start"]),
                                       catalogue._utc(e["raw0s"]["end"]), r, margin_s)
-    kept = [fr for fr, rs in by_frame.items() if any(estimate(r).intersects(aoi) for r in rs)]
-    for fr in by_frame:
-        if fr not in kept:
+    skip, known = ps.get("skip", {}), {int(f): wkt.loads(w) for f, w in ps.get("known", {}).items()}
+    kept, covered = [], []
+    for fr, rs in by_frame.items():
+        if str(fr) in skip:
+            covered.append(fr)
+            ctx.log.info("%s frame %03d: covered by ESA's L1A stack %s", pid, fr, skip[str(fr)])
+        elif fr in known:
+            if known[fr].intersects(aoi):
+                kept.append(fr)
+            else:
+                ctx.log.info("%s frame %03d: outside the area (ESA's L1A footprint)", pid, fr)
+        elif any(estimate(r).intersects(aoi) for r in rs):
+            kept.append(fr)
+        else:
             ctx.log.info("%s frame %03d: outside the area (estimated)", pid, fr)
 
     def near(r):  # the margin-free estimate came within about 2 km of BPS's footprints on a real MAAP run
@@ -292,7 +307,10 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
         rs = by_frame[fr]
         probe = min(rs, key=near)
         units = [unit(probe)]
-        if len(rs) > 1 and misses(units):
+        if fr in known:  # ESA's footprint has decided: every date, whatever BPS's footprints say
+            units = [units[0] if r is probe else unit(r) for r in rs]
+            why = None
+        elif len(rs) > 1 and misses(units):
             why = f"the L1 footprint of {units[0]['id']} is outside the area, so its other dates were not processed"
         else:
             units = [units[0] if r is probe else unit(r) for r in rs]
@@ -304,11 +322,14 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
             ctx.log.info("%s frame %03d: dropped, %s", pid, fr, why)
         else:
             results += units
-            if ctx.export:  # as soon as they are final: a later error keeps them
+            # for L1C the stack step needs the products as folders
+            if ctx.export and ctx.cfg.desired_output == "L1":  # as soon as they are final: a later error keeps them
                 for prod in [Path(p) for u in units if u["status"] == "done" for p in u["products"]]:
                     if prod.is_dir():  # an earlier run of this pass may have exported it
                         intellect.export_product(prod, ctx.out_dir)
     info = {"frames_found": len(by_frame), "frames_processed": len(kept), "dropped": dropped, "framing": notes}
+    if covered:
+        info["covered"] = covered
     if not any(u["status"] == "failed" for u in results):
         shutil.rmtree(l0, ignore_errors=True)
         _write(path, want | {"results": results, "info": info})
