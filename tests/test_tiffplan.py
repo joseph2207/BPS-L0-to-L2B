@@ -655,7 +655,7 @@ def test_esas_frames_beside_the_area_are_known_unless_a_slice_fills_what_esa_lac
         p = plan_of([raw(2, box(-1, -1, 2, 3)), *frames], box(.4, y0, .6, y0 + .2), "L1A", force_l0=True)
         return list(p["passes"]["S1_G01_M05_T030"]["known"])
 
-    # frame 4 lies over the area and frame 5 beside it
+    # frame 4 lies over the area and frame 5 beside it, both of another date than the slice
     assert known(2) == known(.5999) == ["4", "5"]  # the slice has nothing to fill, or 0.05% of the area
     assert known(.599) == ["4"]  # 0.5%: run_pass estimates frame 5 itself, because ESA's can be cut short
     assert known(2, 2.2) == []  # as here, where the area lies in what ESA's frame 5 lacks
@@ -668,8 +668,8 @@ def test_two_slices_of_one_flight_are_two_entries(out, dates, first, second, tra
     slices = [raw(c, box(-1, y, 2, y + 3.6), f, after=after, track=t) for c in (1, 2, 3) for f, t, y, after in parts]
     p = plan_of(slices, box(.4, 2.7, .6, 2.9), out)
     entries = [(pid, e["l0_frame"], e["cycle"], e["est_runs"]) for pid, ps in p["passes"].items() for e in ps["cycles"]]
-    # two estimated frames of the first slice; the second has no other ground, and BPS makes each frame once
-    assert entries == [(f"S1_G01_M05_T0{t}", f, c, n) for (f, t, *_), n in zip(parts, (2, 0)) for c in dates]
+    # the last two frames of the first slice (from 62 s and from 81 s on) and the first of the second lie near the area
+    assert entries == [(f"S1_G01_M05_T0{t}", f, c, n) for (f, t, *_), n in zip(parts, (2, 1)) for c in dates]
     assert [(u["pass"], u["frame"], len(u["l0"])) for u in p["tiff"]["units"]] == [
         (f"S1_G01_M05_T0{t}", f, len(dates)) for f, t, *_ in parts]
     assert [x.split(",")[0] for x in P.format_plan(p).splitlines() if x.startswith("  ")] == [
@@ -678,7 +678,7 @@ def test_two_slices_of_one_flight_are_two_entries(out, dates, first, second, tra
 
 
 def test_the_l1_runs_are_esas_frames_over_the_area_and_estimated_ones_where_esa_has_none():
-    slice_ = raw(geometry=box(-1, 0, 2, 3.6))  # estimated frames of 0.72 degrees, widened by 0.15 on both sides
+    slice_ = raw(geometry=box(-1, 0, 2, 3.6))  # estimated frames at 0.15 to 1.11, 0.74 to 1.69 and 1.32 to 2.28 degrees
 
     def runs(y0, y1, *frames):
         p = plan_of([slice_, *(esa(cycle=2, frame=f, geometry=box(-1, y, 2, y + 1)) for f, y in frames)],
@@ -687,21 +687,34 @@ def test_the_l1_runs_are_esas_frames_over_the_area_and_estimated_ones_where_esa_
         assert e["est_frames"] == 5 and p["estimates"]["l1_runs"] == e["est_runs"]
         return e["est_runs"]
 
-    assert runs(1, 1.2) == 1 and runs(.6, .8) == 2
-    assert runs(.6, .8, (1, 0)) == 1  # one frame of ESA, though two estimated ones touch the area
-    assert runs(.8, 1.4, (1, 0), (2, .9)) == 2
-    assert runs(.8, 1.4, (1, 0)) == 1 + 2  # from 1 on ESA has none: two estimated ones touch that part
+    assert runs(1.2, 1.3) == 1 and runs(.8, .95) == 2
+    assert runs(.8, .95, (1, 0)) == 1  # one frame of ESA, though two estimated ones touch the area
+    assert runs(.8, 1.3, (1, 0), (2, .9)) == 2
+    assert runs(.8, 1.3, (1, 0)) == 1 + 2  # from 1 on ESA has none: two estimated ones touch that part
 
 
-def test_a_slice_counts_only_the_ground_that_the_slice_before_it_does_not_guess():
-    def runs(*gone):
-        slices = [raw(c, box(-1, y, 2, y + 3.6), f, after=a) for c in (1, 2, 3, 4)
-                  for f, y, a in ((1, 0, 0), (2, 2.4, 95)) if (f, c) not in gone]
-        (ps,) = plan_of(slices, box(.4, 2.2, .6, 3.8), "L1C")["passes"].values()
-        return [[e["est_runs"] for e in ps["cycles"] if e["l0_frame"] == f] for f in (1, 2)]
+def test_the_frames_of_a_slice_are_estimated_where_bps_puts_them():
+    def frames(s):  # of a slice of s seconds and as many degrees
+        times = {"start": DAY1.isoformat(), "end": (DAY1 + timedelta(seconds=s)).isoformat()}
+        found = tiffplan._l0_frames({"raw0s": times, "footprint_wkt": box(0, 0, 5, s).wkt})
+        return [(round(f.bounds[1], 2), round(f.bounds[3], 2)) for f in found]
 
-    assert runs() == [[3] * 4, [2] * 4]  # 3 of the second slice touch the area, 2 of them beyond the first slice's end
-    assert runs((1, 4)) == [[3] * 3, [2, 2, 2, 3]] and runs((2, 4)) == [[3] * 4, [2] * 3]  # date by date
+    # 21 s every 19 s, centred (up to 6 s earlier in ESA's recorded L1A), each 5 s wider on both sides
+    assert frames(117) == [(5, 36), (24, 55), (43, 74), (62, 93), (81, 112)]
+    assert (len(frames(110)), frames(110)[0], frames(25)) == (5, (1.5, 32.5), [(0, 25)])
+
+
+@pytest.mark.parametrize("size", [.1, 1])
+def test_two_slices_of_one_flight_never_plan_fewer_stacks_than_bps_makes(size):
+    second = 7.15 / 117  # in degrees; the first slice ends 22 s after the start of the other one
+    slices = [raw(c, box(-1, y, 2, y + 7.15), f, after=after) for c in (1, 2, 3)
+              for f, y, after in ((1, 0, 0), (2, 95 * second, 95))]
+    for t in range(84, 119):  # the area starts here
+        y = t * second
+        planned = plan_of(slices, box(.4, y, .6, y + size), "L1C")["estimates"]["l0_stacks"]
+        for first in (5, 11):  # the frames of both slices follow each other, 21 s every 19 s
+            made = sum((first + 19 * k) * second < y + size and y < (first + 19 * k + 21) * second for k in range(10))
+            assert made <= planned <= made + 2  # the 5 s can add a frame at each end of the area
 
 
 def test_times_that_the_catalogue_lacks_come_from_the_id(real):

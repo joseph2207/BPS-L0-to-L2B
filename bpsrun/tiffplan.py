@@ -14,7 +14,7 @@ from shapely.geometry import MultiPolygon, shape
 from shapely.ops import unary_union
 
 from bpsrun import catalogue, download, l0plan, l1cplan
-from bpsrun.frames import estimate_frames
+from bpsrun.frames import slice_footprint
 from bpsrun.l1crun import OVERLAP_MIN
 from bpsrun.plan import SCHEMA, PlanError, inputs_hash
 
@@ -295,29 +295,37 @@ def _from_l1a(units: list[dict]) -> tuple[dict, dict]:
     return l1a, starts
 
 
+def _l0_frames(e: dict) -> list:
+    """The frames of an entry's raw slice where BPS puts them: 21 s every 19 s, centred in it, each widened by 5 s as
+    run_pass does. The equal parts of estimate_frames reach to the ends of the slice, which BPS leaves to the slices
+    before and after it: two slices of one flight would both count the ground that they share."""
+    fp, s = wkt.loads(e["footprint_wkt"]), l0plan._slice_s(e)
+    n = max(1, round((s - 22) / 19))  # as in estimate_frames
+    first = (s - 19 * n - 2) / 2  # n frames take 19 n + 2 s
+    return [slice_footprint(fp, (first + 19 * k - 5) / s, (first + 19 * k + 26) / s, "south") for k in range(n)]
+
+
 def _from_l0(d: dict, cfg) -> tuple[dict, dict]:
     """The plan's passes, those of find_passes with the chosen entries alone, and for L1C its starts. The L1 runs of an
     entry are the frames of ESA's L1A over the area, and estimated ones where ESA has none."""
-    chosen = {e["raw0s"]["id"]: (u, catalogue._utc(e["raw0s"]["start"])) for u in d["units"] for e in u["dates"]}
+    unit = {e["raw0s"]["id"]: u for u in d["units"] for e in u["dates"]}
     passes, starts = {}, {}
     for pid, ps in d["found"]["passes"].items():
-        entries = [e for e in ps["cycles"] if e["raw0s"]["id"] in chosen]
+        entries = [e for e in ps["cycles"] if e["raw0s"]["id"] in unit]
         if not entries:
             continue
         for e in entries:
-            u, start = chosen[e["raw0s"]["id"]]
-            slices = estimate_frames(wkt.loads(e["footprint_wkt"]), l0plan._slice_s(e))
-            # BPS makes each frame once: what the slice flown just before (95 s) guesses too is counted there
-            before = [x["guess"] for x, t in chosen.values() if 0 < (start - t).total_seconds() < 120]
-            guess = u["guess"].intersection(cfg.aoi).difference(unary_union(before))
-            e["est_frames"] = len(slices)
+            u, estimated = unit[e["raw0s"]["id"]], _l0_frames(e)
+            guess = u["guess"].intersection(cfg.aoi)
+            e["est_frames"] = len(estimated)
             e["est_runs"] = (sum(fp.intersects(cfg.aoi) for fp in u["frames"].values())
-                             + sum(f.intersects(guess) for f in slices))
+                             + sum(fp.intersects(guess) for fp in estimated))
         l1a = [r for r in d["l1a"] if r["pass"] == pid]
         known = {f: unary_union([r["full"] for r in l1a if r["frame"] == f]) for f in sorted({r["frame"] for r in l1a})}
         over = [f for f, fp in known.items() if fp.intersects(cfg.aoi)]
-        # ESA's L1A can be cut short: where a slice fills what ESA lacks, run_pass estimates the frames beside the area
-        if share([{"ground": chosen[e["raw0s"]["id"]][0]["guess"]} for e in entries], cfg.aoi) >= ADDS:
+        # a guess is ground that ESA's L1A has on no date. A frame of ESA may be cut short there, so run_pass estimates
+        # the ones beside the area itself
+        if share([{"ground": unit[e["raw0s"]["id"]]["guess"]} for e in entries], cfg.aoi) >= ADDS:
             known = {f: known[f] for f in over}
         passes[pid] = ps | {"cycles": entries, "known": {str(f): fp.wkt for f, fp in known.items()}}
         if cfg.desired_output == "L1C":
