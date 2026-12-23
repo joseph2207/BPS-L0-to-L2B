@@ -170,14 +170,14 @@ def _stacks(records: list[dict], baseline: str, limits: tuple[int, int], km: flo
 
 def _l0_ground(u: dict, l1a: list[dict]) -> dict:
     """What BPS gives from the L0 slice u. frames: number -> footprint, of the date nearest to u's, of ESA's L1A frames
-    that u makes (slice n makes frames 5n - 4 to 5n) and holds at least half of. guess: where no L1A of this flight
+    that u makes (slice n makes frames 5n - 4 to 5n) and holds at least a third of. guess: where no L1A of this flight
     touches the slice, its footprint without its too wide sides (Biomass looks left: far is west when ascending).
     ground: both."""
     frames = {}
     for r in sorted(l1a, key=lambda r: -abs(r["cycle"] - u["date"])):
         if (r["swath"], r["mc"], r["track"], (r["frame"] + 4) // 5) == (u["swath"], u["mc"], u["track"], u["frame"]):
             fp = shape(r["item"]["geometry"])  # as the catalogue has it: split at the 180th meridian, one frame's area
-            if fp.intersection(u["full"]).area >= 0.5 * fp.area:
+            if fp.intersection(u["full"]).area >= fp.area / 3:
                 frames[r["frame"]] = r["full"]
     seen = [r["full"] for r in l1a
             if (r["swath"], r["mc"], r["direction"]) == (u["swath"], u["mc"], u["direction"])

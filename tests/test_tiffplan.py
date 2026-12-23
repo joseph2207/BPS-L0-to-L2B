@@ -470,9 +470,9 @@ def test_the_l1a_date_nearest_to_the_l0_date_stands_for_a_frame():
         assert abs(d["share"] - (width - 6 / 111.32)) < .001
 
 
-def test_a_frame_counts_for_its_own_slice_from_half_of_it():
-    aoi = box(.4, 3.2, .6, 3.3)
-    for south, share_ in ((3.15, 0), (3.05, 1)):  # 45% and 55% of the frame lie in the slice
+def test_a_frame_counts_for_its_own_slice_from_a_third_of_it():
+    aoi = box(.4, 3.35, .6, 3.45)
+    for south, share_ in ((3.3, 0), (3.23, 1)):  # 30% and 37% of the frame lie in the slice
         cat = catalogue_of([raw(geometry=box(-1, 0, 2, 3.6)), esa(geometry=box(-1, south, 2, south + 1))])
         assert decide(tiff_cfg(aoi, "L1A", force_l0=True), cat.search)["share"] == share_
     # a partial frame that lies whole in two slices counts for its own only
@@ -515,8 +515,8 @@ def test_each_frame_comes_from_the_slice_that_holds_it(out, dates, first, second
     frames = [esa(cycle=c, frame=n, geometry=box(-1, y, 2, y + 1), track=30 if y < 3 else track)
               for c in dates for y, n in enumerate(numbers, 1)]
 
-    def used(items, y):
-        d = decide(tiff_cfg(box(.4, y, .6, y + .2), out, force_l0=True), catalogue_of(items).search)
+    def used(items, y, top=None):
+        d = decide(tiff_cfg(box(.4, y, .6, top or y + .2), out, force_l0=True), catalogue_of(items).search)
         return [u["frame"] for u in d["units"]], [sorted(u["frames"]) for u in d["units"]]
 
     # ESA's L1A shows which (frames further than half a degree from the area are not searched for)
@@ -528,6 +528,15 @@ def test_each_frame_comes_from_the_slice_that_holds_it(out, dates, first, second
     assert used(slices + overlapping, 3.02)[0] == [second]
     # it does not: both where both may, the older one first
     assert [used(slices, y)[0] for y in (2.7, 3.1, 1)] == [[first, second], [first, second], [first]]
+    assert used(slices, 2.2, 3.5)[0] == [first, second]  # the first covers it alone: the later one is added too
+
+
+def test_a_stack_from_l0_has_the_frames_and_the_guess_of_its_newest_date():
+    items = [raw(c, box(-1, -1, 2 + c / 10, 2)) for c in (1, 2, 3)]
+    items += [esa(cycle=c, geometry=box(-1, -1, 1 + c / 10, 2)) for c in (1, 2, 3)]
+    (u,) = decide(tiff_cfg(AOI, "L1C", force_l0=True), catalogue_of(items).search)["units"]
+    assert u["frames"][5].bounds[2] == pytest.approx(1.3)
+    assert u["guess"].bounds[2] == pytest.approx(2.3 - 5 / 111.32, abs=.001)  # 5 km off the near side
 
 
 def test_the_newest_l0_date_needs_its_aux_files():
