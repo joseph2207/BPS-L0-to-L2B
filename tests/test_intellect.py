@@ -159,3 +159,19 @@ def test_report_zip_holds_joborders_and_never_the_token(tmp_path):
     with zipfile.ZipFile(rep) as z:
         assert f"{rep.stem}/v4.5.0/joborders/L1_u.xml" in z.namelist()
         assert not any(b"SECRET123" in z.read(n) for n in z.namelist())
+
+
+def test_files_are_delivered_as_they_are(tmp_path):
+    out, good = fake_run(tmp_path)
+    files = [out / "v4.4.5" / "TIFF" / f"L1A_N0129_E11385_20260813_20261024_ESA_{k}.tiff" for k in ("abs", "phase")]
+    files[0].parent.mkdir()
+    for f in files:
+        f.write_text(f.name)
+    rep = json.loads((out / "run_report.json").read_text())
+    done = {"id": "L1A", "kind": "TIFF", "status": "done", "products": [str(f) for f in files], "message": ""}
+    (out / "run_report.json").write_text(json.dumps(rep | {"targets": [done]}))
+    assert export_outputs(out)[0] == 2
+    assert {p.name: p.read_text() for p in (out / "products").iterdir()} == {f.name: f.name for f in files}
+    assert not any(f.exists() for f in files)  # moved: the disk need not hold them twice
+    (out / "run_report.json").write_text(json.dumps(rep))
+    assert export_outputs(out)[0] == 3 and (out / "products" / f"{good.name}.zip").is_file()  # folders as before

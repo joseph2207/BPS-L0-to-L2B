@@ -11,10 +11,12 @@ from pathlib import Path
 import pytest
 
 from bpsrun import __main__ as cli
-from bpsrun import download, plan as plan_mod, preflight, runner
+from bpsrun import download, plan as plan_mod, preflight, runner, tiffrun
 from bpsrun.auth import Token
 from tests.test_intellect import all_bytes, report_text
 from tests.test_runner import make_plan, srv  # noqa: F401  (srv is a fixture)
+from tests.test_tiffplan import esa
+from tests.test_tiffrun import Step
 
 PROPS = """aoi=POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))
 bps_version=4.4.5
@@ -549,3 +551,103 @@ def test_l1c_that_makes_nothing_says_so(env, monkeypatch, srv):
     log = (env["work"] / "outDir" / "run.log").read_text()
     assert "No stack over the area of interest: nothing was made." in log
     assert "every tile is no_data" not in log
+
+
+# --- tiff_only: BPS's folders and memory are needed only when the plan needs BPS ---
+
+L1A_TIFF, L1C_TIFF = (L1_PROPS.replace("desired_output=L1", f"desired_output={out}") + "tiff_only=true\n"
+                      for out in ("L1A", "L1C"))
+ONLY_THE_PLAN_KNOWS = ("Whether BPS must run, and so whether this machine has the memory and the resource folders "
+                       "for it, is known only from the plan.")
+
+
+def esas_dates(env, ptype):
+    """Three dates of ESA's over the area, on the catalogue and the server of l1_catalogue."""
+    level = {"STA__1S": "BiomassLevel1c", "SCS__1S": "BiomassLevel1a"}[ptype]
+    items = [env["served"](esa(ptype, c, baseline="01")) for c in (1, 2, 3)]
+    for i in items:  # the area lies well inside
+        i["geometry"] = {"type": "Polygon", "coordinates": [[[-81, 8], [-78, 8], [-78, 10], [-81, 10], [-81, 8]]]}
+    env["catalogue"].items[level] = items
+    return [i["id"] for i in items]
+
+
+def test_tiff_only_with_esas_products_needs_no_folders_and_little_memory(l1_catalogue, monkeypatch, capsys):
+    env = l1_catalogue
+    env["INTELLECT_OUTPUTS"] = "1"
+    newest = esas_dates(env, "STA__1S")[-1]
+    shutil.rmtree(env["work"] / "resources")
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 4.0)
+    monkeypatch.setattr(tiffrun, "step", Step())
+    assert go(env, props=L1C_TIFF) == 0
+    out, said = env["work"] / "outDir", capsys.readouterr().out
+    name = "L1C_N0915_W07965_20261207_20261207_ESA"
+    assert env["hits"] == [newest] and f"TIFF {name}: done" in said and "Resources: " not in said
+    assert sorted(p.name for p in (out / "products").iterdir()) == [f"{name}_abs.tiff", f"{name}_phase.tiff"]
+    assert "Saved 2 products to outDir/products" in said and '"tiff_only": true' in report_text(out, "run_report.json")
+
+
+@pytest.mark.parametrize("extra", ["", "plan_only=true\n"])
+def test_tiff_only_that_needs_bps_prints_the_plan_and_then_checks_the_memory(l1_catalogue, monkeypatch, capsys, extra):
+    env = l1_catalogue
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 4.0)
+    assert go(env, props=L1A_TIFF + extra) == 1
+    said = capsys.readouterr().out
+    memory = "Docker has only 4.0 GB of memory; BPS needs at least 20 GB."
+    assert said.index("GeoTIFF of the area, L1A: ") < said.index(memory) and not env["hits"]
+
+
+def test_tiff_only_that_needs_bps_prints_the_plan_and_then_looks_for_the_folders(l1c_catalogue, capsys):
+    env = l1c_catalogue
+    esas_dates(env, "SCS__1S")
+    (env["work"] / "resources" / "FNF").rmdir()
+    assert go(env, props=L1C_TIFF) == 1
+    said = capsys.readouterr().out
+    assert said.index("GeoTIFF of the area, L1C: ") < said.index("Resource folders not found. ") and not env["hits"]
+
+
+def test_tiff_only_from_l0_uses_the_folders_of_l1(l1_catalogue, monkeypatch, capsys):
+    env = l1_catalogue
+    step = Step()
+    monkeypatch.setattr(tiffrun, "step", step)
+    assert go(env, props=L1A_TIFF) == 0
+    said, dem = capsys.readouterr().out, env["work"] / "resources" / "DEM"
+    assert said.index("GeoTIFF of the area, L1A: ") < said.index(f"Resources: DEM={dem}\n")
+    assert len(step.asked[0]["products"]) == 2 and l1_report(env)["tiff"]["level"] == "L0"
+
+
+def test_check_says_that_only_the_plan_knows_whether_bps_must_run(env, monkeypatch, capsys):
+    assert go(env, "check") == 0
+    assert ONLY_THE_PLAN_KNOWS not in capsys.readouterr().out
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 4.0)
+    shutil.rmtree(env["work"] / "resources")
+    assert go(env, "check", props=L1C_TIFF) == 0
+    assert f"{ONLY_THE_PLAN_KNOWS}\nChecks passed." in capsys.readouterr().out
+
+
+def test_a_download_of_esas_products_that_was_cut_short_is_removed(tmp_path):
+    folder = tmp_path / "ESA"
+    (folder / "whole").mkdir(parents=True)
+    (folder / "half").mkdir()
+    for name in ("whole.complete", "half.zip.part"):
+        (folder / name).write_text("")
+    cli._cleanup(tmp_path)
+    assert sorted(p.name for p in folder.iterdir()) == ["whole", "whole.complete"]
+
+
+def test_a_full_disk_drops_esas_products_to_save_the_report(l1_catalogue, monkeypatch):
+    env, seen = l1_catalogue, {}
+    esas_dates(env, "STA__1S")
+
+    def full(p, dest, token):
+        dest.mkdir(parents=True)
+        raise OSError(errno.ENOSPC, "No space left on device", str(dest / "x.zip.part"))
+
+    def hard(code):
+        seen["esa"] = (env["work"] / "inDir" / "ESA").exists()
+        raise SystemExit(code)
+    monkeypatch.setattr(download, "fetch", full)
+    monkeypatch.setattr(cli, "_hard_exit", hard)
+    env["INTELLECT_OUTPUTS"] = "1"
+    with pytest.raises(SystemExit):
+        go(env, props=L1C_TIFF)
+    assert seen == {"esa": False} and "The disk is full" in report_text(env["work"] / "outDir")

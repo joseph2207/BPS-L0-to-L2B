@@ -266,6 +266,9 @@ def _aux(ctx: Context, kind: str) -> dict:
 
 
 def run_all(ctx: Context) -> dict:
+    if ctx.cfg.tiff_only:
+        from bpsrun import tiffrun  # tiffrun imports this module
+        return tiffrun.run_tiff(ctx)
     if ctx.cfg.desired_output == "L1":
         from bpsrun import l1run  # l1run imports this module
         return l1run.run_l1(ctx)
