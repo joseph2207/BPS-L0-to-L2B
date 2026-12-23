@@ -10,11 +10,12 @@ from shapely.geometry import box
 from bpsrun import l0plan, runner
 from bpsrun.frames import estimate_frames
 from bpsrun.l1cplan import (COVER_TOL, STA_GB, STA_RUN_S, build_l1c_plan, check_l1c_limits, format_l1c_plan,
-                            l0_cycles_of_frame, mean_duration, pass_needed, stack_dates, stack_needs, start_of)
+                            l0_cycles_of_frame, l1c_remaining, mean_duration, pass_needed, stack_dates, stack_needs,
+                            start_of)
 from bpsrun.plan import PlanError
 from bpsrun.versions import tag_for
 from tests.catitems import aux_id, item
-from tests.test_l0plan import AOI, FOOT, PID, complete, l1_catalogue, l1_cfg, scs
+from tests.test_l0plan import AOI, FAR, FOOT, PID, complete, l1_catalogue, l1_cfg, scs
 
 T0 = datetime(2026, 9, 15, 22, 13, 12, tzinfo=timezone.utc)
 ALL = range(1, 8)
@@ -288,6 +289,20 @@ def test_l1c_limits_count_only_units_without_a_marker(tmp_path, monkeypatch):
     monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(10, 10, 1))
     with pytest.raises(PlanError, match="Not enough disk space"):
         check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
+
+
+def test_a_pass_marker_counts_only_for_its_own_area_and_a_stacks_for_every_area(tmp_path):
+    p = two_units()
+    stamp = {"version": "4.5.0", "tag": tag_for("4.5.0")}
+    for name, area in (("plain", {}), ("own", {"area": p["inputs"]["aoi"]}), ("other", {"area": FAR.wkt})):
+        d = tmp_path / name / "v4.5.0" / "L1C"
+        (d / F17).mkdir(parents=True)
+        (d / F17 / ".complete").write_text(json.dumps(stamp))
+        (d / f".pass_{PID}.complete").write_text(json.dumps(stamp | area))
+
+    def finished(plan):
+        return [d for d in ("plain", "own", "other") if l1c_remaining(plan, tmp_path / d, "4.5.0")[0] == 0]
+    assert finished(p) == ["plain"] and finished(p | {"tiff": {}}) == ["own"]
 
 
 def test_force_l0_skips_a_frame_without_l0():

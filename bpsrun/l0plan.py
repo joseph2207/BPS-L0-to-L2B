@@ -342,26 +342,32 @@ def plan_notes(plan) -> list[str]:
     return L + [f"Warning: {w}" for w in plan["warnings"]]
 
 
-def _done(out_dir: Path, version: str, pid: str, entries) -> bool:
-    """True when the pass's marker (written by the L1 run) matches these inputs, this version and its tag."""
+def marker_area(plan) -> str | None:
+    """The area that a pass's marker must hold to count for this plan; only the runs of tiff_only write one."""
+    return plan["inputs"]["aoi"] if "tiff" in plan else None
+
+
+def _done(out_dir: Path, version: str, pid: str, entries, area: str | None = None) -> bool:
+    """True when the pass's marker (written by the L1 run) matches these inputs, this version, its tag and area."""
     try:
         m = json.loads((Path(out_dir) / f"v{version}" / "L1" / f".pass_{pid}.complete").read_text())
     except (OSError, ValueError):
         return False
     ids = sorted(_l0_products(entries))
     return (isinstance(m, dict) and m.get("inputs") == ids and m.get("version") == version
-            and m.get("tag") == tag_for(version)
+            and m.get("tag") == tag_for(version) and m.get("area") == area
             and not m.get("info", {}).get("left_out"))  # an L1C run left frames out: the pass is not done for L1
 
 
 def remaining_l1_gb(plan, out_dir: Path, version: str) -> float:
     return sum(sum(_l0_products(ps["cycles"]).values()) for pid, ps in plan["passes"].items()
-               if not _done(out_dir, version, pid, ps["cycles"]))
+               if not _done(out_dir, version, pid, ps["cycles"], marker_area(plan)))
 
 
 def remaining_disk_gb(plan, out_dir: Path, version: str) -> float:
     """What disk_gb is for the passes without a valid marker: finished passes are already on the disk."""
-    todo = [ps for pid, ps in plan["passes"].items() if not _done(out_dir, version, pid, ps["cycles"])]
+    todo = [ps for pid, ps in plan["passes"].items()
+            if not _done(out_dir, version, pid, ps["cycles"], marker_area(plan))]
     biggest = max((sum(_l0_products(ps["cycles"]).values()) for ps in todo), default=0)
     return 2 * biggest + RUN_GB * sum(e["est_runs"] for ps in todo for e in ps["cycles"]) + 5
 

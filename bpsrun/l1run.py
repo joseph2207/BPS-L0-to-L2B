@@ -119,12 +119,12 @@ def _stamp(ctx: Context, inputs: list, **more) -> dict:
 
 def _marker(path: Path, want: dict) -> dict | None:
     """The marker at path if it holds every value of want; a torn, stale or other version's marker counts as absent.
-    So does a pass marker with skipped frames or date limits when want has none."""
+    So does a pass marker with skipped frames or an area when want has none."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    want = {"skip": None, "dates": None, **want}
+    want = {"skip": None, "area": None, **want}
     return m if isinstance(m, dict) and all(m.get(k) == v for k, v in want.items()) else None
 
 
@@ -133,14 +133,14 @@ def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
 
 
 def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
-    """The pass marker and what it must hold to count (l0plan._done reads its inputs, version and tag)."""
+    """The pass marker and what it must hold to count (l0plan._done reads its inputs, version, tag and area)."""
     ps = ctx.plan["passes"][pid]
     skip = {"skip": sorted(ps["skip"])} if ps.get("skip") else {}  # none: delivery 1's marker
-    # tiff_only stacks other frames of an L1C pass; without it: the markers of before
-    dates = {"dates": list(ctx.cfg.date_limits)} if ctx.cfg.tiff_only and ctx.cfg.desired_output == "L1C" else {}
+    # tiff_only makes the frames of this area only, with date limits of its own; without it: the markers of before
+    area = {"area": ctx.cfg.aoi.wkt} if ctx.cfg.tiff_only else {}
     return (ver_dir(ctx) / "L1" / f".pass_{pid}.complete",
             _stamp(ctx, sorted(l0plan._l0_products(ps.get("all_cycles", ps["cycles"]))),
-                   aux=_aux_ids(ps["cycles"], choices), **skip, **dates))
+                   aux=_aux_ids(ps["cycles"], choices), **skip, **area))
 
 
 def _pass_done(ctx: Context, pid: str, choices: dict) -> dict | None:
@@ -342,8 +342,9 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
             units = [units[0] if r is probe else unit(r) for r in rs]
             why = "its L1 footprint is outside the area" if misses(units) else None
         if why:
-            for u in units:
-                shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
+            if not ctx.cfg.tiff_only:  # with it, the files of another area over this outDir may be drawn from them
+                for u in units:
+                    shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
             dropped.append({"frame": fr, "why": why})
             ctx.log.info("%s frame %03d: dropped, %s", pid, fr, why)
         else:

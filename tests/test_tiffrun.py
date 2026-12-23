@@ -11,7 +11,7 @@ from shapely.geometry import box
 from bpsrun import download, intellect, l1run, tiffplan, tiffrun
 from bpsrun.runner import Context, RunError, run_all, ver_dir
 from tests.test_l1crun import S1, S2, make_l1cctx, shorten_cycle2, zips  # noqa: F401  (make_l1cctx is a fixture)
-from tests.test_l1run import P1, P2, SECRET, given_choices, make_l1ctx
+from tests.test_l1run import P1, P2, SECRET, count, given_choices, make_l1ctx  # noqa: F401  (count is a fixture)
 from tests.test_runner import FakeToken, srv  # noqa: F401  (srv is a fixture)
 from tests.test_tiffplan import CASE1, esa, plan_of, tiff_cfg
 
@@ -21,23 +21,26 @@ OUTLINE = "POLYGON ((0 0, 1 0, 1 1, 0 0))"
 
 class Step:
     """Keeps what it is asked and the report as it is then, writes the files, and answers as geotiff.py does: every
-    product is drawn except those in skipped, or with error none."""
+    product is drawn except those in skipped and that of the frame or stack unplaced, or with error none."""
 
     def __init__(self):
-        self.asked, self.error, self.skipped, self.typical = [], None, [], {}
+        self.asked, self.error, self.skipped, self.unplaced, self.typical = [], None, [], None, {}
 
     def __call__(self, ctx, request):
         self.asked.append(json.loads(json.dumps(request)))
         self.report = json.loads((ctx.out_dir / "run_report.json").read_text())
         for kind, path in request["files"].items():
             Path(path).write_text(f"{kind} {len(self.asked)}")
+        paths = [Path(p["path"]) for p in request["products"]]
+        skipped = self.skipped + [{"id": p.name, "why": "it has no annotation"} for p in paths
+                                  if p.parent.name == self.unplaced]
         if self.error:  # and the files stay, as when it is killed
-            return {"ok": False, "error": self.error, "skipped": self.skipped}
+            return {"ok": False, "error": self.error, "skipped": skipped}
         products = [{"id": i, "start": f"{i[15:19]}-{i[19:21]}-{i[21:23]}T10:00:00", "direction": "ascending",
                      "version": "4.3.2", "made_by": p["made_by"], "typical": self.typical.get(i, .2),
                      "outline": OUTLINE} for p in request["products"]
-                    if (i := Path(p["path"]).name) not in [s["id"] for s in self.skipped]]
-        return {"ok": True, "share": 1.0, "bands": ["HH"], "products": products, "skipped": self.skipped}
+                    if (i := Path(p["path"]).name) not in [s["id"] for s in skipped]]
+        return {"ok": True, "share": 1.0, "bands": ["HH"], "products": products, "skipped": skipped}
 
 
 @pytest.fixture
@@ -147,7 +150,7 @@ def test_esas_products_are_downloaded_and_drawn(esactx, srv, step, keep):  # noq
     assert (rep["left_out"], rep["searched_at"]) == (ctx.plan["left_out"], ctx.plan["searched_at"])
     assert set(rep["timings"]) == {"start", "end", "seconds"} and set(rep["timings"]["seconds"]) == {"download", "tiff"}
     assert saved(ctx) == rep
-    assert (ctx.in_dir / "ESA").exists() == keep
+    assert any((ctx.in_dir / "ESA").iterdir()) == keep
     assert not [p for p in ctx.out_dir.rglob("*") if p.is_file() and SECRET.encode() in p.read_bytes()]
 
 
@@ -273,6 +276,26 @@ def test_a_product_that_cannot_be_placed_is_named(esactx, step):
     assert [p["id"] for p in rep["tiff"]["products"]] == [new] and rep["exit_code"] == 2
 
 
+@pytest.mark.parametrize("bad, n, units", [(f"{P2}_F018_C01", 3, sorted(UNITS)), (S1, 4, [S1, S2])])
+def test_a_product_of_bps_that_cannot_be_placed_is_delivered(
+        l0ctx, make_l1cctx, stub_bin, step, bad, n, units):  # noqa: F811
+    ctx = l0ctx()
+    if bad == S1:  # the stacks from ESA's L1A alone
+        ctx = tiff(make_l1cctx(stub_bin(), 3), "L1C")
+        ctx.plan["passes"] = {}
+    ctx.export, step.unplaced = True, bad
+    rep = run_all(ctx)
+    tiff_, product, unit = rep["targets"]
+    assert (tiff_["kind"], tiff_["status"], len(tiff_["products"])) == ("TIFF", "done", 2)
+    assert (product["status"], product["message"]) == ("failed", "It cannot be placed on the map: it has no annotation")
+    names = [Path(p).name for p in unit["products"]]
+    assert (unit["id"], unit["status"]) == (bad, "done") and product["id"] in names
+    assert zips(ctx) == sorted(f"{i}.zip" for i in names) and len(names) == n
+    assert sorted(u["id"] for u in rep["made"]) == [u for u in units if u != bad]
+    assert rep["exit_code"] == 2 and saved(ctx) == rep
+    assert intellect.export_outputs(ctx.out_dir)[0] == 2 + n  # the files, and the zips of that frame or stack
+
+
 def test_a_failed_first_pass_stops_the_run(l0ctx, step, monkeypatch):
     monkeypatch.setenv("STUB_FAIL", f"{P1}_F018_C02")
     with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first pass {P1}, so the run stops. "):
@@ -371,6 +394,51 @@ def test_a_second_run_over_the_same_folder(esactx, step):
     assert {p.name: p.read_text() for p in (ctx.out_dir / "products").iterdir()} == {
         f"{NAME}_abs.tiff": "abs 2", f"{NAME}_phase.tiff": "phase 2"}
     assert [p.read_text() for p in first] == ["abs 1", "phase 1"]
+
+
+def test_a_second_area_over_the_same_folder_gets_its_own_frames(l0ctx, step, count, monkeypatch):  # noqa: F811
+    def run(aoi, lat):
+        """The frames drawn over this area, and the L1 runs so far. BPS's new products lie at this latitude."""
+        monkeypatch.setenv("STUB_FOOTPRINT", f"{lat} -79.7 {lat} -79.6 {lat + .1} -79.6 {lat + .1} -79.7")
+        ctx = l0ctx()  # with its L0, which a finished pass deletes
+        del ctx.plan["passes"][P2]
+        ctx.cfg = dataclasses.replace(ctx.cfg, aoi=aoi)
+        run_all(ctx)
+        paths = [Path(p["path"]) for p in step.asked[-1]["products"]]
+        assert all(p.is_dir() for p in paths)
+        return [p.parent.name for p in paths], count().count("L1")
+    first, second = box(-79.8, 9.0, -79.5, 9.3), box(-79.8, 10.5, -79.5, 11.2)  # frame 18 ends near the second
+    south, north = ([f"{P1}_F{n:03d}_C02" for n in pair] for pair in ((17, 18), (19, 20)))
+    assert run(first, 9.1) == (south, 2)
+    monkeypatch.setenv("STUB_FAIL", north[1])
+    with pytest.raises(RunError):  # the marker of the first area stays, so its products must too
+        run(second, 10.8)
+    monkeypatch.delenv("STUB_FAIL")
+    assert run(first, 9.1) == (south, 4)
+    assert run(second, 10.8) == (north, 5)
+    assert run(first, 9.1) == (south, 5) and count().count("L1F") == 1
+
+
+def test_only_the_downloads_of_this_run_are_deleted(esactx, step):
+    ctx = esactx()
+    kept = ctx.in_dir / "ESA" / "BIO_kept_by_an_earlier_run"  # with keep_l1c=true
+    kept.mkdir(parents=True)
+    kept.with_name(f"{kept.name}.complete").write_text("")
+    kept.with_name("BIO_of_a_killed_run.zip.part").write_text("half")
+    run_all(ctx)
+    assert sorted(p.name for p in kept.parent.iterdir()) == [kept.name, f"{kept.name}.complete"]
+
+
+def test_the_files_get_their_names_before_the_report_says_done(esactx, step, monkeypatch):
+    ctx, real, seen = esactx(), Path.replace, []
+
+    def replace(path, target):
+        if path.suffix == ".part" and path.parent.name == "TIFF":
+            seen.append(saved(ctx)["targets"][0]["status"])
+        return real(path, target)
+    monkeypatch.setattr(Path, "replace", replace)
+    run_all(ctx)
+    assert seen == ["failed", "failed"] and saved(ctx)["targets"][0]["status"] == "done"
 
 
 def test_the_report_says_failed_until_the_files_exist(l0ctx, step, monkeypatch):

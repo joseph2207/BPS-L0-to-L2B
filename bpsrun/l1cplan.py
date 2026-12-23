@@ -266,20 +266,22 @@ def format_l1c_plan(plan) -> str:
     return "\n".join(L + l0plan.plan_notes(plan))
 
 
-def _marked(path: Path, version: str) -> bool:
-    """True when the unit's marker (written by the L1C run) is of this version and its tag."""
+def _marked(path: Path, version: str, area: str | None = None) -> bool:
+    """True when the unit's marker (written by the L1C run) is of this version, its tag and area."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError):
         return False
-    return isinstance(m, dict) and m.get("version") == version and m.get("tag") == tag_for(version)
+    return (isinstance(m, dict) and m.get("version") == version and m.get("tag") == tag_for(version)
+            and m.get("area") == area)
 
 
 def l1c_remaining(plan, out_dir: Path, version: str) -> tuple[float, float]:
     """(GB still to download, GB of disk) for the stacks and passes without a valid marker."""
     d = Path(out_dir) / f"v{version}" / "L1C"
     l1a = {sid: s for sid, s in plan["l1a"].items() if not _marked(d / sid / ".complete", version)}
-    passes = {pid: ps for pid, ps in plan["passes"].items() if not _marked(d / f".pass_{pid}.complete", version)}
+    passes = {pid: ps for pid, ps in plan["passes"].items()
+              if not _marked(d / f".pass_{pid}.complete", version, l0plan.marker_area(plan))}
     # a product shared by several passes is downloaded once
     entries = [e for ps in passes.values() for e in ps["cycles"]]
     rem = sum(map(_l1a_gb, l1a.values())) + sum(l0plan._l0_products(entries).values())

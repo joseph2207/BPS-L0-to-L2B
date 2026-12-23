@@ -354,6 +354,18 @@ def test_a_marker_of_another_tag_or_inputs_counts_as_not_done(tmp_path):
     assert remaining_l1_gb(p, tmp_path, "4.5.0") == full
 
 
+def test_a_pass_marker_counts_only_for_its_own_area(tmp_path):
+    p = l1_plan()
+    done_marker(p, tmp_path / "plain")  # of a run without tiff_only
+    done_marker(p, tmp_path / "own", area=p["inputs"]["aoi"])
+    done_marker(p, tmp_path / "other", area=FAR.wkt)
+
+    def finished(plan):
+        return [d for d in ("plain", "own", "other") if remaining_l1_gb(plan, tmp_path / d, "4.5.0") == 0
+                and l0plan.remaining_disk_gb(plan, tmp_path / d, "4.5.0") == 5]
+    assert finished(p) == ["plain"] and finished(p | {"tiff": {}}) == ["own"]
+
+
 def test_l1_limits_refuse_downloads_above_the_maximum(tmp_path):
     p = l1_plan()
     p["estimates"]["download_gb"] = 5

@@ -26,6 +26,7 @@ def _start(name: str):
 def _esas(ctx: Context) -> tuple[dict, dict[str, dict]]:
     """Downloads ESA's products: the report so far, and the products to draw by name."""
     plan, start, t, products = ctx.plan, _now(), time.monotonic(), {}
+    download.cleanup_partial(ctx.in_dir / "ESA")
     for u in plan["tiff"]["units"]:
         ctx.log.info("Downloading %s", u["product"]["id"])
         try:
@@ -101,20 +102,22 @@ def run_tiff(ctx: Context) -> dict:
                          | ({"dates": p["dates"]} if out == "L1C" else {})
                          | {"direction": q["direction"], "bps_version": q["version"], "made_by": q["made_by"],
                             "typical": q["typical"], "outline": q["outline"]})
+        unplaced = {s["id"] for s in a["skipped"]}
+        used = [t for t in done if ok and not unplaced.intersection(Path(p).name for p in t["products"])]
         rep = base | {
             "targets": [{"id": name, "kind": "TIFF", "status": "done" if ok else "failed",
                          "products": [str(folder / f"{name}_{c}.tiff") for c in contents] if ok else [],
                          "message": f"{a['share']:.1%} of the area has data." if ok else a["error"]},
                         *({"id": s["id"], "kind": out, "status": "failed", "products": [],
                            "message": f"It cannot be placed on the map: {s['why']}"} for s in a["skipped"]),
-                        *(failed if ok else base["targets"])],  # without files, BPS's products are the result
+                        *(t for t in base["targets"] if t not in used)],  # what no file holds is a result too
             "tiff": {"level": tf["level"], "shares": tf["shares"], "share_on_paper": tf["share"],
                      "share_with_data": a["share"] if ok else None, "bps_version_used": bps, "newer": tf["newer"],
                      "products": shown},
             "timings": base["timings"] | {"end": _now(), "seconds": base["timings"]["seconds"]
                                           | {"tiff": round(time.monotonic() - t0, 1)}}}
         if bps and ok:
-            rep["made"] = done
+            rep["made"] = used
         return rep | {"exit_code": exit_code(rep)}
 
     rep = report({"ok": False, "skipped": [], "error": "The files were not finished."})
@@ -144,11 +147,11 @@ def run_tiff(ctx: Context) -> dict:
         else:
             part.unlink(missing_ok=True)  # geotiff.py removes them itself, unless it is killed
     _write(ctx.out_dir / "run_report.json", rep)
-    if not a["ok"]:
-        for t in done:
-            l1crun._export(ctx, t)
-    elif not bps and not cfg.keep_l1c:
-        shutil.rmtree(ctx.in_dir / "ESA", ignore_errors=True)
+    for t in rep["targets"]:  # what BPS made and no file holds is delivered as it is
+        l1crun._export(ctx, t)
+    if a["ok"] and not bps and not cfg.keep_l1c:
+        for name in products:
+            download.remove(ctx.in_dir / "ESA", name)
     for p in rep["tiff"]["products"]:
         if (p["typical"] or 0) > TOO_LARGE:
             ctx.log.warning("%s holds values far too large (typical absolute value %.0f, normal values are 0.04 to "

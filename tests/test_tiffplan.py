@@ -816,7 +816,7 @@ def test_tiff_limits(real, tmp_path, monkeypatch):
 
     files = 2711 * 1514 * 2 * 4 * 4 * 4 / 3 / 1e9
     ((pid, ps),) = limits(CASE2, "L1A", 1.69, 2 * 1.69 + .7 + 5 + files, force_l0=True)["passes"].items()
-    mark(tmp_path / "out" / "v4.5.0" / "L1" / f".pass_{pid}.complete", **stamp,
+    mark(tmp_path / "out" / "v4.5.0" / "L1" / f".pass_{pid}.complete", **stamp, area=CASE2.wkt,
          inputs=sorted(l0plan._l0_products(ps["cycles"])))
     limits(CASE2, "L1A", 0, 5 + files, force_l0=True)
 
