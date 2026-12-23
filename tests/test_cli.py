@@ -4,11 +4,13 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import zipfile
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from shapely.geometry import box
 
 from bpsrun import __main__ as cli
 from bpsrun import download, plan as plan_mod, preflight, runner, tiffrun
@@ -359,13 +361,13 @@ def l1_catalogue(env, monkeypatch):
 
     routes, hits, l0, aux = {}, [], [], {}
     with serve(routes) as base:
-        def served(it, extra=None):
+        def served(it, files={}):
+            """files: what the product holds besides data.bin, by name."""
             pid = it["id"]
             b = io.BytesIO()
             with zipfile.ZipFile(b, "w") as z:
-                z.writestr(f"{pid}/data.bin", "x")
-                if extra:
-                    z.writestr(f"{pid}/annotation.xml", extra)
+                for name, content in ({"data.bin": "x"} | files).items():
+                    z.writestr(f"{pid}/{name}", content)
             data = b.getvalue()
 
             def h(r):
@@ -383,7 +385,7 @@ def l1_catalogue(env, monkeypatch):
             for c in (1, 2):
                 s = t0.raw0s(c, secs=114, day1=day1, track=track, frame=4)
                 p = s["properties"]
-                l0.append(served(s, VALID.format(p["start_datetime"], p["end_datetime"])))
+                l0.append(served(s, {"annotation.xml": VALID.format(p["start_datetime"], p["end_datetime"])}))
                 l0.append(served(t0.raw0m(c, day1=day1, track=track)))
                 d = (day1 + timedelta(days=3 * (c - 1))).strftime("%Y%m%d")
                 for t in ("AUX_ORB___", "AUX_ATT___", "AUX_TEC___"):
@@ -651,3 +653,42 @@ def test_a_full_disk_drops_esas_products_to_save_the_report(l1_catalogue, monkey
     with pytest.raises(SystemExit):
         go(env, props=L1C_TIFF)
     assert seen == {"esa": False} and "The disk is full" in report_text(env["work"] / "outDir")
+
+
+# --- tiff_only: the whole job, with the real geotiff.py ---
+
+def test_tiff_only_from_the_catalogue_to_the_files(l1_catalogue, stub_bin, tmp_path):
+    env, made = l1_catalogue, tmp_path / "made"
+    env["INTELLECT_OUTPUTS"] = "1"
+    # both products hold the whole area, but the catalogue gives each of them one side of it, so both are used
+    old, new = items = [esa(mc=4, day=-49, geometry=box(113, 1, 113.82, 2)),
+                        esa(mc=5, day=-38, geometry=box(113.765, 1, 115, 2))]
+    subprocess.run([stub_bin() / "python", "-I", Path(__file__).with_name("tiffcheck.py"), "make", made,
+                    *(i["id"] for i in items)], check=True)
+    for i in items:
+        folder = made / i["id"]
+        env["served"](i, {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file()})
+    env["catalogue"].items["BiomassLevel1a"] = items
+    area = "aoi=POLYGON((113.788 1.208, 113.796 1.208, 113.796 1.22, 113.788 1.22, 113.788 1.208))\n"
+    assert go(env, props=L1A_TIFF + area) == 0
+    out, name = env["work"] / "outDir", "L1A_N0121_E11379_20261013_20261024_ESA"
+    files = sorted((out / "products").iterdir())
+    assert [f.name for f in files] == [f"{name}_abs.tiff", f"{name}_phase.tiff"]
+    assert all(f.read_bytes().startswith(b"II*\0") for f in files)  # a TIFF
+    tiff = json.loads(report_text(out, "run_report.json"))["tiff"]
+    assert tiff["share_with_data"] == 1 and [p["id"] for p in tiff["products"]] == [new["id"], old["id"]]
+    assert sum(b"SECRET123" in b for b in all_bytes(env["work"])) == 1  # the input file
+
+
+def test_tiff_only_from_l0_delivers_bps_products_when_they_cannot_be_drawn(l1_catalogue):
+    env = l1_catalogue
+    env["INTELLECT_OUTPUTS"] = "1"
+    esas_dates(env, "SCS__1S")  # they cover the area, but force_l0 makes BPS run
+    assert go(env, props=L1A_TIFF + "force_l0=true\n") == 2
+    out = env["work"] / "outDir"
+    tiff, *others = json.loads(report_text(out, "run_report.json"))["targets"]
+    assert (tiff["status"], tiff["message"]) == ("failed", "No product can be placed on the map.")
+    assert {t["message"] for t in others if t["status"] == "failed"} == {
+        "It cannot be placed on the map: it has no latitude and longitude tables"}  # the stand-in writes none
+    names = [Path(p).name for t in others if t["status"] == "done" for p in t["products"]]
+    assert len(names) == 6 and sorted(f.name for f in (out / "products").iterdir()) == sorted(f"{n}.zip" for n in names)

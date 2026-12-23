@@ -84,13 +84,14 @@ jobs:
           assert sorted(got) == ["4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.5.0"] and set(got.values()) == {7}'
       - name: Intellect service image
         # inputs only in FSTEP-WPS-INPUT.properties, resources in workDir/fnf, as on ESA MAAP Processing.
-        # Run for FH, L1 and L1C. The run stops at the memory check (16 GB runners) or at the token exchange, after the
+        # Run for FH, L1, L1C and L1A with tiff_only ($out is not quoted: its second word becomes a line of its own).
+        # The run stops at the memory check (16 GB runners) or, always with tiff_only, at the token exchange, after the
         # inputs file and the resources were found. The job must still end with exit code 0, since the platform saves
         # the outputs only then, and outDir/report must hold one zip, with run.log inside.
         # The extra argument stands for one the platform might add: the job must ignore it.
         run: |
           docker buildx build --builder default --load --build-arg BASE_IMAGE=bpsmv:ci -t bpsmv:intellect intellect
-          for out in FH L1 L1C; do
+          for out in FH L1 L1C "L1A tiff_only=true"; do
             w=$(mktemp -d)
             o=$(mktemp)
             mkdir "$w/fnf"
