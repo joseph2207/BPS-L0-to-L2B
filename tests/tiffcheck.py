@@ -36,7 +36,8 @@ def product(folder, name, number=1, east=0.0, bands=FOUR, scale=1.0, hole=None):
     shutil.copy(HERE / "fixtures" / "tiff" / f"{crop}_lut.nc", notes / f"{name.lower()}_lut.nc")
     with netCDF4.Dataset(notes / f"{name.lower()}_lut.nc", "a") as d:
         azimuth, slant = (np.asarray(d[n][:]) for n in d["geometry/latitude"].dimensions)
-        d["geometry/longitude"][:] = d["geometry/longitude"][:] + east
+        moved = d["geometry/longitude"][:] + east
+        d["geometry/longitude"][:] = np.where(moved > 180, moved - 360, moved)  # as BPS writes them
         if hole:
             d["geometry/latitude"][hole] = d["geometry/longitude"][hole] = -9999.0
         first = datetime.fromisoformat(d.referenceAzimuthTime.rstrip("Z")) + timedelta(seconds=float(azimuth[0]))
@@ -53,6 +54,9 @@ def product(folder, name, number=1, east=0.0, bands=FOUR, scale=1.0, hole=None):
     else:
         samples = int((slant[-1] - slant[0]) / float(get("rangeTimeInterval"))) + 1
         new["firstSampleSlantRangeTime"] = float(slant[0])
+    corner = [float(v) for v in re.search(r"<footprint[^>]*>([^<]*)<", xml)[1].split()]  # latitude, longitude, ...
+    corner[1::2] = [x + east - 360 * (x + east > 180) for x in corner[1::2]]
+    new["footprint"] = " ".join(map(str, corner))
     for tag, v in (new | {"numberOfSamples": samples}).items():
         xml = re.sub(rf"(<{tag}[^>]*>)[^<]*", rf"\g<1>{v}", xml)
     pols = "".join(f"<polarisation>{b}</polarisation>" for b in bands)
@@ -82,7 +86,7 @@ def run(folder, level, paths, area, size=None, threads=2):
     for f in files.values():
         Path(f).unlink(missing_ok=True)
     products = [{"path": str(p), "made_by": "ESA"} for p in paths]
-    a = geotiff.make({"level": level, "area": area, "grid": grid, "products": products, "left_out": [],
+    a = geotiff.make({"level": level, "area": area, "grid": grid, "products": products, "left_out": ["an old date"],
                       "tags": {"JOB": "a test"}, "files": files, "threads": threads})
     json.dumps(a)
     out = {}
@@ -95,9 +99,16 @@ def run(folder, level, paths, area, size=None, threads=2):
             assert (g[0], g[3], g[2], g[4]) == (w, n, 0, 0)
             assert abs(g[0] + g[1] * width - e) < 1e-12 and abs(g[3] + g[5] * height - s) < 1e-12
             assert d.GetSpatialRef().GetAuthorityCode(None) == "4326" and d.GetRasterBand(1).GetNoDataValue() == -9999
+            tags = d.GetMetadata()
+            content = {"abs": ("absolute values", "square root of beta nought (linear)"), "phase": ("phase", "radians")}
+            assert (tags["CONTENT"], tags["UNITS"]) == content[k] and tags["LEFT_OUT"].startswith("an old date")
+            assert tags["AREA_WITH_DATA"] == f"{a['share']:.2%}"
             out["dataset"] = d
         else:
             assert not Path(f).exists()
+    for band, v in out.get("phase", {}).items():  # the same pixels of the same samples in both files
+        has = out["abs"][band] != -9999
+        assert ((v != -9999) == has).all() and (v[has] == out["abs"][band][has] + .25).all()
     return a, out, grid
 
 
@@ -166,7 +177,13 @@ def check_right_sample(folder):
         if level == "L1B":
             assert "phase" not in out
         else:
-            assert all((out["phase"][k] == v + .25).all() for k, v in out["abs"].items())
+            d = out["dataset"]  # the phase: every pixel of its first overview is one of its own 2 x 2 cell
+            for i, full in enumerate(out["phase"].values(), 1):
+                small = d.GetRasterBand(i).GetOverview(0).ReadAsArray()
+                (h, w), (sh, sw) = full.shape, small.shape
+                y, x = np.arange(sh) * h // sh, np.arange(sw) * w // sw
+                cell = [full[np.minimum(y + a, h - 1)][:, np.minimum(x + b, w - 1)] for a in (0, 1) for b in (0, 1)]
+                assert np.logical_or.reduce([small == v for v in cell]).all()
         q, tags = a["products"][0], out["dataset"].GetMetadata()
         assert (q["id"], q["start"][:10], q["direction"], q["made_by"]) == (p.name, "2026-09-15", "ascending", "ESA")
         assert q["version"] == ("4.5.0" if level == "L1C" else "4.4.4") and q["outline"].startswith("POLYGON ((113.9")
@@ -217,14 +234,14 @@ def check_newest_on_top(folder):
 
 
 def check_faded_edges(folder):
-    """In L1C the outermost 8 samples of a product show only where no other product has data."""
+    """In L1C the outermost 8 samples and 16 lines of a product show only where no other product has data."""
     old, new = (product(folder, NAME.format("STA__1S", d, d, c), c, east) for d, c, east in ((15, 1, 0), (18, 2, .012)))
     alone = {n: run(folder, "L1C", [p], AROUND, 15)[1]["abs"] for n, p in ((1, old), (2, new))}
     out = run(folder, "L1C", [old, new], AROUND, 15)[1]["abs"]
     has, inner = {}, {}
     for n in (1, 2):
         r, c, has[n] = alone[n]["HH"], alone[n]["HV"], alone[n]["VV"] == n
-        inner[n] = has[n] & (r >= 8) & (r < r.max() - 7) & (c >= 8) & (c < c.max() - 7)
+        inner[n] = has[n] & (r >= 16) & (r < r.max() - 15) & (c >= 8) & (c < c.max() - 7)
     want = np.select([inner[2], inner[1], has[2], has[1]], [2, 1, 2, 1], -9999)
     print((has[1] & has[2] & (want == 1)).sum())
     assert (out["VV"] == want).all() and (has[1] & has[2] & (want == 1)).sum() > 100
@@ -261,6 +278,19 @@ def check_empty_nodes(folder):
         q = product(folder, NAME.format("SCS__1S", 20 + n, 20 + n, n))
         next(q.glob(pattern)).unlink()
         bad[q] = why
+    drifting = product(folder, NAME.format("SCS__1S", 27, 27, 7))  # each step is nearly even, the positions are not
+    with netCDF4.Dataset(next(drifting.glob("annotation/*_lut.nc")), "a") as d:
+        times = d[d["geometry/latitude"].dimensions[0]]
+        i = np.arange(times.size)
+        # nodes are 12 lines apart: a step is off by 0.004 of a line at most, a node by 0.04
+        times[:] = times[:] + 1e-4 * i * (i - i[-1]) * (times[1] - times[0]) / 12
+    bad[drifting] = "the nodes of its latitude and longitude tables are not evenly spaced"
+    for n, (old, new) in enumerate(((r"<polarisation>VV</polarisation>", ""),
+                                    (r"(<numberOfSamples[^>]*>)\d+", r"\g<1>7")), 8):
+        q = product(folder, NAME.format("SCS__1S", 20 + n, 20 + n, n))
+        xml = next(q.glob("annotation/*_annot.xml"))
+        xml.write_text(re.sub(old, new, xml.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        bad[q] = "its image does not match its annotation"
     a, out, _ = run(folder, "L1A", [whole, *bad], INSIDE)
     assert a["ok"] and a["share"] == 1 and a["skipped"] == [{"id": q.name, "why": why} for q, why in bad.items()]
     assert all(f"{q.name}: {why}" in out["dataset"].GetMetadata()["LEFT_OUT"] for q, why in bad.items())
@@ -277,11 +307,28 @@ def check_same_whatever_the_machine(folder):
     assert all((one[k] == two[k]).all() for k in one)
 
 
+def check_across_180(folder):
+    """A product whose longitudes jump from 180 to -180 gives, on both sides, the samples it gives elsewhere."""
+    east = 180 - 113.795  # the meridian runs through the middle of the two areas
+    for level, kind in (("L1A", "SCS__1S"), ("L1B", "DGM__1S")):
+        name = NAME.format(kind, 15, 15, 1)
+        here, there = product(Path(folder) / "here", name), product(Path(folder) / "there", name, east=east)
+        for west, moved in ((113.79, 180 - .005), (113.795, -180)):
+            ref = run(folder, level, [here], rectangle(west, 1.208, west + .005, 1.222))[1]["abs"]
+            a, out, _ = run(folder, level, [there], rectangle(moved, 1.208, moved + .005, 1.222))
+            same = [(v == ref[k]).mean() for k, v in out["abs"].items()]
+            print(level, moved, a["share"], same)
+            assert a["share"] == 1 and min(same) > .999
+            ring = re.findall(r"(\S+) [^ ,()]+[,)]", a["products"][0]["outline"].split("((")[1])
+            assert ring and all(abs(float(x.lstrip("(")) - moved) < 1 for x in ring)
+
+
 def check_large_values(folder):
     """Values far too large are delivered as they are, and the answer gives their typical size."""
     p = product(folder, NAME.format("SCS__1S", 15, 15, 1), scale=1e6)
     a, out, _ = run(folder, "L1A", [p], INSIDE)
-    assert a["products"][0]["typical"] > 1e8 and out["abs"]["HH"].max() > 1e8
+    usual = run(folder, "L1A", [product(folder, NAME.format("SCS__1S", 18, 18, 1))], INSIDE)[1]["abs"]
+    assert a["products"][0]["typical"] > 1e8 and all((v == usual[k] * 1e6).all() for k, v in out["abs"].items())
 
 
 def check_nothing_there(folder):
@@ -297,16 +344,13 @@ def check_full_disk(folder):
     run(folder, "L1A", [p], INSIDE)
     size = Path(folder, "abs.tiff").stat().st_size
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)  # a write beyond the limit fails, and does not end this process
-    for part in (.6, .95):
+    for part in (.6, .95, .999):
         resource.setrlimit(resource.RLIMIT_FSIZE, (int(size * part), resource.RLIM_INFINITY))
         a = run(folder, "L1A", [p], INSIDE)[0]
         resource.setrlimit(resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
         print(part, a)
         assert a["ok"] is False and a["error"].startswith("GDAL could not write the files (")
         assert a["error"].endswith("). Is the disk full?")
-
-
-CHECKS = [n.removeprefix("check_") for n in list(globals()) if n.startswith("check_")]
 
 
 if __name__ == "__main__":

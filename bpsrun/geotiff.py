@@ -27,7 +27,9 @@ from osgeo import gdal, ogr, osr
 NODATA = -9999.0  # BPS's own
 POLARIZATIONS = ("HH", "HV", "VH", "XX", "VV")  # XX: the mean of HV and VH, in L1C of 3 polarizations
 BLOCK = 4096  # pixels: a multiple of the file's 512 pixel tiles, so each tile is compressed once
-EDGE = 8  # BPS's L1C images fade to zero over their outermost 5 samples
+# Lines and samples left out at the borders of L1C data: BPS fades it to zero over 5 of each, and on real products the
+# border also slants, by up to 7 lines and 3 samples.
+EDGE = 16, 8
 CONTENT = {"abs": ("absolute values", "square root of beta nought (linear)"), "phase": ("phase", "radians")}
 gdal.UseExceptions()
 SRS = osr.SpatialReference()
@@ -35,36 +37,40 @@ SRS.ImportFromEPSG(4326)
 SRS.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
 
 
-def read(path: str) -> dict:
+def read(path: str, middle: float) -> dict:
     """What a SCS, DGM or STA product says about its image, and its latitude and longitude tables with the image lines
-    ("row") and columns ("col") of their nodes. Raises when it cannot be placed on the map."""
+    ("row") and columns ("col") of their nodes, longitudes within 180 degrees of middle. Raises when it cannot be placed
+    on the map."""
     p = Path(path)
     folder = p / ("annotation_coregistered" if "_STA__1S_" in p.name else "annotation")
 
-    def part(pattern, what):
+    def find(pattern, what):
         found = next(folder.glob(pattern), None)
         if found is None:
             raise ValueError(f"it has no {what}")
         return found
 
-    xml = part("*_annot.xml", "annotation").read_text(encoding="utf-8")
+    xml = find("*_annot.xml", "annotation").read_text(encoding="utf-8")
     head, image = xml[:xml.index("<sarImage")], xml[xml.index("<sarImage"):xml.index("</sarImage>")]
 
     def tag(name, text=image):
         return re.search(rf"<{name}[^>]*>([^<]*)</{name}>", text)[1].strip()
 
-    def seconds(late, early):
-        return (datetime.fromisoformat(late.rstrip("Z")) - datetime.fromisoformat(early.rstrip("Z"))).total_seconds()
-
-    with netCDF4.Dataset(part("*_lut.nc", "latitude and longitude tables")) as d:
+    with netCDF4.Dataset(find("*_lut.nc", "latitude and longitude tables")) as d:
         azimuth, slant = (np.asarray(d[n][:], float) for n in d["geometry/latitude"].dimensions)
         lat, lon = (np.ma.filled(d[f"geometry/{k}"][:].astype(float), np.nan) for k in ("latitude", "longitude"))
-        late = seconds(d.referenceAzimuthTime, tag("firstLineAzimuthTime"))
-        row = (late + azimuth) / float(tag("azimuthTimeInterval"))
+        times = d.referenceAzimuthTime, tag("firstLineAzimuthTime")
+        reference, first = (datetime.fromisoformat(t.rstrip("Z")) for t in times)
+        row = ((reference - first).total_seconds() + azimuth) / float(tag("azimuthTimeInterval"))
     empty = ~np.isfinite(lat) | ~np.isfinite(lon) | (lat == NODATA) | (lon == NODATA)
     if empty.all():
         raise ValueError("its latitude and longitude tables are empty")
     lat[empty] = lon[empty] = np.nan
+
+    def wrap(x):  # BPS writes -180 to 180: without this a table that crosses the meridian jumps, and GDAL leaves holes
+        return x - 360 * np.round((x - middle) / 360)
+
+    lon = wrap(lon)
     lines, samples = int(tag("numberOfLines")), int(tag("numberOfSamples"))
     if tag("projection").startswith("Ground"):  # L1B: tables in slant range, so a node per ground range column
         col = np.arange(samples, dtype=float)
@@ -76,10 +82,10 @@ def read(path: str) -> dict:
     else:
         col = (slant - float(tag("firstSampleSlantRangeTime"))) / float(tag("rangeTimeInterval"))
     for axis in (row, col):
-        if np.abs(np.diff(axis) - (axis[-1] - axis[0]) / (axis.size - 1)).max() > 0.01:
+        if np.abs(axis - np.linspace(axis[0], axis[-1], axis.size)).max() > 0.01:
             raise ValueError("the nodes of its latitude and longitude tables are not evenly spaced")
     corner = [float(v) for v in tag("footprint").split()]
-    ring = [f"{x} {y}" for y, x in zip(corner[::2], corner[1::2])]
+    ring = [f"{wrap(x)} {y}" for y, x in zip(corner[::2], corner[1::2])]
     return {"id": p.name, "lat": lat, "lon": lon, "row": row, "col": col, "lines": lines, "samples": samples,
             "bands": re.findall(r"<polarisation>\s*(\w+)\s*</polarisation>", head),
             "direction": tag("orbitPass", head).lower(), "start": tag("startTime", head),
@@ -128,15 +134,19 @@ def layer(q: dict, kind: str, bands: list[str], window=None) -> str:
 
 
 def look(q: dict) -> None:
-    """q["typical"]: the median of the first band; q["inner"]: the window of its data without the outermost samples."""
-    v = gdal.Open(str(q["files"]["abs"])).ReadAsArray(band_list=[1])
+    """q["typical"]: the median of the first band; q["inner"]: the window of its data inside the edges."""
+    d = gdal.Open(str(q["files"]["abs"]))
+    if (d.RasterXSize, d.RasterYSize, d.RasterCount) != (q["samples"], q["lines"], len(q["bands"])):
+        raise ValueError("its image does not match its annotation")
+    v = d.ReadAsArray(band_list=[1])
     ok = v != NODATA
     q["typical"] = float(np.median(v[ok])) if ok.any() else None
     r, c = np.flatnonzero(ok.any(axis=1)), np.flatnonzero(ok.any(axis=0))
     q["inner"] = None
-    if r.size > 2 * EDGE and c.size > 2 * EDGE:
-        width, height = (int(i[-1] - i[0]) + 1 - 2 * EDGE for i in (c, r))
-        q["inner"] = (int(c[0]) + EDGE, int(r[0]) + EDGE, width, height)
+    lines, samples = EDGE
+    if r.size > 2 * lines and c.size > 2 * samples:
+        width, height = (int(i[-1] - i[0]) + 1 - 2 * edge for i, edge in ((c, samples), (r, lines)))
+        q["inner"] = (int(c[0]) + samples, int(r[0]) + lines, width, height)
 
 
 def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict) -> float:
@@ -150,10 +160,10 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
     whole = area.Area() > 0.9999999 * (g["east"] - g["west"]) * (g["north"] - g["south"])
     if not whole:
         shape = gdal.GetDriverByName("Memory").Create("", 0, 0, 0)
-        part = shape.CreateLayer("area", SRS)
-        f = ogr.Feature(part.GetLayerDefn())
+        cut = shape.CreateLayer("area", SRS)
+        f = ogr.Feature(cut.GetLayerDefn())
         f.SetGeometry(area)
-        part.CreateFeature(f)
+        cut.CreateFeature(f)
     out = gdal.GetDriverByName("GTiff").Create(
         path, w, h, len(bands), gdal.GDT_Float32,
         ["COMPRESS=DEFLATE", "TILED=YES", "BLOCKXSIZE=512", "BLOCKYSIZE=512", "INTERLEAVE=BAND", "BIGTIFF=IF_SAFER",
@@ -175,10 +185,12 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
         # UNIFIED_SRC_NODATA: one product gives all bands of a pixel. SAMPLE_GRID and SAMPLE_STEPS make GDAL look at
         # every pixel to find the part of an image it needs: without them it lost 1,523 pixels of a real area with
         # little memory. No small check notices when they are gone, so they must stay.
-        d = gdal.Warp("", near, format="MEM", geoloc=True, resampleAlg="near", outputBounds=box, width=bw + 1,
-                      height=bh + 1, dstSRS="EPSG:4326", srcNodata=NODATA, dstNodata=NODATA, errorThreshold=0,
-                      warpMemoryLimit=256, outputType=gdal.GDT_Float32,
-                      warpOptions=["UNIFIED_SRC_NODATA=YES", "SAMPLE_GRID=YES", "SAMPLE_STEPS=ALL"])
+        # quiet: a product whose box reaches a block that its swath does not gives warnings, and GDAL stops after 1,000
+        with gdal.quiet_errors():
+            d = gdal.Warp("", near, format="MEM", geoloc=True, resampleAlg="near", outputBounds=box, width=bw + 1,
+                          height=bh + 1, dstSRS="EPSG:4326", srcNodata=NODATA, dstNodata=NODATA, errorThreshold=0,
+                          warpMemoryLimit=256, outputType=gdal.GDT_Float32,
+                          warpOptions=["UNIFIED_SRC_NODATA=YES", "SAMPLE_GRID=YES", "SAMPLE_STEPS=ALL"])
         return x, y, d.ReadAsArray(0, 0, bw, bh).reshape(len(bands), bh, bw)
 
     data = inside = 0
@@ -191,7 +203,7 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
                     m = gdal.GetDriverByName("MEM").Create("", v.shape[2], v.shape[1], 1, gdal.GDT_Byte)
                     m.SetProjection(SRS.ExportToWkt())
                     m.SetGeoTransform((g["west"] + x * dx, dx, 0, g["north"] - y * dy, 0, -dy))
-                    gdal.RasterizeLayer(m, [1], part, burn_values=[1])
+                    gdal.RasterizeLayer(m, [1], cut, burn_values=[1])
                     keep = m.ReadAsArray() == 1
                     v[:, ~keep] = NODATA
                 inside += int(keep.sum())
@@ -207,11 +219,11 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
     out.FlushCache()
     gdal.SetConfigOption("GDAL_NUM_THREADS", str(req["threads"]))
     out.BuildOverviews("NEAREST", [n for n in (2, 4, 8, 16, 32) if max(w, h) // n >= 128])
-    out.Close()
+    del out  # not out.Close(): when that fails on a full disk, the dataset is freed twice and the process dies
     d = gdal.Open(path)  # when the disk is full GDAL can lose the last bytes without an error: read everything back
     for band in map(d.GetRasterBand, range(1, len(bands) + 1)):
-        for part in (band, *map(band.GetOverview, range(band.GetOverviewCount()))):
-            part.Checksum()
+        for picture in (band, *map(band.GetOverview, range(band.GetOverviewCount()))):
+            picture.Checksum()
     return share
 
 
@@ -219,7 +231,7 @@ def make(req: dict) -> dict:
     products, skipped = [], []
     for p in req["products"]:
         try:
-            q = read(p["path"]) | {"made_by": p["made_by"]}
+            q = read(p["path"], (req["grid"]["west"] + req["grid"]["east"]) / 2) | {"made_by": p["made_by"]}
             missing = [k for k in req["files"] if q["files"][k] is None]
             if missing:
                 raise ValueError(f"it has no {' and no '.join(missing)} image")
