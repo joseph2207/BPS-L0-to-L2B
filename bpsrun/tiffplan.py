@@ -160,25 +160,24 @@ def _stacks(records: list[dict], baseline: str, limits: tuple[int, int], km: flo
     return _one_acquisition_per_pass(out)
 
 
-def _l0_frames(raw, cycle: int, l1a: list[dict]) -> dict:
-    """ESA's L1A frames that this L0 slice makes: frame -> footprint, of the date nearest to cycle. Only a frame that
-    lies there almost whole: of its neighbours the slice holds up to 83%, and BPS drops them."""
-    out, wide = {}, raw.buffer(0.05)  # another date's frame may lie some km to the side
-    for r in sorted(l1a, key=lambda r: -abs(r["cycle"] - cycle)):
-        fp = shape(r["item"]["geometry"])  # as the catalogue has it: split at the 180th meridian, one frame's area
-        if fp.intersection(wide).area >= .9 * fp.area:
-            out[r["frame"]] = r["full"]
-    return out
-
-
-def _l0_ground(raw, direction: str, cycle: int, l1a: list[dict]) -> dict:
-    """ground: where BPS will give data from this L0 slice, which is ESA's L1A frames that it makes and, where ESA has
-    no L1A, the L0 footprint without its too wide sides. guess: the latter part. Biomass looks left: far is west when
-    ascending."""
-    known = [narrow(fp, KM["L1A"], KM["L1A"]) for fp in _l0_frames(raw, cycle, l1a).values()]
-    guess = narrow(raw, *((FAR_KM, NEAR_KM) if direction == "ascending" else (NEAR_KM, FAR_KM)))
-    guess = guess.difference(unary_union([r["full"] for r in l1a if r["full"].intersects(raw)]))
-    return {"ground": unary_union([guess, *known]), "guess": guess}
+def _l0_ground(u: dict, l1a: list[dict]) -> dict:
+    """What BPS gives from the L0 slice u. frames: number -> footprint, of the date nearest to u's, of ESA's L1A frames
+    that u makes (slice n makes frames 5n - 4 to 5n) and holds at least half of. guess: where no L1A of this flight
+    touches the slice, its footprint without its too wide sides (Biomass looks left: far is west when ascending).
+    ground: both."""
+    frames = {}
+    for r in sorted(l1a, key=lambda r: -abs(r["cycle"] - u["date"])):
+        if (r["swath"], r["mc"], r["track"], (r["frame"] + 4) // 5) == (u["swath"], u["mc"], u["track"], u["frame"]):
+            fp = shape(r["item"]["geometry"])  # as the catalogue has it: split at the 180th meridian, one frame's area
+            if fp.intersection(u["full"]).area >= 0.5 * fp.area:
+                frames[r["frame"]] = r["full"]
+    seen = [r["full"] for r in l1a
+            if (r["swath"], r["mc"], r["direction"]) == (u["swath"], u["mc"], u["direction"])
+            and r["full"].intersects(u["full"])]
+    sides = (FAR_KM, NEAR_KM) if u["direction"] == "ascending" else (NEAR_KM, FAR_KM)
+    guess = narrow(u["full"], *sides).difference(unary_union(seen))
+    known = [narrow(fp, KM["L1A"], KM["L1A"]) for fp in frames.values()]
+    return {"frames": frames, "guess": guess, "ground": unary_union([guess, *known])}
 
 
 def decide(cfg, search=catalogue.search) -> dict:
@@ -207,12 +206,8 @@ def decide(cfg, search=catalogue.search) -> dict:
             return best | {"shares": shares, "dropped_ids": sorted(dropped)}
         above += units
     l1a = _records(cfg, "L1A", search, dropped, margin=0.5)
-
-    def of(pid):
-        return [r for r in l1a if r["pass"] == pid]
-
     if best["units"]:  # L0: a look at the footprints first, because find_passes asks the catalogue about 100 times
-        look = [r | _l0_ground(r["full"], r["direction"], r["cycle"], of(r["pass"]))
+        look = [r | _l0_ground(r, l1a)
                 for r in _records(cfg, "L0", search, set()) if r["cycle"]]  # find_passes reads no orbit drift slice
         if not gains(look):
             return best | {"shares": shares + [("L0", None)], "dropped_ids": sorted(dropped)}
@@ -221,22 +216,23 @@ def decide(cfg, search=catalogue.search) -> dict:
     for pid, ps in found["passes"].items():
         for e in ps["cycles"]:
             fp = _whole(wkt.loads(e["footprint_wkt"]))
-            units.append({"pass": pid, "frame": e["l0_frame"], "date": e["cycle"], "direction": e["direction"],
-                          "start": catalogue._utc(e["raw0s"]["start"]), "acquisition": e["acquisition"], "full": fp,
-                          "dates": [e]} | _l0_ground(fp, e["direction"], e["cycle"], of(pid)))
+            u = {"pass": pid, "swath": ps["swath"], "mc": ps["major"], "track": ps["track"], "frame": e["l0_frame"],
+                 "date": e["cycle"], "direction": e["direction"], "start": catalogue._utc(e["raw0s"]["start"]),
+                 "acquisition": e["acquisition"], "full": fp, "dates": [e]}
+            units.append(u | _l0_ground(u, l1a))
     if out == "L1C":
         (least, most), singles, units = cfg.date_limits, units, []
         # the newest dates of the pass, not of each L0 frame: BPS joins the dates of all its L0 frames in one stack
         newest = {g[0]["pass"]: sorted({u["date"] for u in g})[-most:] for g in _grouped(singles, "pass")}
         for g in _grouped([u for u in singles if u["date"] in newest[u["pass"]]], "pass", "frame"):
             if len(g) >= least and (ground := intersection_all([u["ground"] for u in g])).area:
-                units.append(g[-1] | {"date": 0, "ground": ground,
-                                      "dates": [e for u in g for e in u["dates"]]})
+                units.append(g[-1] | {"date": 0, "ground": ground, "dates": [e for u in g for e in u["dates"]]})
         _one_acquisition_per_pass(units)
     chosen = choose(units, aoi)
-    # where two slices of a pass and date both guess, the footprints do not tell which of them gives the frame: both
+    # where a slice and the one flown just before or after it (117 s long, 95 s apart) guess the same ground, the
+    # footprints do not tell which of them gives the frame: both
     chosen = sorted(chosen + [u for u in units if u not in chosen and any(
-        (u["pass"], u["date"]) == (c["pass"], c["date"])
+        abs((u["start"] - c["start"]).total_seconds()) < 120
         and u["guess"].intersection(c["guess"]).intersection(aoi).area >= ADDS * aoi.area for c in chosen)],
         key=itemgetter("start"))
     shares.append(("L0", share(chosen, aoi)))

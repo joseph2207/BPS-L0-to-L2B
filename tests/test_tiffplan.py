@@ -194,10 +194,10 @@ def test_nothing_over_the_area():
 # --- the records of a level
 
 def esa(ptype="SCS__1S", cycle=1, frame=5, baseline="02", geometry=box(-1, -1, 2, 2), bps="4.5.0",
-        direction="ascending", datatake=None, day=None, **kw):
+        direction="ascending", datatake=None, day=None, swath="S1", **kw):
     t = DAY1 + timedelta(days=3 * (cycle - 1) if day is None else day)
     a, b = (x.strftime("%Y%m%dT%H%M%S") for x in (t, t + timedelta(seconds=21)))
-    return item(level_id("S1", ptype, a, b, cycle=cycle, frame=frame, baseline=baseline, **kw), mapping(geometry),
+    return item(level_id(swath, ptype, a, b, cycle=cycle, frame=frame, baseline=baseline, **kw), mapping(geometry),
                 direction=direction, datatake=datatake or f"take {kw.get('mc')} {cycle}", bps=bps)
 
 
@@ -333,7 +333,7 @@ def test_a_footprint_split_at_the_180th_meridian_is_made_whole():
 
 # --- which level
 
-def raw(cycle=1, geometry=box(-1, -1, 2, 2), frame=2, direction="ascending", after=0, **kw):
+def raw(cycle=1, geometry=box(-1, -1, 2, 2), frame=1, direction="ascending", after=0, **kw):
     t = DAY1 + timedelta(days=3 * (cycle - 1), seconds=after - 40)
     a, b = (x.strftime("%Y%m%dT%H%M%S") for x in (t, t + timedelta(seconds=117)))
     return item(level_id("S1", "RAW__0S", a, b, cycle=cycle, frame=frame, baseline="02", **kw), mapping(geometry),
@@ -391,7 +391,7 @@ def test_dates_that_make_no_stack_do_not_hide_the_level_below():
     l1c += [esa("STA__1S", c, 6, geometry=east) for c in (1, 2)]
 
     def l1a(dates):
-        frames = (5, box(-1, -1, .6, 2)), (6, box(.4, -1, 2, 2))  # they overlap, so that narrowing leaves no gap
+        frames = (4, box(-1, -1, .6, 2)), (5, box(.4, -1, 2, 2))  # they overlap, so that narrowing leaves no gap
         return [esa(cycle=c, frame=f, geometry=g) for c in range(1, dates + 1) for f, g in frames]
 
     d = decide(tiff_cfg(AOI, "L1C"), catalogue_of(l1c + l1a(3)).search)
@@ -464,36 +464,61 @@ def test_the_l1a_date_nearest_to_the_l0_date_stands_for_a_frame():
         assert abs(d["share"] - (width - 6 / 111.32)) < .001
 
 
-def test_a_frame_counts_for_a_slice_from_90_percent_of_it():
-    aoi = box(.4, 3.1, .6, 3.3)
-    for south, share_ in ((2.8, 0), (2.7, 1)):  # 85% and 95% of the frame lie in the slice and its margin
+def test_a_frame_counts_for_its_own_slice_from_half_of_it():
+    aoi = box(.4, 3.2, .6, 3.3)
+    for south, share_ in ((3.15, 0), (3.05, 1)):  # 45% and 55% of the frame lie in the slice
         cat = catalogue_of([raw(geometry=box(-1, 0, 2, 3.6)), esa(geometry=box(-1, south, 2, south + 1))])
         assert decide(tiff_cfg(aoi, "L1A", force_l0=True), cat.search)["share"] == share_
+    # a partial frame that lies whole in two slices counts for its own only
+    slices = [raw(geometry=box(-1, 0, 2, 3.6)), raw(geometry=box(-1, 2.4, 2, 6), frame=2, after=95)]
+    partial = esa(frame=5, geometry=box(-1, 2.45, 2, 3.5))
+    d = decide(tiff_cfg(box(.4, 2.9, .6, 3.1), "L1A", force_l0=True), catalogue_of([*slices, partial]).search)
+    assert [(u["frame"], list(u["frames"])) for u in d["units"]] == [(1, [5])]
 
 
-def test_a_frame_of_another_date_that_drifted_sideways_still_counts():
-    # 7 km past the slice: 88% of the frame lies in it, all but 3% with the 0.05 degrees of margin
-    seen = esa(cycle=2, geometry=box(.47, -1, 1.07, 2))
-    cat = catalogue_of([raw(geometry=box(0, -1, 1, 2)), seen])
-    # this strip is beyond the cut L0 footprint: only the frame shows that there is data
-    assert decide(tiff_cfg(box(.96, 0, 1, 1), "L1A", force_l0=True), cat.search)["share"] == 1
+def test_only_frames_of_the_same_flight_take_from_the_guess():
+    def share_with(**frame):
+        cat = catalogue_of([raw(geometry=box(-1, -1, 2, 2)), esa(**frame)])
+        d = decide(tiff_cfg(AOI, "L1A", force_l0=True), cat.search)
+        return d["share"], [list(u["frames"]) for u in d["units"]]
+
+    assert share_with() == (1, [[5]])
+    assert share_with(track=31) == (0, [])  # another track of this flight: not this slice's frame, and no guess there
+    for other in ({"swath": "S2"}, {"mc": 6}, {"direction": "descending", "track": 31}):  # another flight
+        assert share_with(**other) == (1, [[]])
+
+
+def test_only_slices_flown_one_after_the_other_are_both_used():
+    for after, frames in ((95, [1, 2]), (190, [2])):
+        slices = [raw(geometry=box(-1, 0, 2, 3.6)), raw(geometry=box(-1, 2.4, 2, 6), frame=2, after=after)]
+        d = decide(tiff_cfg(box(.4, 2.7, .6, 2.9), "L1A"), catalogue_of(slices).search)
+        assert [u["frame"] for u in d["units"]] == frames
 
 
 @pytest.mark.parametrize("out, dates", [("L1A", (1,)), ("L1C", (1, 2, 3))])
-def test_each_frame_comes_from_the_slice_that_holds_it(out, dates):
-    # two slices that overlap, and frames of one degree: the first makes those up to 3 degrees, the second the others
-    slices = [raw(c, box(-1, y0, 2, y1), frame, after=after)
-              for c in dates for frame, y0, y1, after in ((1, 0, 3.6, 0), (2, 2.4, 6, 95))]
-    frames = [esa(cycle=c, frame=y, geometry=box(-1, y, 2, y + 1)) for c in dates for y in (1, 2, 3, 4)]
+@pytest.mark.parametrize("first, second, track, numbers", [(1, 2, 30, (4, 5, 6, 7)), (62, 1, 31, (309, 310, 1, 2))])
+def test_each_frame_comes_from_the_slice_that_holds_it(out, dates, first, second, track, numbers):
+    # two slices that overlap, within a track or where it changes, and frames of one degree: the first slice makes
+    # those up to 3 degrees, the second the others
+    parts = (first, 30, 0, 3.6, 0), (second, track, 2.4, 6, 95)
+    slices = [raw(c, box(-1, y0, 2, y1), frame, after=after, track=t)
+              for c in dates for frame, t, y0, y1, after in parts]
+    frames = [esa(cycle=c, frame=n, geometry=box(-1, y, 2, y + 1), track=30 if y < 3 else track)
+              for c in dates for y, n in enumerate(numbers, 1)]
 
     def used(items, y):
         d = decide(tiff_cfg(box(.4, y, .6, y + .2), out, force_l0=True), catalogue_of(items).search)
-        return sorted(u["frame"] for u in d["units"])
+        return [u["frame"] for u in d["units"]], [sorted(u["frames"]) for u in d["units"]]
 
-    assert [used(slices + frames, y) for y in (2.7, 3.1)] == [[1], [2]]  # ESA's L1A shows which
-    both = [esa(cycle=c, frame=9, geometry=box(-1, 2.45, 2, 3.5)) for c in dates]  # both slices hold this one whole
-    assert used(slices + both, 2.9) == [2]  # its ground is not guessed: the newer slice is enough
-    assert [used(slices, y) for y in (2.7, 3.1, 1)] == [[1, 2], [1, 2], [1]]  # it does not: both where both may
+    # ESA's L1A shows which (frames further than half a degree from the area are not searched for)
+    assert used(slices + frames, 2.7) == ([first], [[numbers[1]]])
+    assert used(slices + frames, 3.1) == ([second], [[numbers[2]]])
+    # frames that overlap, as real ones do: ground that both slices show needs no second one
+    overlapping = [esa(cycle=c, frame=n, geometry=box(-1, y, 2, y + 1.25), track=30 if y < 3 else track)
+                   for c in dates for y, n in enumerate(numbers, 1)]
+    assert used(slices + overlapping, 3.02)[0] == [second]
+    # it does not: both where both may, the older one first
+    assert [used(slices, y)[0] for y in (2.7, 3.1, 1)] == [[first, second], [first, second], [first]]
 
 
 def test_the_newest_l0_date_needs_its_aux_files():
@@ -502,7 +527,7 @@ def test_the_newest_l0_date_needs_its_aux_files():
     cat.items["BiomassAux"] = [i for i in cat.items["BiomassAux"] if f"AUX_TEC____{late}" not in i["id"]]
     d = decide(tiff_cfg(AOI, "L1A"), cat.search)
     assert [u["date"] for u in d["units"]] == [1]
-    assert d["found"]["left_out"] == [{"pass": "S1_G01_M05_T030", "l0_frame": 2, "cycle": 2, "reason": "no AUX_TEC"}]
+    assert d["found"]["left_out"] == [{"pass": "S1_G01_M05_T030", "l0_frame": 1, "cycle": 2, "reason": "no AUX_TEC"}]
 
 
 def test_nothing_anywhere():
