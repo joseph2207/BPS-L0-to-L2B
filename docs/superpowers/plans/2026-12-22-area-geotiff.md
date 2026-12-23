@@ -364,13 +364,14 @@ What goes into the keys that the runs read:
 - Stacks from ESA's L1A: `l1a[<stack id>]` as `build_l1c_plan` makes it, with the chosen dates as `products`; `starts`
   has `L1A` and the baseline; `aux_candidates` has AUX_PPS.
 - L0: `passes[<pass id>]` is the pass of `find_passes` with the chosen entries as `cycles` and `known`: frame to the
-  union of its L1A footprints in `decide`'s `l1a`, as `l0plan.known_footprints` gives it. When the known frames over the
-  area leave 0.1% of the area of the guessed ground unfilled (ESA's L1A of a frame can be cut short), those beside the
-  area are left out, and `run_pass` estimates them itself. An entry's `est_runs` is the number of its unit's `frames`
-  that touch the area, plus the frames where BPS puts them (21 s every 19 s, centred in the slice, each widened by 5 s)
-  that touch the unit's `guess` inside the area: with two slices of one flight an upper estimate. For L1C also `skip` =
-  `{}`, and `starts` of the known frames over the area that the chosen slices make: `L0`, with why `force_l0` or
-  `stacks from ESA's L1A do not cover the area`. `aux_candidates` has AUX_INS and AUX_PP1, and AUX_PPS for L1C.
+  union of its L1A footprints in `decide`'s `l1a`, as `l0plan.known_footprints` gives it, but without a frame beside the
+  area that ESA has cut short on every date (under 19 s: `run_pass` then estimates it itself). An entry's `est_runs` is
+  the number of its unit's `frames` that touch the area, plus the frames where BPS puts them that touch the unit's
+  `guess` inside the area: 21 s every 19 s, centred in a slice of 112 s and more, each widened by 5 s, and the equal
+  parts of `estimate_frames` in a shorter one (cut by the start or end of a flight, where frames reach to its end). With
+  two slices of one flight that is an upper estimate. For L1C also `skip` = `{}`, and `starts` of the known frames over
+  the area that the chosen slices make: `L0`, with why `force_l0` or `stacks from ESA's L1A do not cover the area`.
+  `aux_candidates` has AUX_INS and AUX_PP1, and AUX_PPS for L1C.
 - `left_out` has the L0 dates without their AUX files whenever `find_passes` ran, also when ESA's level is kept;
   `warnings` only what `find_passes` says about the chosen slices and about the area.
 
