@@ -353,12 +353,24 @@ def check_large_values(folder):
 
 
 def check_gdal_error(folder):
-    """An error from which GDAL goes on, leaving holes, is the answer: here it cannot write its temporary files."""
+    """An error from which GDAL goes on, leaving holes, is the answer: here it cannot write its temporary files, then it
+    lacks memory, which it says in a warning."""
     p = product(folder, NAME.format("SCS__1S", 15, 15, 1))
     gdal.SetConfigOption("CPL_TMPDIR", "/proc")
     a = run(folder, "L1A", [p], INSIDE)[0]
     print(a)
     assert a["ok"] is False and a["error"].startswith("GDAL could not write the files (") and "/proc/" in a["error"]
+    gdal.SetConfigOption("CPL_TMPDIR", "/vsimem")
+    warp = gdal.Warp
+
+    def short_of_memory(*args, **kwargs):
+        gdal.Error(gdal.CE_Warning, gdal.CPLE_OutOfMemory, "cannot allocate 9 bytes")
+        return warp(*args, **kwargs)
+
+    gdal.Warp = short_of_memory
+    a = run(folder, "L1A", [p], INSIDE)[0]
+    print(a)
+    assert a["ok"] is False and "(cannot allocate 9 bytes)" in a["error"]
 
 
 def check_nothing_there(folder):
@@ -380,7 +392,7 @@ def check_full_disk(folder):
         resource.setrlimit(resource.RLIMIT_FSIZE, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
         print(part, a)
         assert a["ok"] is False and a["error"].startswith("GDAL could not write the files (")
-        assert a["error"].endswith("). Is the disk full?")
+        assert a["error"].endswith("). Is the disk or the memory full?")
 
 
 if __name__ == "__main__":

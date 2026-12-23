@@ -205,14 +205,14 @@ What the code must do beyond the spec's 5.5:
   product that crosses the 180th meridian was drawn with holes (found while building), and such an area is run as two.
 - `SAMPLE_GRID=YES` and `SAMPLE_STEPS=ALL` stay, with a comment: the small checks do not notice when they are gone, but
   the real case 1 lost 1,523 pixels.
-- GDAL's temporary files stay in memory (`CPL_TMPDIR=/vsimem`), and an error that it gives inside a warp ends the step.
-  By default it writes them in the working folder: where it could not, as in the image, it went on and left 2 to 13% of
-  the pixels of small areas empty (found by the tests in the image). `overviewLevel="NONE"` keeps it away from the
-  reduced copies in BPS's images.
+- GDAL's temporary files stay in memory (`CPL_TMPDIR=/vsimem`), and an error that it gives inside a warp, or its warning
+  that memory is short, ends the step. By default it writes them in the working folder: where the tests run in the image
+  it could not, went on, and left 2 to 7% of the pixels of their areas empty. `overviewLevel="NONE"` keeps it away from
+  the reduced copies in BPS's images.
 - `tags` are written next to `LEVEL, CONTENT, UNITS, PRODUCTS_TOP_TO_BOTTOM, AREA_WITH_DATA, LEFT_OUT, VALUES`.
 - Each finished file is closed with `del` (GDAL's `Close()` frees the file twice when it fails, and the process dies) and
   read back in full, overviews included (`Band.Checksum()`, 6 seconds for case 1): when the disk is full GDAL loses the
-  last bytes without an error (found while building). An error of GDAL becomes `GDAL could not write the files (<first line of its message>). Is the disk full?`
+  last bytes without an error (found while building). An error of GDAL becomes `GDAL could not write the files (<first line of its message>). Is the disk or the memory full?`
 - The reason why a product is left out is a plain sentence: the text alone of a ValueError, else its type and text. A
   product without tables says `it has no latitude and longitude tables`.
 
@@ -232,7 +232,7 @@ What the code must do beyond the spec's 5.5:
 | `same_whatever_the_machine` | Blocks of 512 with 4 threads give the same pixels as blocks of 4096 with 1 |
 | `across_180` | L1A and L1B whose longitudes jump from 180 to -180: on both sides the same samples as elsewhere, share 1 |
 | `large_values` | Values of 1e6 times the normal come out as they are, and `typical` shows them |
-| `gdal_error` | An error from which GDAL goes on (no folder for its temporary files) is the answer, and no file |
+| `gdal_error` | An error from which GDAL goes on (no folder for its temporary files, then too little memory) is the answer, and no file |
 | `nothing_there` | `No pixel of the area has data.` and no file |
 | `full_disk` | With `RLIMIT_FSIZE` at 60%, 95% and 99.9% of the file's size (SIGXFSZ ignored): not ok, the message above, no file |
 

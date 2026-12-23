@@ -36,7 +36,7 @@ gdal.UseExceptions()
 # Set here, this also wins over a GDAL_NUM_THREADS in the environment.
 gdal.SetConfigOption("GDAL_NUM_THREADS", "1")
 # GDAL needs temporary files to place an image on the map, and writes them in the working folder unless told otherwise.
-# Where it cannot, it goes on and leaves holes (13% of a small area), so they stay in memory.
+# Where it cannot, it goes on and leaves holes, so they stay in memory.
 gdal.SetConfigOption("CPL_TMPDIR", "/vsimem")
 SRS = osr.SpatialReference()
 SRS.ImportFromEPSG(4326)
@@ -193,8 +193,11 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
         # every pixel to find the part of an image it needs: without them it lost 1,523 pixels of a real area with
         # little memory. No small check notices when they are gone, so they must stay. So must overviewLevel: BPS's
         # images carry reduced copies, which GDAL would take for pixels larger than ours, and put in a wrong place.
-        errors = []  # GDAL goes on from some and leaves holes. Its warnings are usual: a box reaches beyond its swath.
-        gdal.PushErrorHandler(lambda kind, number, text: errors.append(text) if kind >= gdal.CE_Failure else None)
+        # GDAL can go on after an error, and when it lacks memory, which it says in a warning, and then it leaves holes.
+        # Its other warnings are usual: the box of a product reaches beyond its swath.
+        errors = []
+        gdal.PushErrorHandler(lambda grade, number, text: errors.append(text)
+                              if grade >= gdal.CE_Failure or number == gdal.CPLE_OutOfMemory else None)
         try:
             d = gdal.Warp("", near, format="MEM", geoloc=True, resampleAlg="near", outputBounds=box, width=bw + 1,
                           height=bh + 1, dstSRS="EPSG:4326", srcNodata=NODATA, dstNodata=NODATA, errorThreshold=0,
@@ -271,7 +274,7 @@ def make(req: dict) -> dict:
             raise
         why = str(e)
         if isinstance(e, RuntimeError):  # GDAL's
-            why = f"GDAL could not write the files ({why.splitlines()[0]}). Is the disk full?"
+            why = f"GDAL could not write the files ({why.splitlines()[0]}). Is the disk or the memory full?"
         return {"ok": False, "error": why, "skipped": skipped}
     return {"ok": True, "share": shares["abs"], "skipped": skipped, "bands": bands,
             "products": [{k: q[k] for k in ("id", "start", "direction", "version", "made_by", "typical", "outline")}

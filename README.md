@@ -485,7 +485,7 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `No previous FD found for any stack` | FD needs finished FD products from the coverage before. Check `global_coverage`. |
 | `The run needs to download X GB, more than max_download_gb=500.` | Choose a smaller area, or raise `max_download_gb`. |
 | `Not enough disk space: X GB needed, Y GB free on the input folder.` | Free space, or move `my-run/` to a bigger disk. |
-| `The disk is full (writing ...).` or `GDAL could not write the files (...). Is the disk full?` | The disk filled up during the run. Free space, or move `my-run/` to a bigger disk, and run the same command again. Finished work is kept. |
+| `The disk is full (writing ...).` or `GDAL could not write the files (...). Is the disk or the memory full?` | The disk filled up during the run. Free space, or move `my-run/` to a bigger disk, and run the same command again. Finished work is kept. If the message says `cannot allocate ... bytes`, it was the memory: raise Docker's memory instead. |
 | `... is a folder, probably created by Docker ...` | You mounted the file, and it did not exist. Delete that folder and mount the whole `my-run` folder. |
 | `Could not download the first ...` or `BPS <version> could not process the first ...` (a stack, or a pass when BPS starts from L0), `so the run stops.` | The first stack or pass is tried alone before the rest, so a version that cannot read the data fails after a few GB, not hundreds. Try another `bps_version`, and see `outDir/run.log`. |
 | `BPS ran out of memory (limit X GB, needs about Y GB); raise Docker's memory.` or `The TIFF step ran out of memory ...` | Raise Docker's memory and run again. Finished work is kept. |

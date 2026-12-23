@@ -17,8 +17,8 @@ TEMPORARY = ("CPL_TMPDIR", "TMPDIR", "TEMP")  # where GDAL looks before it takes
 @pytest.mark.parametrize("check", CHECKS)
 def test_geotiff(check, version, manifest, tmp_path):
     python = Path(manifest["versions"][version]["bin"]) / "python"
-    # As in the image: nothing says where temporary files go, and the working folder cannot be written (/proc: not even
-    # by root). There GDAL left up to 13% of the pixels empty, without a word.
+    # As when the tests run in the image: nothing says where temporary files go, and the working folder cannot be
+    # written (/proc: not even by root). There GDAL left holes, without a word.
     env = versions.bps_env(python.parent.parent, {k: v for k, v in os.environ.items() if k not in TEMPORARY})
     r = subprocess.run([str(python), "-I", str(CHECK), check, str(tmp_path)], capture_output=True, text=True, env=env,
                        cwd="/proc")

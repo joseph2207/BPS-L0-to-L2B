@@ -146,7 +146,7 @@ The files:
 | 20 | GDAL works out which part of an image it needs from 529 points only, and can lose pixels at the edge of a pass: 1,523 of 51 million with little memory. | It looks at every pixel instead (5.5). The file is then the same whatever the memory |
 | 21 | BPS's L1C images fade to zero over 5 samples (about 250 m) and 5 lines on one side, and the border of their data can slant by 3 samples and 7 lines (7 real products). On top of another pass the fade shows as dark lines. | Where passes join, the outermost 8 samples and 16 lines (about 400 m and 110 m) are used only if no other product has data there |
 | 22 | A 7-date stack needs about 49 GB of memory from L1A and 76 GB from L0. Today memory is checked before the plan exists. | With `tiff_only` it is checked after the plan is printed, and only if BPS has to run |
-| 23 | GDAL needs temporary files to place an image. Where it can write none, as in the job's Docker image, it goes on and leaves holes: 2 to 13% of the pixels of small test areas. | They are kept in memory, and any error of GDAL ends the TIFF step with its message |
+| 23 | GDAL needs temporary files to place an image. Where it can write none, it goes on and leaves holes: 2 to 7% of the pixels of the test areas, in the folder where the tests run in the Docker image. The job's own folder can be written. | They are kept in memory, and an error of GDAL, or a lack of memory, ends the TIFF step with its message |
 
 Still to check on MAAP: the BPS runs that this job starts (cases 3, 4 and 5, and a stack of case 7) and their times.
 
