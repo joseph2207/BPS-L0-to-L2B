@@ -24,7 +24,8 @@ pytest; GitHub Actions. Nothing new is installed: no lock or Dockerfile change.
   stacks from L0. `force_l0=true`: L0 only.
 - Numbers: the area is covered from 99.9%; a product is used when it adds 0.1% of the area; a second direction, or a
   lower level, must add more than 1%. Footprints are narrowed by 3 km per side (L1A, L1B, L1A in stacks) and 6 km (ESA's
-  L1C); L0 by 18 km on the far side and 5 km on the near side. A stack has 3 to 7 dates that overlap the newest by 0.7.
+  L1C); L0 by 18 km on the far side and 5 km on the near side. A stack has 3 to 7 dates that overlap one of them by 0.7:
+  the one that most others overlap, the newest of equals.
   Pixels are at most 6 m (L1A, L1C) or 18 m (L1B). Where L1C products join, their outermost 8 samples
   and 16 lines go below.
 - A stack never mixes baselines or BPS versions. Every tie breaks the same way every time.
@@ -299,7 +300,7 @@ The rules, on simple grounds (an area of one degree, units given as `name, day, 
 | `a_date_uses_the_chosen_baseline_else_the_highest_then_the_newest_creation` | Baselines 01, 02, 02 and 03 |
 | `a_stack_needs_three_dates_and_takes_the_newest_seven` | 2, 3 and 8 dates |
 | `a_stack_never_mixes_baselines_or_bps_versions` | The chosen baseline when it has 3 dates, else the most dates |
-| `a_date_that_overlaps_the_newest_too_little_is_left_out` | |
+| `a_date_that_overlaps_the_others_too_little_is_left_out` | Also when it is the newest; dates without common ground make no stack |
 | `orbit_drift_products_are_single_passes_and_never_stacked` | Pass `S1_G01_M05_T030_DR20261203` |
 | `ids_that_are_not_understood_are_listed_and_not_used` | `dropped_ids` |
 | `a_footprint_split_at_the_180th_meridian_is_made_whole` | Share 1 on both sides, for ESA's products and for L0 |
@@ -308,10 +309,13 @@ The rules, on simple grounds (an area of one degree, units given as `name, day, 
 | `dates_that_make_no_stack_do_not_hide_the_level_below` | ESA's L1C with 3 dates over one part and 2 over the other, L1A with 3 over both: `stacks from ESA's L1A` |
 | `l0_is_used_when_nothing_above_makes_a_stack` | L1A with 2 dates, L0 with 3 |
 | `stacks_that_only_look_wider_do_not_replace_esas_l1c` | Same footprints: ESA's L1C stays |
+| `a_product_that_only_grazes_the_area_does_not_hide_another_pass_below` | The area inside the edge of one pass at the level above, a second pass covers it below: the level below |
 | `the_frames_of_a_pass_stay_together_when_their_newest_dates_differ` | Stacks from L1A and from L0 |
 | `a_pass_from_l0_gives_its_newest_seven_dates` | L0 frames with cycles 1 to 7 and 2 to 8: cycles 2 to 8 for both, because BPS joins the dates of all L0 frames of a pass |
 | `two_l0_dates_make_no_stack`, `the_newest_l0_date_needs_its_aux_files`, `nothing_anywhere` | |
-| `the_l0_footprint_is_cut_on_the_far_side_where_esa_has_no_l1a` | Share `1 - 23 km`; with L1A of another date, that footprint without 3 km per side |
+| `the_l0_footprint_is_cut_on_the_far_side_where_esa_has_no_l1a` | Share `1 - 23 km`, ascending and descending; with L1A of another date, that footprint without 3 km per side |
+| `each_frame_comes_from_the_slice_that_holds_it` | Two consecutive slices, small areas on both sides of the border between their frames. With ESA's L1A: only the slice that makes the frame. Without: both, and only one far from the border |
+| `the_search_stays_inside_the_limits_of_the_catalogue`, `products_of_another_phase_or_coverage_are_not_used` | Boxes within 180 and 90 degrees; the filters |
 
 - [ ] **Step 2: Run them and see them fail** (no module `tiffplan`).
 - [ ] **Step 3: Implement** from the trial code. The one algorithm the tests do not fully pin, joining:
@@ -324,7 +328,7 @@ def _join(units, aoi):
     # then drop, oldest first, each unit whose removal keeps the share at COVERED (or, below it, within ADDS)
 ```
 
-- [ ] **Step 4: Run `tests/test_tiffplan.py`.** Expected: 41 pass, in seconds.
+- [ ] **Step 4: Run `tests/test_tiffplan.py`.** Expected: all pass, in seconds.
 - [ ] **Step 5: Commit** ("Choose the products that cover the area, and their level").
 
 ---
@@ -359,9 +363,9 @@ What goes into the keys that the runs read:
   has `L1A` and the baseline; `aux_candidates` has AUX_PPS.
 - L0: `passes[<pass id>]` is the pass of `find_passes` with the chosen entries as `cycles` and `known`: frame to the
   union of its L1A footprints in `decide`'s `l1a`, as `l0plan.known_footprints` gives it. An entry's `est_runs` counts
-  the known frames of its slice over the area, or without any the estimated slices, as `build_l1_plan` does. For L1C also
-  `skip` = `{}`, and `starts` of the known frames: `L0`, with why `force_l0` or `ESA's L1A does not cover the area`.
-  `aux_candidates` has AUX_INS and AUX_PP1, and AUX_PPS for L1C.
+  the known frames of its slice (`tiffplan._l0_frames`) over the area, or without any the estimated slices, as
+  `build_l1_plan` does. For L1C also `skip` = `{}`, and `starts` of the known frames: `L0`, with why `force_l0` or
+  `ESA's L1A does not cover the area`. `aux_candidates` has AUX_INS and AUX_PP1, and AUX_PPS for L1C.
 
 Estimates: `download_gb`, `disk_gb` and `hours` are those of `l1_estimates` or `l1c_estimates`, or for ESA's products the
 sum of their sizes, that sum plus the largest plus 5, and the download at `l0plan.MBPS`. To each is added: `disk_gb` the

@@ -167,7 +167,8 @@ Still to check on MAAP: the BPS runs that this job starts (cases 3, 4 and 5, and
    make, take the ground common to its dates, narrowed by 3 km. For L0, use the footprints of ESA's L1A of the same pass
    (any date) that lie in the raw slice, narrowed by 3 km. Where ESA has none, cut the L0 footprint by 18 km on the far
    side and 5 km on the near side. Far is west for an ascending pass and east for a descending one, since Biomass looks
-   left.
+   left. Raw slices overlap by 22 seconds, and BPS makes a frame from the slice that holds all of it. So a frame of
+   ESA's L1A counts for a slice when 90% of it lies there, and the slice does not count for the ground of the others.
 3. **One pass alone** (case 2): if one acquisition covers the area, take the newest such one, and only the frames that
    touch the area.
 4. **Joined passes** (case 1): otherwise go through the newest date of each pass, newest pass first, and add a product
@@ -176,6 +177,8 @@ Still to check on MAAP: the BPS runs that this job starts (cases 3, 4 and 5, and
 5. **Direction**: step 4 runs on the ascending passes alone and on the descending passes alone. If one of
    them covers the area, it is used (if both do, the one with the newer product). Otherwise the better one is used,
    unless both together cover at least 1% more of the area.
+6. **Slices**: where two raw slices of a chosen pass and date overlap in the area, and ESA has no L1A that shows which
+   of them gives the frame, both are used. BPS still makes each frame once.
 
 The area counts as covered from 99.9%, and a product is added when it brings at least 0.1% of the area. For L1C the
 units are stacks with at least 3 dates, and the date of a stack is its newest one.
@@ -190,9 +193,10 @@ units are stacks with at least 3 dates, and the date of a stack is its newest on
 
 - The first level that covers the area is used alone.
 - A level that does not cover the area is set aside for a lower one if the lower one covers more of the area, and
-  reaches more than 1% of it outside the full footprints of everything the levels above can deliver: every product, or
-  for L1C every stack of at least 3 dates. Every level is looked at until one covers the area. If none does, the best
-  one is used with the rest left empty.
+  reaches more than 1% of it that the levels above cannot deliver. Making the same pass again gives no new ground, so
+  what they have of that pass counts with its full footprint, and what they have of other passes with the narrowed one.
+  For L1C only stacks of at least 3 dates count. Every level is looked at until one covers the area. If none does, the
+  best one is used with the rest left empty.
 - `force_l0=true` uses L0 only.
 - If no level has anything over the area, the job stops with a message, as today. If the chosen level needs BPS and BPS
   cannot run here (memory, DEM or FNF folders), the job stops and says why. It does not fall back to a worse level.
@@ -203,7 +207,8 @@ units are stacks with at least 3 dates, and the date of a stack is its newest on
   without them are listed in the plan as not usable yet. Framing and BPS L1 run as with `desired_output=L1` today.
 - **L1C from L1A**: for each pass and frame chosen, the L1A dates of one major cycle, one baseline and one BPS version
   (the chosen baseline if it has 3 such dates, else the set with the most dates), the newest 7. A date whose footprint
-  overlaps the others by less than 70% is left out. Stacking runs as with `desired_output=L1C` today.
+  overlaps the others by less than 70% is left out, also when it is the newest. Stacking runs as with
+  `desired_output=L1C` today.
 - **L1C from L0**: every date of the pass (3 to 7, the newest 7), BPS L1 for each, then stacking, as today.
 - **ESA's L1C**: only the newest date of each stack is downloaded.
 
