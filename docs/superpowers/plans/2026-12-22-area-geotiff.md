@@ -198,6 +198,8 @@ What the code must do beyond the spec's 5.5:
 - Every product is a virtual raster with every band of the output, the missing ones empty: `HH, HV, VH, XX, VV`.
 - Blocks of 4096 pixels, `threads` at a time, are warped into memory with one row and one column more than needed (Review
   Focus 1) and written in order by the main thread, so that each tile is compressed once.
+- The longitudes of a table are brought within 180 degrees of the area's middle before anything else is done with them: a
+  product that crosses the 180th meridian was drawn with holes (found while building), and such an area is run as two.
 - `SAMPLE_GRID=YES` and `SAMPLE_STEPS=ALL` stay, with a comment: the small checks do not notice when they are gone, but
   the real case 1 lost 1,523 pixels.
 - `tags` are written next to `LEVEL, CONTENT, UNITS, PRODUCTS_TOP_TO_BOTTOM, AREA_WITH_DATA, LEFT_OUT, VALUES`.
@@ -221,6 +223,7 @@ What the code must do beyond the spec's 5.5:
 | `three_polarizations` | `HH, XX, VV` next to four polarizations: five bands, every value in its own band |
 | `empty_nodes` | Nodes without position leave a hole; a table without any, and a product without tables, are left out, with the reason in the answer and in `LEFT_OUT` |
 | `same_whatever_the_machine` | Blocks of 512 with 4 threads give the same pixels as blocks of 4096 with 1 |
+| `across_180` | L1A and L1B whose longitudes jump from 180 to -180: on both sides the same samples as elsewhere, share 1 |
 | `large_values` | Values of 1e6 times the normal come out as they are, and `typical` shows them |
 | `nothing_there` | `No pixel of the area has data.` and no file |
 | `full_disk` | With `RLIMIT_FSIZE` at 60% and at 95% of the file's size (SIGXFSZ ignored): not ok, the message above, no file |
@@ -242,7 +245,7 @@ def test_geotiff(check, version, manifest, tmp_path):
 
 - [ ] **Step 2: Run them without `geotiff.py` and see them fail.**
 - [ ] **Step 3: Implement `bpsrun/geotiff.py`** from the trial code, plus `tags`.
-- [ ] **Step 4: Run `tests/test_geotiff.py`.** Expected: 55 pass, in about a minute.
+- [ ] **Step 4: Run `tests/test_geotiff.py`.** Expected: 60 pass, in about a minute.
 - [ ] **Step 5: Commit** ("Add the step that joins BPS products into GeoTIFFs of the area").
 
 ---
@@ -297,7 +300,7 @@ The rules, on simple grounds (an area of one degree, units given as `name, day, 
 | `a_date_that_overlaps_the_newest_too_little_is_left_out` | |
 | `orbit_drift_products_are_single_passes_and_never_stacked` | Pass `S1_G01_M05_T030_DR20261203` |
 | `ids_that_are_not_understood_are_listed_and_not_used` | `dropped_ids` |
-| `a_footprint_split_at_the_180th_meridian_is_made_whole` | Share 1 on both sides |
+| `a_footprint_split_at_the_180th_meridian_is_made_whole` | Share 1 on both sides, for ESA's products and for L0 |
 | `a_level_below_that_gains_no_ground_is_not_used` | `shares[-1] == ("L0", None)` after 9 searches |
 | `stacks_that_only_look_wider_do_not_replace_esas_l1c` | Same footprints: ESA's L1C stays |
 | `the_frames_of_a_pass_stay_together_when_their_newest_dates_differ` | Stacks from L1A and from L0 |
