@@ -174,7 +174,7 @@ Good to know:
 
 - **Tiles**: your polygon selects 1 degree by 1 degree tiles. Each tile it touches gets a full product, including the part outside your polygon. Tile names look like `S04W049`: the lower-left corner of the tile.
 - **L1 and L1C** cover complete major cycles only, the dates a stack would use. A major cycle counts as complete when the catalogue has all its cycles (7 in TOMOGRAPHIC, 3 in INTERFEROMETRIC), or holds L0 acquired 24 days (TOMOGRAPHIC) or 12 days (INTERFEROMETRIC) after its newest acquisition. Major cycles still being acquired are listed in the plan under `Major cycles still being acquired:` and are not processed.
-- **`tiff_only`** knows no tiles and does not wait for complete major cycles: its files end at your area's borders and show the newest passes.
+- **`tiff_only`** knows no tiles: its files end at your area's borders. It does not wait for complete major cycles, so passes still being acquired are used too (see [Which products are used](#which-products-are-used)).
 - **FD** uses ESA's published FD from the previous coverage. With `global_coverage=1` it is refused.
 - **AGB** works on blocks of 3 by 3 tiles on a fixed world grid, and BPS writes one product for each tile of the block. Tiles outside your polygon are included and marked `"in_aoi": false` in the report.
 - With **TOMOGRAPHIC**, FH is made by the standard FH processor; the tomographic FH product is not available.
@@ -233,10 +233,10 @@ With `tiff_only=true` and `desired_output=L1A`, `L1B` or `L1C` you get GeoTIFF f
 | `L1B` | `DGM__1S`, the detected image in ground range | one: absolute values, because BPS writes no phase in L1B | at most 18 m |
 | `L1C` | `STA__1S`, the newest date of each stack | two: absolute values and phase | at most 6 m |
 
-- **Values** are exactly those that BPS wrote, without any filter, correction or averaging. A pixel holds the BPS sample nearest to its centre. The phase is in radians.
+- **Values** are exactly those that BPS wrote, without any filter, correction or averaging. A pixel holds the BPS sample nearest to its centre. In L1B, up to 3 pixels in 100 hold a neighbour of this sample. The phase is in radians.
 - **Bands**: one per polarisation, in the order `HH`, `HV`, `VH`, `XX`, `VV`. Only some L1C products have `XX`, the mean of HV and VH, in place of these two. When a file joins both kinds, each part of it has only its own bands.
 - **Position**: longitude and latitude (EPSG:4326). It comes from the tables inside the BPS product, which follow the terrain.
-- **Empty pixels** hold the no-data value -9999, also those outside an area that is not a rectangle.
+- **Empty pixels** hold the no-data value -9999, also those outside an area that is not a rectangle. An area of several parts gives files around all parts together. If the parts lie far apart, these files are large and need much disk, so run each part on its own, one after the other.
 - **Tags** in the files name the products from top to bottom, with date, direction and BPS version. QGIS shows them in the properties of the layer, under Information.
 
 The file name, for example `L1A_N0129_E11385_20260813_20261024_ESA_abs.tiff`, holds the `desired_output`, the centre of the area (here 1.29 N, 113.85 E), the oldest and the newest date in the file, who made the products (`ESA`, or your BPS version such as `BPS4.5.0`), and `abs` or `phase`. Two areas with the same centre to 0.01 degrees and the same dates get the same names, so use another `my-run` folder for another area, or the second run overwrites the files of the first one.
@@ -249,18 +249,18 @@ The file name, for example `L1A_N0129_E11385_20260813_20261024_ESA_abs.tiff`, ho
 | `L1B` | ESA's L1B, then raw data, because BPS cannot make L1B from L1A |
 | `L1C` | ESA's L1C, then stacks that BPS makes from ESA's L1A, then stacks that BPS makes from raw data. A stack has 3 to 7 dates |
 
-The first source that covers the whole area is used alone. When ESA's products leave a part empty, BPS makes the whole area from the next source, if that adds more than 1% of the area. When no source covers everything, the job uses the one that covers most and leaves the rest empty. Raw data is needed very rarely, because ESA publishes its L1A soon after the auxiliary files that BPS needs. If BPS must run and there is too little memory or a resource folder is missing, the job says so and stops.
+The first source that covers the whole area is used alone. When ESA's products leave a part empty, BPS makes the whole area from the next source, if that adds more than 1% of the area. When no source covers everything, the job uses the one that covers most and leaves the rest empty. Raw data is needed very rarely, because ESA publishes its L1A soon after the auxiliary files that BPS needs. If BPS must run and there is too little memory or a resource folder is missing, the job says so and stops. It then makes no files, not even of the part that ESA's products cover. To get that part, choose a smaller area that they cover completely.
 
-A pass is one swath on one track in one major cycle, for example `S2_G01_M05_T029`. The job chooses passes like this:
+A pass is one swath on one track in one major cycle, for example `S2_G01_M05_T029`. A name with `_DR` and a date at its end, such as `_DR20260420`, stands for a single date from a period of orbit drift. The job chooses passes like this:
 
-- When a single pass covers the area, the newest one that does is used alone, even if a newer pass covers a part.
-- Otherwise the job joins as many passes as the area needs, each with its newest date. They all have the same direction, ascending or descending, unless both directions together cover at least 1% more of the area.
+- When a single pass covers the area, the newest one that does is used alone, even if a newer pass, or a newer date of the same pass, covers a part. The plan then names the newer one.
+- Otherwise the job joins as many passes as the area needs, each with its newest date. In L1A and L1B, older dates of the passes fill what the newest dates leave empty, below the newer ones. All passes have the same direction, ascending or descending, unless both directions together cover at least 1% more of the area.
 - Where passes overlap, the newest is on top, and all bands of a pixel come from the same product. In L1C the outermost 8 samples and 16 lines of a product, where BPS fades it out, show only where no other product has data.
 
 These settings work differently with `tiff_only`:
 
-- `bps_version` counts only when BPS runs. ESA made its products with BPS 4.2.2 to 4.5.0, and the plan names the version of each one.
-- `baseline` is a preference: where ESA has a date only in other baselines, the highest one is used. A stack never mixes baselines: it takes yours if at least 3 dates have it, else the one with the most dates.
+- `bps_version` counts only when BPS runs. ESA made its products with BPS 4.2.2 to 4.5.0, and the plan names the version of each one. The files go to the folder of your `bps_version` in any case, for example `outDir/v4.5.0/TIFF/`.
+- `baseline` is a preference among ESA's products: where ESA has a date only in other baselines, the highest one is used. A stack never mixes baselines: it takes yours if at least 3 dates have it, else the one with the most dates. Raw data has a baseline of its own, today always 01. So with `baseline=02` a plan from raw data warns `baseline 02 is not in every cycle: baseline 01, which is, is used`. That is normal, and says nothing about the products that BPS makes.
 - `global_coverage` and `mission_phase` are strict: products of another coverage or phase are never used, not even to fill a gap.
 - `force_l0=true` leaves out ESA's products. The job starts from raw data and uses your `bps_version`.
 
@@ -301,7 +301,7 @@ Tick `Create on-the-fly raster instead of writing layer to disk` if you want a v
 
 - **Absolute values** are the square root of beta nought, so the formula above gives beta nought in dB. They are not sigma nought or gamma nought: from geometry alone, the same forest differs by 1.8 dB between 23 and 33 degrees of incidence.
 - **The phase** of a single image looks like noise and does not continue from one pass to the next. The phase differences between the polarisations of one pixel do have a meaning.
-- **L1C files hold one date**, so they have no phase differences between dates. Interferometry and tomography need the whole stacks: use `desired_output=L1C` without `tiff_only`.
+- **L1C files hold one date of each stack**, so they have no phase differences between dates. Interferometry and tomography need the whole stacks: use `desired_output=L1C` without `tiff_only`.
 - **Steep slopes**: where a slope that faces the radar is steeper than the incidence angle (layover), several points on the ground share one sample. Their position is unreliable and some pixels are empty. Nothing is filled in.
 - **Steps in brightness** where two passes meet are normal: the passes differ in date, incidence angle and moisture.
 - **Statistics**: one L1A sample fills about 8 pixels, so statistics over pixels count each sample several times.
@@ -309,10 +309,14 @@ Tick `Create on-the-fly raster instead of writing layer to disk` if you want a v
 
 ### If something fails
 
-- When a product cannot be placed on the map, or BPS fails on a pass after the first one, the files are made from the other products, and that part of the area can stay empty.
+- When a product cannot be placed on the map, or BPS fails on a pass or stack after the first one, the files are made from the other products, and that part of the area can stay empty.
+- When BPS fails on a single date of a stack, in a pass after the first one, the stack is made from the other dates if at least 3 are left. The files then show the newest date that is left, which can be older than the one in the plan.
 - When BPS has run and the files cannot be made, you get the BPS products instead. You also get a single BPS product that cannot be placed on the map, next to the files. On ESA MAAP Processing these are zips in `products`. In a local run they are folders in `L1` or `L1C`.
 
-In all these cases the exit code is 2, and `run_report.json` says what is missing and why.
+In all these cases `run_report.json` says what is missing and why, and the exit code is 2 as long as you get something. It is 1 when you get nothing:
+
+- The run stops, because one of ESA's products for the files cannot be downloaded, or because BPS must run and its first pass or stack fails.
+- No file can be made, and BPS has made no product that you could get instead. For example, ESA's only product is damaged, or has no data in your area.
 
 ## Check before you commit to a long run
 
@@ -394,7 +398,9 @@ my-run/outDir/
 
 Your results are the products in `L1`, `L1C`, `L2B_FH`, `L2B_FD` or `L2B_AGB`, or with `tiff_only=true` the files in `TIFF`. If BPS made products for these files, they stay in `L1` or `L1C`. On ESA MAAP Processing you get the results only: each product as one zip, each GeoTIFF file as it is (see below).
 
-The run is safe to stop and start again. Press Ctrl-C or run `docker stop`: the run stops and says "Stopped. Rerun the same command to continue." Run the same command again and finished work is not redone. Only `tiff_only` draws its files again, and downloads ESA's products again unless `keep_l1c=true`.
+The run is safe to stop and start again. Press Ctrl-C or run `docker stop`: the run stops and says "Stopped. Rerun the same command to continue." Run the same command again: the run goes on, and finished work is not redone. Only a finished `tiff_only` run that you start again draws its files again, and downloads ESA's products again unless `keep_l1c=true`.
+
+Run only one job at a time in a `my-run` folder. Two jobs at once delete each other's unfinished files, so give each its own folder.
 
 With `desired_output=L1C`, L1A downloads go to `my-run/inDir/L1A/<stack id>/`, and the `L1` folder holds only the L1 products of passes that are not finished. With `tiff_only=true`, ESA's products go to `my-run/inDir/ESA/`.
 
@@ -419,7 +425,7 @@ With `tiff_only` the report has these keys too:
 | `tiff` | The source of the files (`level`), the share of the area that the products cover according to the catalogue (`share_on_paper`) and in the files (`share_with_data`), and the products in the files from top to bottom (`products`). Each has its pass, date, direction, BPS version, who made it, its outline and a typical value (`typical`, the median of the absolute values of HH). |
 | `made` | Only when BPS has run: its products that are in the files, with their inputs. |
 
-`bps_version` is `null` when ESA made the products.
+When ESA made the products, `bps_version` is `null`, and what concerns BPS is missing, such as `tag`, `bps_fixes` and `aux`.
 
 ### Exit codes
 
@@ -427,7 +433,7 @@ With `tiff_only` the report has these keys too:
 |---|---|
 | 0 | Every tile (or L1 frame and date, or L1C stack) is `done` or `no_data`. With `tiff_only`: the files are made, and nothing failed. Also: `check`, `plan` and `versions` succeeded. |
 | 2 | Some tiles failed, and at least one is `done`. With `tiff_only`: see [If something fails](#if-something-fails). |
-| 1 | Setup, input or plan problem, or every tile with data failed. Also the exit code after writing the template. |
+| 1 | Setup, input or plan problem, or every tile with data failed. With `tiff_only`: nothing could be delivered (see [If something fails](#if-something-fails)). Also the exit code after writing the template. |
 | 130 | You stopped the run (Ctrl-C or `docker stop`). |
 
 ## BPS fixes in this image
@@ -442,7 +448,7 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 |---|---|
 | `Missing required key 'aoi' in the input file.` | Fill in all the required keys. The message names the missing one. |
 | `bps_version '4.9.9' is not installed. Choose one of: ...` | Use one of the listed versions. |
-| `aoi coordinates are out of range: WKT order is lon lat ...` | You probably swapped latitude and longitude. Write `lon lat`. |
+| `aoi coordinates are out of range: WKT order is lon lat ...` | You probably swapped latitude and longitude. Write `lon lat`. An area across the 180th meridian must be run as two areas, one on each side. |
 | `desired_output=FD needs mission_phase=INTERFEROMETRIC.` or `... needs global_coverage 2 or more` | FD is only for INTERFEROMETRIC and coverage 2 or more. |
 | `Stacking <stack or pass> (<n> dates) needs <n> MB of memory, but BPS gets <n> MB here (90% of the container's memory). Give the container at least <n> GB.` | L1C only. Raise Docker's memory to at least that. |
 | `BPS <version> finds no FNF product in ...` | L1C only. Put the unzipped FNF product folder (`BIO_AUX_FNF_<start>_<end>_...`) inside `FNF`. |
@@ -453,10 +459,10 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `desired_output=L1A needs tiff_only=true. ...` (or `L1B`) | Add `tiff_only=true` for GeoTIFF files. For the BPS products use `desired_output=L1`, which makes L1A and L1B together. |
 | `With tiff_only the area cannot lie on both sides of the 180th meridian. Run it as two areas.` | Draw one area on each side and run them one after the other. |
 | `aoi has no surface.` | Your area is only a line or a point. Draw it again. |
-| `No <phase> data for desired_output=... over the area of interest for global_coverage ... (looked at ...).` | `tiff_only` only. Neither ESA's products nor raw data cover your area, or L1C has fewer than 3 dates there. Try another `global_coverage`, phase or area. After `Not usable:` come dates whose raw data lacks a file that BPS needs: try again some days later. |
+| `No <phase> data for desired_output=... over the area of interest for global_coverage ... (looked at ...).` and then `Try another mission_phase ...` or `Not usable: ...` | `tiff_only` only. Neither ESA's products nor raw data cover your area, or L1C has fewer than 3 dates there. Try what the message says, or another area. After `Not usable:` come dates whose raw data lacks a file that BPS needs: try again some days later. |
 | `Could not download ... If ESA has replaced this product, run again with refresh_plan=true.` | `tiff_only` only. Run the same command again: products already on your disk are not downloaded twice. If it stops there again, set `refresh_plan=true`. On ESA MAAP Processing just start a new job, because each job searches the catalogue again. |
 | `It cannot be placed on the map: ...` or `No product can be placed on the map.` | `tiff_only` only. The product is incomplete or damaged, and the message says how. If ESA made it, `force_l0=true` makes it again from raw data. See also [If something fails](#if-something-fails). |
-| `No pixel of the area has data.` or `BPS made no product over the area of interest.` | `tiff_only` only. The images end before your area, although their outlines in the catalogue reach it. Choose a larger area or another `global_coverage`. |
+| `No pixel of the area has data.` or `BPS made no product over the area of interest.` | `tiff_only` only. The images end before your area, although their outlines in the catalogue reach it. Choose a larger area or another `global_coverage`. For L1C the second message also comes when too few dates were left for a stack. `run.log` then says what was left out, and a larger area does not help. |
 | `BPS finished without <swath>_DGM__1S.` | `L1B` with `tiff_only` only. The frame is missing in the file; see its BPS log in `outDir/v<version>/logs/`. |
 | `The files were not finished.` | `tiff_only` only. The run was stopped while it made the files. Run the same command again. |
 | `... holds values far too large (typical absolute value ...). It is delivered as it is.` | A warning, `tiff_only` only. Some of ESA's products of baseline 01 hold values about a million times too large. Use `baseline=02`: ESA has made nearly all of these dates again. |
@@ -467,8 +473,8 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `Folder ... is not writable (Permission denied). On Linux add --user "$(id -u):$(id -g)" ...` | Add the `--user` line (Linux). With podman, add `--user 0:0` instead. If Docker created `my-run` because it did not exist, it belongs to root: delete it, create it yourself, and run again. |
 | `Folder ... is not writable (Read-only file system). Remove :ro from the my-run mount ...` | Only the resources mount ends in `:ro`. Remove `:ro` from the `my-run` line. |
 | `Resource folders not found. Looked in: ...` | Mount `bps-resources` as in the run command, or put `FNF` (for L1C, FH, FD and AGB; and `LCM`, `CAL_AB` for AGB) in `my-run/resources/`. |
-| `DEM folder not found: ... (asked for by AUX_PP1 ...)` | L1, and L1C from L0. Add the DEM to `DEM/<copernicus or srtm>/<version>`, the one AUX_PP1 names. |
-| `GMF folder not found in the resources ...` or `IRI folder not found ...` | L1, and L1C from L0. The chosen AUX_PP1 turns the ionospheric calibration on, so add `GMF` and `IRI` to the resources. |
+| `DEM folder not found: ... (asked for by AUX_PP1 ...)` | L1, and L1A, L1B and L1C from L0. Add the DEM to `DEM/<copernicus or srtm>/<version>`, the one AUX_PP1 names. |
+| `GMF folder not found in the resources ...` or `IRI folder not found ...` | L1, and L1A, L1B and L1C from L0. The chosen AUX_PP1 turns the ionospheric calibration on, so add `GMF` and `IRI` to the resources. |
 | `No CAL_AB product in ...` or `No LCM product in ...` | BPS reads the AUX product folder itself, so put the unzipped `BIO_AUX_CAL_AB_...` folder inside `CAL_AB` and `BIO_AUX_L2_LCM_...` inside `LCM`. If a folder holds several, the run takes the one valid until the latest date. `run.log` names the folders it uses. |
 | `Your MAAP token is invalid or expired (HTTP ...)` | Get a new token at the MAAP portal (they last 90 days) and paste it into the input file. Make sure you pasted all of it. |
 | `MAAP IAM could not be reached. Check your internet connection.` | Check your network, proxy or VPN, and try again. |
@@ -481,7 +487,7 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `Not enough disk space: X GB needed, Y GB free on the input folder.` | Free space, or move `my-run/` to a bigger disk. |
 | `The disk is full (writing ...).` or `GDAL could not write the files (...). Is the disk full?` | The disk filled up during the run. Free space, or move `my-run/` to a bigger disk, and run the same command again. Finished work is kept. |
 | `... is a folder, probably created by Docker ...` | You mounted the file, and it did not exist. Delete that folder and mount the whole `my-run` folder. |
-| `Could not download the first ...` or `BPS <version> could not process the first ...` (a stack or, for L1 and L1C, a pass), `so the run stops.` | The first stack or pass is tried alone before the rest, so a version that cannot read the data fails after a few GB, not hundreds. Try another `bps_version`, and see `outDir/run.log`. |
+| `Could not download the first ...` or `BPS <version> could not process the first ...` (a stack, or a pass when BPS starts from L0), `so the run stops.` | The first stack or pass is tried alone before the rest, so a version that cannot read the data fails after a few GB, not hundreds. Try another `bps_version`, and see `outDir/run.log`. |
 | `BPS ran out of memory (limit X GB, needs about Y GB); raise Docker's memory.` or `The TIFF step ran out of memory ...` | Raise Docker's memory and run again. Finished work is kept. |
 | `BPS reported a failure; see ...` | BPS exited with code 128. The message shows the error lines of the BPS log (the lines marked `[E]`), or its last lines if it has none. The full log is in `outDir/v<version>/logs/`. |
 | `Unexpected error, see outDir/run.log` | Something not planned for. Send the end of `run.log` (it has no token) to the maintainer. |
