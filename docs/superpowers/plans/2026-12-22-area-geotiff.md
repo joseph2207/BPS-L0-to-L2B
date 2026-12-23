@@ -164,8 +164,10 @@ Other files, with their own helpers:
   with `The TIFF step exited with code 3`.
 
 - [ ] **Step 2: Run them and see them fail**, each for its own reason.
-- [ ] **Step 3: Implement the interfaces above.** `buffer(0)` turns a repaired geometry that is not a Polygon or
-  MultiPolygon into its surfaces.
+- [ ] **Step 3: Implement the interfaces above.** With `tiff_only` an invalid area is repaired
+  with `shapely.make_valid(g, method="structure", keep_collapsed=False)`, which keeps surfaces only and counts parts that
+  overlap once. The pass markers of a `tiff_only` L1C run hold its date limits, so that a run with the other limits over
+  the same `outDir` makes the pass again.
 - [ ] **Step 4: Run the test files of the modules, then the whole suite.** Expected: all pass.
 - [ ] **Step 5: Commit** ("Add the tiff_only input and what the planners and runs need for it").
 
@@ -299,6 +301,7 @@ The rules, on simple grounds (an area of one degree, units given as `name, day, 
 | `a_level_below_that_gains_no_ground_is_not_used` | `shares[-1] == ("L0", None)` after 9 searches |
 | `stacks_that_only_look_wider_do_not_replace_esas_l1c` | Same footprints: ESA's L1C stays |
 | `the_frames_of_a_pass_stay_together_when_their_newest_dates_differ` | Stacks from L1A and from L0 |
+| `a_pass_from_l0_gives_its_newest_seven_dates` | L0 frames with cycles 1 to 7 and 2 to 8: cycles 2 to 8 for both, because BPS joins the dates of all L0 frames of a pass |
 | `two_l0_dates_make_no_stack`, `the_newest_l0_date_needs_its_aux_files`, `nothing_anywhere` | |
 | `the_l0_footprint_is_cut_on_the_far_side_where_esa_has_no_l1a` | Share `1 - 23 km`; with L1A of another date, that footprint without 3 km per side |
 
@@ -313,7 +316,7 @@ def _join(units, aoi):
     # then drop, oldest first, each unit whose removal keeps the share at COVERED (or, below it, within ADDS)
 ```
 
-- [ ] **Step 4: Run `tests/test_tiffplan.py`.** Expected: 36 pass, in seconds.
+- [ ] **Step 4: Run `tests/test_tiffplan.py`.** Expected: 37 pass, in seconds.
 - [ ] **Step 5: Commit** ("Choose the products that cover the area, and their level").
 
 ---
