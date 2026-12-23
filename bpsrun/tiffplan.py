@@ -162,11 +162,11 @@ def _stacks(records: list[dict], baseline: str, limits: tuple[int, int], km: flo
 
 def _l0_frames(raw, cycle: int, l1a: list[dict]) -> dict:
     """ESA's L1A frames that this L0 slice makes: frame -> footprint, of the date nearest to cycle. Only a frame that
-    lies there almost whole: of its neighbours the slice holds up to 79%, and BPS drops them."""
-    out = {}
+    lies there almost whole: of its neighbours the slice holds up to 83%, and BPS drops them."""
+    out, wide = {}, raw.buffer(0.05)  # another date's frame may lie some km to the side
     for r in sorted(l1a, key=lambda r: -abs(r["cycle"] - cycle)):
         fp = shape(r["item"]["geometry"])  # as the catalogue has it: split at the 180th meridian, one frame's area
-        if fp.intersection(raw).area >= .9 * fp.area:
+        if fp.intersection(wide).area >= .9 * fp.area:
             out[r["frame"]] = r["full"]
     return out
 

@@ -466,9 +466,17 @@ def test_the_l1a_date_nearest_to_the_l0_date_stands_for_a_frame():
 
 def test_a_frame_counts_for_a_slice_from_90_percent_of_it():
     aoi = box(.4, 3.1, .6, 3.3)
-    for south, share_ in ((2.75, 0), (2.65, 1)):  # 85% and 95% of the frame lie in the slice
+    for south, share_ in ((2.8, 0), (2.7, 1)):  # 85% and 95% of the frame lie in the slice and its margin
         cat = catalogue_of([raw(geometry=box(-1, 0, 2, 3.6)), esa(geometry=box(-1, south, 2, south + 1))])
         assert decide(tiff_cfg(aoi, "L1A", force_l0=True), cat.search)["share"] == share_
+
+
+def test_a_frame_of_another_date_that_drifted_sideways_still_counts():
+    # 7 km past the slice: 88% of the frame lies in it, all but 3% with the 0.05 degrees of margin
+    seen = esa(cycle=2, geometry=box(.47, -1, 1.07, 2))
+    cat = catalogue_of([raw(geometry=box(0, -1, 1, 2)), seen])
+    # this strip is beyond the cut L0 footprint: only the frame shows that there is data
+    assert decide(tiff_cfg(box(.96, 0, 1, 1), "L1A", force_l0=True), cat.search)["share"] == 1
 
 
 @pytest.mark.parametrize("out, dates", [("L1A", (1,)), ("L1C", (1, 2, 3))])
