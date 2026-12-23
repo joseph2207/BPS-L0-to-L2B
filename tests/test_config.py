@@ -162,9 +162,10 @@ def test_tiff_only(tmp_path, out):
     ({"tiff_only": "true", "desired_output": "FD", "force_l0": "true"}, NOT_TIFF),  # before FD's and force_l0's rules
     ({"desired_output": "L1A"}, NEEDS_TIFF.format("L1A")),
     ({"desired_output": "L1B"}, NEEDS_TIFF.format("L1B")),
-    ({"desired_output": "L2A"}, "desired_output must be L1A, L1B, L1, L1C, FH, FD or AGB (L2A comes in the next release)."),
-    ({"force_l0": "true"}, "force_l0 works with desired_output L1A, L1B, L1 or L1C in this release; L2A, FH, FD and AGB "
-                           "from L0 come in the next release."),
+    ({"desired_output": "L2A"},
+     "desired_output must be L1A, L1B, L1, L1C, FH, FD or AGB (L2A comes in the next release)."),
+    ({"force_l0": "true"}, "force_l0 works with desired_output L1A, L1B, L1 or L1C in this release; L2A, FH, FD and "
+                           "AGB from L0 come in the next release."),
     (TIFF | {"aoi": "MULTIPOLYGON(((179 0,180 0,180 1,179 0)),((-180 0,-179 0,-180 1,-180 0)))"},
      "With tiff_only the area cannot lie on both sides of the 180th meridian. Run it as two areas."),
     (TIFF | {"aoi": "POLYGON((0 0, 1 1, 0 0, 0 0))"}, "aoi has no surface.")])
@@ -178,3 +179,10 @@ def test_tiff_only_keeps_the_surfaces_of_a_repaired_area(tmp_path):
     spike = "POLYGON((0 0, 1 0, 1 1, 0 1, 0 0, -1 0, 0 0))"
     cfg, warns = load(tmp_path, **TIFF | {"aoi": spike})
     assert cfg.aoi.geom_type == "Polygon" and cfg.aoi.bounds == (0, 0, 1, 1) and any("repaired" in w for w in warns)
+
+
+@pytest.mark.parametrize("tiff, area", [("true", 7), ("false", 6)])
+def test_the_repair_of_overlapping_parts(tmp_path, tiff, area):
+    squares = "MULTIPOLYGON(((0 0, 2 0, 2 2, 0 2, 0 0)), ((1 1, 3 1, 3 3, 1 3, 1 1)))"
+    cfg, _ = load(tmp_path, **TIFF | {"tiff_only": tiff, "desired_output": "L1C", "aoi": squares})
+    assert cfg.aoi.area == area

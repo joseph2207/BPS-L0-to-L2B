@@ -503,3 +503,9 @@ def test_item_with_a_direction_and_a_drift_id():
     i = item(level_id().replace("_C01_", "_CDR_"), direction="ascending", datatake="42", bps="4.4.4")
     assert i["properties"]["sat:orbit_state"] == "ascending" and i["properties"]["eopf:datatake_id"] == "42"
     assert i["properties"]["processing:software"] == {"BPS": "4.4.4"} and i["properties"]["frame"] == 4
+
+
+def test_a_null_orbit_state_is_an_unknown_direction():
+    l0s = complete(1)
+    l0s[0]["properties"]["sat:orbit_state"] = None
+    assert passes(l0s)["passes"][PID]["cycles"][0]["direction"] == "unknown"

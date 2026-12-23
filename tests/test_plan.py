@@ -242,6 +242,7 @@ def test_plan_sends_l1c_to_l1cplan(tmp_path, monkeypatch):
 
 
 def test_tiff_only_changes_the_hash_only_when_true():
-    assert P.inputs_hash(cfg()) == "522d3c7e43245c8493e8edf39fecaeb3f77a950bbec98191322096238deb19ba"  # as before tiff_only
+    # the hash as before tiff_only, so that saved plans stay
+    assert P.inputs_hash(cfg()) == "522d3c7e43245c8493e8edf39fecaeb3f77a950bbec98191322096238deb19ba"
     c = cfg(desired_output="L1C")
     assert P.inputs_hash(dataclasses.replace(c, tiff_only=True)) != P.inputs_hash(c)

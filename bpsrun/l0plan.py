@@ -198,7 +198,7 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
             entries.append({"raw0s": raw0s, "raw0m": catalogue._product(m["item"], L0),
                             "orb": orb, "att": att, "tec": tec,
                             "l0_frame": r["frame"], "cycle": r["cycle"], "baseline": r["baseline"],
-                            "direction": r["item"]["properties"].get("sat:orbit_state", "unknown"),
+                            "direction": r["item"]["properties"].get("sat:orbit_state") or "unknown",
                             "acquisition": r["item"]["properties"].get("eopf:datatake_id") or f"{pid}_{r['cycle']}",
                             "footprint_wkt": shape(r["item"]["geometry"]).wkt})
         if entries:

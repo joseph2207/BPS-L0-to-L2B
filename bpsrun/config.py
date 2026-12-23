@@ -86,7 +86,7 @@ def _bool(key: str, v: str) -> bool:
     return BOOLS[v.lower()]
 
 
-def _aoi(wkt: str) -> tuple[BaseGeometry, list[str]]:
+def _aoi(wkt: str, tiff_only: bool) -> tuple[BaseGeometry, list[str]]:
     try:
         g = shapely.wkt.loads(wkt)
     except Exception:
@@ -102,7 +102,9 @@ def _aoi(wkt: str) -> tuple[BaseGeometry, list[str]]:
                          "Check that latitude and longitude are not swapped.")
     if g.is_valid:
         return g, []
-    return shapely.make_valid(g), ["aoi was invalid (e.g. self-intersecting) and was repaired."]
+    # tiff_only fills the area: overlapping parts must not become a hole, and lines have no pixels
+    how = {"method": "structure", "keep_collapsed": False} if tiff_only else {}
+    return shapely.make_valid(g, **how), ["aoi was invalid (e.g. self-intersecting) and was repaired."]
 
 
 def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
@@ -121,7 +123,8 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
         if not raw.get(k):
             raise InputError(f"Missing required key '{k}' in the input file.")
 
-    aoi, w = _aoi(raw["aoi"])
+    tiff_only = _bool("tiff_only", raw.get("tiff_only", "false"))
+    aoi, w = _aoi(raw["aoi"], tiff_only)
     warns += w
 
     ver = raw["bps_version"]
@@ -137,12 +140,9 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
     if out not in OUTPUTS:
         raise InputError("desired_output must be L1A, L1B, L1, L1C, FH, FD or AGB (L2A comes "
                          "in the next release).")
-    tiff_only = _bool("tiff_only", raw.get("tiff_only", "false"))
     if tiff_only:
         if out not in TIFF_OUTPUTS:
             raise InputError("tiff_only works with desired_output L1A, L1B or L1C in this release.")
-        if aoi.geom_type not in ("Polygon", "MultiPolygon"):  # a repair can leave lines next to the surfaces
-            aoi = aoi.buffer(0)
         if aoi.is_empty:
             raise InputError("aoi has no surface.")
         if aoi.bounds[2] - aoi.bounds[0] > 180:

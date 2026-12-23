@@ -119,12 +119,13 @@ def _stamp(ctx: Context, inputs: list, **more) -> dict:
 
 def _marker(path: Path, want: dict) -> dict | None:
     """The marker at path if it holds every value of want; a torn, stale or other version's marker counts as absent.
-    So does a pass marker with skipped frames when want skips none."""
+    So does a pass marker with skipped frames or date limits when want has none."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    return m if isinstance(m, dict) and all(m.get(k) == v for k, v in {"skip": None, **want}.items()) else None
+    want = {"skip": None, "dates": None, **want}
+    return m if isinstance(m, dict) and all(m.get(k) == v for k, v in want.items()) else None
 
 
 def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
@@ -135,9 +136,11 @@ def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
     """The pass marker and what it must hold to count (l0plan._done reads its inputs, version and tag)."""
     ps = ctx.plan["passes"][pid]
     skip = {"skip": sorted(ps["skip"])} if ps.get("skip") else {}  # none: delivery 1's marker
+    # tiff_only stacks other frames of an L1C pass; without it: the markers of before
+    dates = {"dates": list(ctx.cfg.date_limits)} if ctx.cfg.tiff_only and ctx.cfg.desired_output == "L1C" else {}
     return (ver_dir(ctx) / "L1" / f".pass_{pid}.complete",
             _stamp(ctx, sorted(l0plan._l0_products(ps.get("all_cycles", ps["cycles"]))),
-                   aux=_aux_ids(ps["cycles"], choices), **skip))
+                   aux=_aux_ids(ps["cycles"], choices), **skip, **dates))
 
 
 def _pass_done(ctx: Context, pid: str, choices: dict) -> dict | None:
