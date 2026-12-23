@@ -32,6 +32,9 @@ BLOCK = 4096  # pixels: a multiple of the file's 512 pixel tiles, so each tile i
 EDGE = 16, 8
 CONTENT = {"abs": ("absolute values", "square root of beta nought (linear)"), "phase": ("phase", "radians")}
 gdal.UseExceptions()
+# Our warps run side by side and must not use GDAL's shared pool of threads: its jobs wait for each other, for ever.
+# Set here, this also wins over a GDAL_NUM_THREADS in the environment.
+gdal.SetConfigOption("GDAL_NUM_THREADS", "1")
 SRS = osr.SpatialReference()
 SRS.ImportFromEPSG(4326)
 SRS.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
@@ -219,8 +222,8 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
         "AREA_WITH_DATA": f"{share:.2%}", "LEFT_OUT": "; ".join(req["left_out"]) or "nothing",
         "VALUES": "nearest BPS sample, no filter or correction"})
     out.FlushCache()
-    gdal.SetConfigOption("GDAL_NUM_THREADS", str(req["threads"]))
-    out.BuildOverviews("NEAREST", [n for n in (2, 4, 8, 16, 32) if max(w, h) // n >= 128])
+    with gdal.config_option("GDAL_NUM_THREADS", str(req["threads"])):  # more for the overviews alone: one caller
+        out.BuildOverviews("NEAREST", [n for n in (2, 4, 8, 16, 32) if max(w, h) // n >= 128])
     del out  # not out.Close(): when that fails on a full disk, the dataset is freed twice and the process dies
     d = gdal.Open(path)  # when the disk is full GDAL can lose the last bytes without an error: read everything back
     for band in map(d.GetRasterBand, range(1, len(bands) + 1)):

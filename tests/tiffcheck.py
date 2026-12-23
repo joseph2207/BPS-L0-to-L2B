@@ -5,6 +5,7 @@ The products hold a crop of a real product's latitude and longitude tables (40 x
 samples say where they are: HH its line, HV its sample, VH line + sample, VV the product's number."""
 import gzip
 import json
+import os
 import re
 import resource
 import shutil
@@ -310,10 +311,21 @@ def check_empty_nodes(folder):
 def check_same_whatever_the_machine(folder):
     """The file does not depend on the blocks, and so neither on the number of processors."""
     ps = [product(folder, NAME.format("STA__1S", d, d, c), c, east) for d, c, east in ((15, 1, 0), (18, 2, .012))]
+    # Warps of several threads that share GDAL's pool of threads can wait for each other for ever (seen on real
+    # products): each must see one thread, in both files, whatever the environment says.
+    os.environ["GDAL_NUM_THREADS"] = "4"
+    seen, warp = [], gdal.Warp
+
+    def noting(*args, **kwargs):
+        seen.append(gdal.GetConfigOption("GDAL_NUM_THREADS"))
+        return warp(*args, **kwargs)
+
+    gdal.Warp = noting  # geotiff calls it through this same module
     one = run(folder, "L1C", ps, AROUND, 15, threads=1)[1]["abs"]
     geotiff.BLOCK = 512
     two = run(folder, "L1C", ps, AROUND, 15, threads=4)[1]["abs"]
     assert all((one[k] == two[k]).all() for k in one)
+    assert seen and set(seen) == {"1"}, sorted(set(seen), key=str)
 
 
 def check_across_180(folder):
