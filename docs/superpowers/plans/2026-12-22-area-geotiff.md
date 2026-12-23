@@ -315,8 +315,8 @@ The rules, on simple grounds (an area of one degree, units given as `name, day, 
 | `a_pass_from_l0_gives_its_newest_seven_dates` | L0 frames with cycles 1 to 7 and 2 to 8: cycles 2 to 8 for both, because BPS joins the dates of all L0 frames of a pass |
 | `two_l0_dates_make_no_stack`, `the_newest_l0_date_needs_its_aux_files`, `nothing_anywhere` | |
 | `the_l0_footprint_is_cut_on_the_far_side_where_esa_has_no_l1a` | Share `1 - 23 km`, ascending and descending; with L1A of another date, that footprint without 3 km per side |
-| `each_frame_comes_from_the_slice_that_holds_it` | Two consecutive slices, small areas on both sides of the border between their frames; within a track, and slice 62 followed by slice 1 of the next track. With ESA's L1A: only the slice that the frame's number names. Without: both, oldest first, and only one far from the border |
-| `a_frame_counts_for_its_own_slice_from_half_of_it` | Just above and just below half of the frame in its slice; a partial frame that lies whole in two slices counts for its own only |
+| `each_frame_comes_from_the_slice_that_holds_it` | Two consecutive slices, small areas on both sides of the border between their frames; within a track, and slice 62 followed by slice 1 of the next track. With ESA's L1A: only the slice that the frame's number names. Without: both, oldest first, also when the first one covers the area alone, and only one far from the border |
+| `a_frame_counts_for_its_own_slice_from_a_third_of_it` | Just above and just below a third of the frame in its slice; a partial frame that lies whole in two slices counts for its own only |
 | `the_search_stays_inside_the_limits_of_the_catalogue`, `products_of_another_phase_or_coverage_are_not_used` | Boxes within 180 and 90 degrees; the filters |
 
 - [ ] **Step 2: Run them and see them fail** (no module `tiffplan`).

@@ -128,7 +128,7 @@ The files:
 
 | # | What was found | What the design does |
 | --- | --- | --- |
-| 12 | L0 footprints in the catalogue are 10 to 18 km too wide on the far side of the swath, and up to 5 km on the near side. S1 and S2 of the case 1 area cover 99.999% on paper and 92% in reality. Their sides are straight while the pass curves: from 55 degrees of latitude part of the swath lies outside them, up to 46% of a frame at 65 degrees. | L0 is judged on ESA's L1A footprints of the same pass, or on a trimmed L0 footprint (5.2). Where ESA has no L1A of a pass beyond 55 degrees, part of a file made from L0 can stay empty |
+| 12 | L0 footprints in the catalogue are 10 to 18 km too wide on the far side of the swath, and up to 5 km on the near side. S1 and S2 of the case 1 area cover 99.999% on paper and 92% in reality. Their sides are straight while the pass curves: from 55 degrees of latitude part of the swath lies outside them, up to 54% of a frame at 70 degrees. | L0 is judged on ESA's L1A footprints of the same pass, or on a trimmed L0 footprint (5.2). Where ESA has no L1A of a pass beyond 55 degrees, part of a file made from L0 can stay empty |
 | 13 | Swaths drift by 0.9 km per date, 5 to 6 km over 7 dates. The L1C footprint in the catalogue is the one of the reference date, but L1C has data only where all dates do. In 25 real products the data of L1A and L1B end within 2.4 km of the catalogue footprint (3.2 km in the Himalaya), those of L1C up to 4.7 km inside it. | Footprints are narrowed before the choice (5.2), and the real share is counted on the pixels |
 | 14 | A simple "newest first" choice keeps products that the others make useless: 395 instead of 290 over 131 areas. | Useless ones are dropped after the choice (5.2) |
 | 15 | The track number of one acquisition changes near 0.5 S. From late November 2025 to April 2026 ESA's L1A exists in two baselines. | One acquisition is recognised by its datatake id. For one date the chosen baseline is used, else the highest |
@@ -168,8 +168,8 @@ Still to check on MAAP: the BPS runs that this job starts (cases 3, 4 and 5, and
    (any date) that the raw slice makes, narrowed by 3 km. Where ESA has none, cut the L0 footprint by 18 km on the far
    side and 5 km on the near side. Far is west for an ascending pass and east for a descending one, since Biomass looks
    left. Raw slices overlap by 22 seconds, and BPS makes frames 5n - 4 to 5n from slice n. So a frame of ESA's L1A counts
-   for the slice that its number names, if at least half of it lies there (a slice can be cut short). A slice does not
-   count for the ground of any other frame, also not for the last frame of the track before.
+   for the slice that its number names, if at least a third of it lies there (a slice can be cut short, and see 4, no. 12).
+   A slice does not count for the ground of any other frame, also not for the last frame of the track before.
 3. **One pass alone** (case 2): if one acquisition covers the area, take the newest such one, and only the frames that
    touch the area.
 4. **Joined passes** (case 1): otherwise go through the newest date of each pass, newest pass first, and add a product
