@@ -483,6 +483,9 @@ def test_only_frames_of_the_same_flight_take_from_the_guess():
         return d["share"], [list(u["frames"]) for u in d["units"]]
 
     assert share_with() == (1, [[5]])
+    drift = drifting(esa())  # another orbit, with the slice's own number: neither a frame nor taken from the guess
+    d = decide(tiff_cfg(AOI, "L1A", force_l0=True), catalogue_of([raw(geometry=box(-1, -1, 2, 2)), drift]).search)
+    assert d["share"] == 1 and [u["frames"] for u in d["units"]] == [{}]
     assert share_with(track=31) == (0, [])  # another track of this flight: not this slice's frame, and no guess there
     for other in ({"swath": "S2"}, {"mc": 6}, {"direction": "descending", "track": 31}):  # another flight
         assert share_with(**other) == (1, [[]])

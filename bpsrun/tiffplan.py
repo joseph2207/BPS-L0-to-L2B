@@ -205,10 +205,11 @@ def decide(cfg, search=catalogue.search) -> dict:
         if best["share"] >= COVERED:
             return best | {"shares": shares, "dropped_ids": sorted(dropped)}
         above += units
-    l1a = _records(cfg, "L1A", search, dropped, margin=0.5)
+    # orbit drifts fly other orbits: their L1A says nothing about a slice, and find_passes reads no drift slice
+    l1a = [r for r in _records(cfg, "L1A", search, dropped, margin=0.5) if r["cycle"]]
     if best["units"]:  # L0: a look at the footprints first, because find_passes asks the catalogue about 100 times
         look = [r | _l0_ground(r, l1a)
-                for r in _records(cfg, "L0", search, set()) if r["cycle"]]  # find_passes reads no orbit drift slice
+                for r in _records(cfg, "L0", search, set()) if r["cycle"]]
         if not gains(look):
             return best | {"shares": shares + [("L0", None)], "dropped_ids": sorted(dropped)}
     found = l0plan.find_passes(aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search, tiff=True)
