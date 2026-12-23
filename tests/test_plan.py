@@ -239,3 +239,9 @@ def test_plan_sends_l1c_to_l1cplan(tmp_path, monkeypatch):
     assert p["schema"] == 4 and list(p["l1a"]) == ["S3_G01_M05_T030_F017"]
     assert P.format_plan(p).startswith("L1C: 1 stack(s) from ESA's L1A")
     P.check_limits(p, l1c_cfg(), tmp_path, tmp_path)
+
+
+def test_tiff_only_changes_the_hash_only_when_true():
+    assert P.inputs_hash(cfg()) == "522d3c7e43245c8493e8edf39fecaeb3f77a950bbec98191322096238deb19ba"  # as before tiff_only
+    c = cfg(desired_output="L1C")
+    assert P.inputs_hash(dataclasses.replace(c, tiff_only=True)) != P.inputs_hash(c)

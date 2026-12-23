@@ -508,3 +508,13 @@ def test_a_pass_marker_records_its_skipped_frames(l1ctx, count):
     del l1ctx.plan["passes"][P1]["skip"]  # e.g. force_l0: a marker with skipped frames does not cover them
     prepare_l0(l1ctx)
     assert [u["id"] for u in run_pass(l1ctx, P1, given_choices(l1ctx))["results"]] == UNITS
+
+
+def test_tiff_only_makes_no_l1_run_for_a_frame_with_2_dates(l1ctx, count, caplog):
+    caplog.set_level("INFO")
+    l1ctx.cfg = dataclasses.replace(l1ctx.cfg, desired_output="L1C", tiff_only=True)
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    why = "L0 has 2 dates of it and a stack needs 3 to 7"
+    assert count() == ["L1F", "L1F"] and r["results"] == []
+    assert r["info"]["left_out"] == [{"stack": f"{P1}_F{f:03d}", "reason": why} for f in (17, 18)]
+    assert f"Frame 017 of {P1}: left out, {why}." in caplog.text

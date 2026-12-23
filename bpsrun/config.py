@@ -28,6 +28,12 @@ class Config:
     max_download_gb: float = 500.0
     refresh_plan: bool = False
     force_l0: bool = False
+    tiff_only: bool = False
+
+    @property
+    def date_limits(self) -> tuple[int, int]:
+        """The fewest and the most dates of an L1C stack."""
+        return (3, 7) if self.tiff_only else (MIN_DATES, MAX_DATES)
 
     def public_dict(self) -> dict:
         d = {f.name: getattr(self, f.name) for f in fields(self) if f.name != "token"}
@@ -40,7 +46,9 @@ REQUIRED = ["aoi", "bps_version", "mission_phase", "desired_output", "token",
 PHASES = {"TOM": "TOMOGRAPHIC", "TOMOGRAPHIC": "TOMOGRAPHIC",
           "INT": "INTERFEROMETRIC", "INTERFEROMETRIC": "INTERFEROMETRIC"}
 BOOLS = {"true": True, "yes": True, "1": True, "false": False, "no": False, "0": False}
-OUTPUTS = ("L1", "L1C", "FH", "FD", "AGB")
+OUTPUTS = ("L1A", "L1B", "L1", "L1C", "FH", "FD", "AGB")
+TIFF_OUTPUTS = ("L1A", "L1B", "L1C")
+MIN_DATES, MAX_DATES = 2, 8  # of an L1C stack, without tiff_only
 
 
 def _unquote(v: str) -> str:
@@ -127,8 +135,22 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
                          "INTERFEROMETRIC (or INT).")
     out = raw["desired_output"].upper()
     if out not in OUTPUTS:
-        raise InputError("desired_output must be L1, L1C, FH, FD or AGB (L2A comes "
+        raise InputError("desired_output must be L1A, L1B, L1, L1C, FH, FD or AGB (L2A comes "
                          "in the next release).")
+    tiff_only = _bool("tiff_only", raw.get("tiff_only", "false"))
+    if tiff_only:
+        if out not in TIFF_OUTPUTS:
+            raise InputError("tiff_only works with desired_output L1A, L1B or L1C in this release.")
+        if aoi.geom_type not in ("Polygon", "MultiPolygon"):  # a repair can leave lines next to the surfaces
+            aoi = aoi.buffer(0)
+        if aoi.is_empty:
+            raise InputError("aoi has no surface.")
+        if aoi.bounds[2] - aoi.bounds[0] > 180:
+            raise InputError("With tiff_only the area cannot lie on both sides of the 180th meridian. "
+                             "Run it as two areas.")
+    elif out in ("L1A", "L1B"):
+        raise InputError(f"desired_output={out} needs tiff_only=true. For the BPS products themselves use "
+                         "desired_output=L1.")
     try:
         cov = int(raw["global_coverage"])
         if cov < 1:
@@ -145,8 +167,8 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
             raise InputError("desired_output=FD needs global_coverage 2 or more "
                              "(it uses the previous coverage).")
     force_l0 = _bool("force_l0", raw.get("force_l0", "false"))
-    if force_l0 and out not in ("L1", "L1C"):
-        raise InputError("force_l0 works with desired_output L1 or L1C in this release; "
+    if force_l0 and out not in ("L1A", "L1B", "L1", "L1C"):
+        raise InputError("force_l0 works with desired_output L1A, L1B, L1 or L1C in this release; "
                          "L2A, FH, FD and AGB from L0 come in the next release.")
     try:
         gb = float(raw["max_download_gb"]) if "max_download_gb" in raw else 500.0
@@ -163,6 +185,7 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
         max_download_gb=gb,
         refresh_plan=_bool("refresh_plan", raw.get("refresh_plan", "false")),
         force_l0=force_l0,
+        tiff_only=tiff_only,
     )
     return cfg, warns
 
@@ -176,7 +199,7 @@ aoi=POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))
 bps_version=4.4.5
 # TOMOGRAPHIC (TOM) or INTERFEROMETRIC (INT)
 mission_phase=INTERFEROMETRIC
-# L1, L1C, FH, FD or AGB. L1: every L1 product over the area, made from L0. L1C: every stack over the area, from ESA's L1A where it is complete, else from L0
+# L1A, L1B, L1, L1C, FH, FD or AGB. L1A and L1B: with tiff_only=true only. L1: every L1 product over the area, made from L0. L1C: every stack over the area, from ESA's L1A where it is complete, else from L0
 desired_output=FH
 # MAAP offline token (keep it secret)
 token=
@@ -192,8 +215,10 @@ keep_l1c=false
 max_download_gb=500
 # Ignore a saved plan and compute it again (true/false)
 refresh_plan=false
-# Make every stack from L0, even where ESA's L1A exists (true/false; L1 and L1C only)
+# Make every stack from L0, even where ESA's L1A exists (true/false; L1A, L1B, L1 and L1C only)
 force_l0=false
+# GeoTIFF files with exactly the area's borders, ready for QGIS, in place of the BPS products (true/false; L1A, L1B and L1C only)
+tiff_only=false
 """
 
 

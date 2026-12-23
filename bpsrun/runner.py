@@ -81,9 +81,9 @@ def run_processor(exe: Path, joborder: Path, work: Path, log_path: Path) -> int:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def explain(code: int, ram_mb: int, log_path: Path, need_gb: int = 30) -> str:
+def explain(code: int, ram_mb: int, log_path: Path, need_gb: int = 30, who: str = "BPS") -> str:
     if code in (137, -9):  # -9: killed by SIGKILL, which is what the OOM killer sends
-        return (f"BPS ran out of memory (limit {ram_mb / RAM_SHARE / 1024:.0f} GB, "
+        return (f"{who} ran out of memory (limit {ram_mb / RAM_SHARE / 1024:.0f} GB, "
                 f"needs about {need_gb} GB); raise Docker's memory.")
     errors: deque[str] = deque(maxlen=5)  # BPS's error lines, without their prefix
     last: deque[str] = deque(maxlen=5)  # or else the last lines, e.g. a traceback
@@ -95,7 +95,7 @@ def explain(code: int, ram_mb: int, log_path: Path, need_gb: int = 30) -> str:
                     errors.append(line.split(BPS_ERROR, 1)[1].rstrip())
     except OSError:
         pass
-    head = "BPS reported a failure" if code == 128 else f"BPS exited with code {code}"
+    head = f"{who} reported a failure" if code == 128 else f"{who} exited with code {code}"
     return "\n".join([f"{head}; see {log_path}", *(errors or last)])
 
 

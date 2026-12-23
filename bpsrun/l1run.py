@@ -15,7 +15,6 @@ from pathlib import Path
 from shapely import wkt
 
 from bpsrun import auxread, catalogue, download, frames, intellect, joborder, l0plan, versions
-from bpsrun.l1cplan import MIN_DATES
 from bpsrun.plan import _write
 from bpsrun.preflight import PreflightError
 from bpsrun.runner import Context, RunError, _fresh, _now, _run, exit_code, ver_dir
@@ -319,11 +318,11 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
             on_l1()
         return u
 
-    left_out = []
+    left_out, (least, most) = [], ctx.cfg.date_limits
     for fr in kept:
         rs = by_frame[fr]
-        if ctx.cfg.desired_output == "L1C" and len(rs) < MIN_DATES:  # no L1 run for a frame that cannot be stacked
-            why = f"L0 has {len(rs)} date of it and a stack needs 2 to 8"
+        if ctx.cfg.desired_output == "L1C" and len(rs) < least:  # no L1 run for a frame that cannot be stacked
+            why = f"L0 has {len(rs)} date{'' if len(rs) == 1 else 's'} of it and a stack needs {least} to {most}"
             left_out.append({"stack": f"{pid}_F{fr:03d}", "reason": why})
             ctx.log.info("Frame %03d of %s: left out, %s.", fr, pid, why)
             continue

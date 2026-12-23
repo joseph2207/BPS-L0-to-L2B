@@ -571,3 +571,21 @@ def test_a_self_intersecting_footprint_does_not_crash_the_overlap_check(tmp_path
                    "</footprint></sarImage></main>")
     stacks, left = stacks_of_pass(P1, units)
     assert [*stacks, *(x["stack"] for x in left)] == [SID]
+
+
+def test_tiff_only_leaves_out_a_pass_with_2_dates(make_l1cctx, stub_bin, count, caplog):
+    caplog.set_level("INFO")
+    ctx = make_l1cctx(stub_bin(), cycles=2)
+    ctx.cfg = dataclasses.replace(ctx.cfg, tiff_only=True)
+    run_l1c(ctx)
+    assert "L1" not in count()
+    assert f"Pass {P1} left out: L0 has 2 dates of it, and a stack needs 3 to 7." in caplog.text
+
+
+def test_tiff_only_stacks_need_3_dates_that_could_be_made(make_l1cctx, stub_bin, monkeypatch):
+    ctx = make_l1cctx(stub_bin(), cycles=3)
+    ctx.cfg = dataclasses.replace(ctx.cfg, tiff_only=True)
+    monkeypatch.setenv("STUB_FAIL", f"{P2}_F017_C02")  # that L1 run alone
+    rep = run_l1c(ctx)
+    t = next(t for t in rep["targets"] if t["id"] == f"{P2}_F017")
+    assert (t["status"], t["message"]) == ("failed", "a stack needs 3 to 7 dates: 2 could be made")

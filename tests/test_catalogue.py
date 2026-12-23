@@ -329,3 +329,20 @@ def test_fake_catalogue_route_serves_the_same_answers():
     with serve({("GET", "/search"): cat.route()}) as base:
         out = search("BiomassLevel0", l0_filter("S3", 1, 5, 30), url=base)
     assert [i["id"] for i in out] == [RAW0S]
+
+
+def test_drift_ids_are_read_only_on_request():
+    pid = level_id().replace("_C01_", "_CDR_")
+    with pytest.raises(ValueError):
+        parse_id(pid)
+    assert parse_id(pid, drift=True)["cycle"] == 0
+
+
+def test_the_catalogue_time_out_is_20_seconds(monkeypatch):
+    seen = {}
+
+    def get(url, params=None, timeout=None):
+        seen["timeout"] = timeout
+        return type("R", (), {"status_code": 200, "json": lambda self: {"features": []}})()
+    monkeypatch.setattr(catalogue.requests, "get", get)
+    assert search("BiomassAux", None) == [] and seen["timeout"] == 20

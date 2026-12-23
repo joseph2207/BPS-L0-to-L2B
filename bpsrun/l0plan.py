@@ -25,7 +25,8 @@ L0 = "BiomassLevel0"
 L1A = "BiomassLevel1a"
 MIDNIGHT, LAST_SECOND = time(0, 0, 0), time(23, 59, 59)
 # GB per product when the catalogue gives no size (SCS and DGM are estimates until the first MAAP run)
-SIZE_GB = {"RAW__0S": 1.69, "RAW__0M": 0.026, "AUX": 0.001, "SCS__1S": 0.5, "SCS__1M": 0.05, "DGM__1S": 0.15}
+SIZE_GB = {"RAW__0S": 1.69, "RAW__0M": 0.026, "AUX": 0.001, "SCS__1S": 0.5, "SCS__1M": 0.05, "DGM__1S": 0.15,
+           "STA__1S": 0.5}
 RUN_GB = SIZE_GB["SCS__1S"] + SIZE_GB["SCS__1M"] + SIZE_GB["DGM__1S"]  # products of one L1 run
 L1_RUN_S = (263, 400)  # seconds per L1 run, fast and slow
 MBPS = (30, 10)        # download speed, fast and slow
@@ -113,9 +114,10 @@ def match_tec(raw: dict, files: list[dict], baseline: str) -> list[dict]:
     return list(days.values())[:2]
 
 
-def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.search) -> dict:
+def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.search, tiff: bool = False) -> dict:
     """The L0 groups (swath, global coverage, major cycle, track, L0 frame) over the AOI whose major cycle is
-    complete, by pass, each cycle with its RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC (spec 6.3 steps 1, 4, 5)."""
+    complete, by pass, each cycle with its RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC (spec 6.3 steps 1, 4, 5).
+    tiff (tiff_only): also the major cycles still being acquired, and no cycle without AUX_TEC."""
     letter, dropped, left_out = PHASE_LETTER[phase], set(), []
 
     def l0_records(cql, **kw):
@@ -160,7 +162,7 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
         raws = [min((r for r in recs if (r["cycle"], r["baseline"]) == cb),
                     key=lambda r: (r["start"] - r["stop"], -r["gen"], r["id"])) for cb in sorted(chosen.items())]
         newest = max(raws, key=lambda r: r["start"])
-        if not major_cycle_complete(phase, len(raws), newest["start"], l0_after):
+        if not tiff and not major_cycle_complete(phase, len(raws), newest["start"], l0_after):
             incomplete.append({"pass": pid, "l0_frame": fr, "cycles": [r["cycle"] for r in raws],
                                "newest": catalogue._product(newest["item"], L0)["start"]})
             continue
@@ -183,7 +185,9 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
             raw0ms = l0_records(f"product:type='{sw}_RAW__0M'", datetime=catalogue.stac_range(r["start"], r["stop"]))
             m, orb, att = (match_raw0m(r, raw0ms), match_covering(r, orbs, r["baseline"]),
                            match_covering(r, atts, r["baseline"]))
-            if missing := [why for why, x in (("no RAW_0M", m), ("no AUX_ORB", orb), ("no AUX_ATT", att)) if x is None]:
+            tec = match_tec(r, tecs, r["baseline"])
+            if missing := [why for why, x in (("no RAW_0M", m), ("no AUX_ORB", orb), ("no AUX_ATT", att),
+                                              ("no AUX_TEC", tec or not tiff)) if not x]:
                 left_out.append({"pass": pid, "l0_frame": r["frame"], "cycle": r["cycle"],
                                  "reason": ", ".join(missing)})
                 continue
@@ -192,8 +196,10 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
             raw0s["start"] = raw0s["start"] or r["start"].isoformat()
             raw0s["end"] = raw0s["end"] or r["stop"].isoformat()
             entries.append({"raw0s": raw0s, "raw0m": catalogue._product(m["item"], L0),
-                            "orb": orb, "att": att, "tec": match_tec(r, tecs, r["baseline"]),
+                            "orb": orb, "att": att, "tec": tec,
                             "l0_frame": r["frame"], "cycle": r["cycle"], "baseline": r["baseline"],
+                            "direction": r["item"]["properties"].get("sat:orbit_state", "unknown"),
+                            "acquisition": r["item"]["properties"].get("eopf:datatake_id") or f"{pid}_{r['cycle']}",
                             "footprint_wkt": shape(r["item"]["geometry"]).wkt})
         if entries:
             passes[pid] = {"swath": sw, "coverage": gc, "major": mc, "track": tr, "cycles": entries}
@@ -271,6 +277,26 @@ def _slice_s(e) -> float:
     return (catalogue._utc(e["raw0s"]["end"]) - catalogue._utc(e["raw0s"]["start"])).total_seconds()
 
 
+def l1_estimates(passes: dict) -> dict:
+    """What the L1 runs of these passes take, from their entries' est_runs."""
+    entries = [e for ps in passes.values() for e in ps["cycles"]]
+    runs = sum(e["est_runs"] for e in entries)
+    # a product shared by several entries is downloaded once
+    gb = sum(_l0_products(entries).values()) + 2 * SIZE_GB["AUX"]
+    biggest = max(sum(_l0_products(ps["cycles"]).values()) for ps in passes.values())
+    return {"raw0s": len({e["raw0s"]["id"] for e in entries}), "l1_runs": runs,
+            "download_gb": gb, "disk_gb": 2 * biggest + runs * RUN_GB + 5,
+            "hours": [(runs * L1_RUN_S[i] + gb * 1000 / MBPS[i]) / 3600 for i in (0, 1)]}
+
+
+def aux_candidates(types: list[str], search) -> dict[str, list]:
+    """Every AUX file of each type; a type without any stops the plan."""
+    cands = {t: catalogue.aux_items(t, search=search, newest_only=False) for t in types}
+    if empty := [t for t, c in cands.items() if not c]:
+        raise PlanError(f"No {' or '.join(empty)} found in the catalogue.")
+    return cands
+
+
 def build_l1_plan(cfg, search=catalogue.search) -> dict:
     found = find_passes(cfg.aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search)
     if not found["passes"]:
@@ -278,26 +304,16 @@ def build_l1_plan(cfg, search=catalogue.search) -> dict:
         if found["incomplete"]:
             msg += " (major cycles still being acquired: " + ", ".join(sorted({i["pass"] for i in found["incomplete"]})) + ")"
         raise PlanError(msg)
-    cands = {t: catalogue.aux_items(t, search=search, newest_only=False) for t in ("AUX_INS___", "AUX_PP1___")}
-    if empty := [t for t, c in cands.items() if not c]:
-        raise PlanError(f"No {' or '.join(empty)} found in the catalogue.")
+    cands = aux_candidates(["AUX_INS___", "AUX_PP1___"], search)
     groups = find_l1a(cfg.aoi, cfg.mission_phase, cfg.global_coverage, search=search)["groups"]
     for ps in found["passes"].values():
         ps["known"] = known_footprints(groups, ps)
         for e in ps["cycles"]:
             slices = estimate_frames(wkt.loads(e["footprint_wkt"]), _slice_s(e))
             e["est_frames"], e["est_runs"] = len(slices), sum(f.intersects(cfg.aoi) for f in slices)
-    entries = [e for ps in found["passes"].values() for e in ps["cycles"]]
-    runs = sum(e["est_runs"] for e in entries)
-    # a product shared by several entries is downloaded once
-    gb = sum(_l0_products(entries).values()) + 2 * SIZE_GB["AUX"]
-    biggest = max(sum(_l0_products(ps["cycles"]).values()) for ps in found["passes"].values())
-    disk = 2 * biggest + runs * RUN_GB + 5
     return {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
             "searched_at": datetime.now(timezone.utc).isoformat(), **found, "aux_candidates": cands,
-            "estimates": {"raw0s": len({e["raw0s"]["id"] for e in entries}), "l1_runs": runs,
-                          "download_gb": gb, "disk_gb": disk,
-                          "hours": [(runs * L1_RUN_S[i] + gb * 1000 / MBPS[i]) / 3600 for i in (0, 1)]}}
+            "estimates": l1_estimates(found["passes"])}
 
 
 def format_l1_plan(plan) -> str:
