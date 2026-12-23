@@ -199,6 +199,11 @@ What the code must do beyond the spec's 5.5:
 - `SAMPLE_GRID=YES` and `SAMPLE_STEPS=ALL` stay, with a comment: the small checks do not notice when they are gone, but
   the real case 1 lost 1,523 pixels.
 - `tags` are written next to `LEVEL, CONTENT, UNITS, PRODUCTS_TOP_TO_BOTTOM, AREA_WITH_DATA, LEFT_OUT, VALUES`.
+- Each finished file is closed with `Close()` and read back in full, overviews included (`Band.Checksum()`, 6 seconds for
+  case 1): when the disk is full GDAL loses the last bytes without an error (found while building). An error of GDAL
+  becomes `GDAL could not write the files (<first line of its message>). Is the disk full?`
+- The reason why a product is left out is a plain sentence: the text alone of a ValueError, else its type and text. A
+  product without tables says `it has no latitude and longitude tables`.
 
 - [ ] **Step 1: Write the checks.** The products hold a crop of a real table and images whose samples say where they are:
   HH its line, HV its sample, VH line + sample, VV the product's number, and the phase is the absolute value + 0.25.
@@ -212,10 +217,11 @@ What the code must do beyond the spec's 5.5:
 | `newest_on_top` | Where two products overlap, every band is the newer one's; the tag lists it first |
 | `faded_edges` | L1C: the outermost 8 samples show only where no other product has data |
 | `three_polarizations` | `HH, XX, VV` next to four polarizations: five bands, every value in its own band |
-| `empty_nodes` | Nodes without position leave a hole; a table without any leaves the product out, with the reason in the answer and in `LEFT_OUT` |
+| `empty_nodes` | Nodes without position leave a hole; a table without any, and a product without tables, are left out, with the reason in the answer and in `LEFT_OUT` |
 | `same_whatever_the_machine` | Blocks of 512 with 4 threads give the same pixels as blocks of 4096 with 1 |
 | `large_values` | Values of 1e6 times the normal come out as they are, and `typical` shows them |
 | `nothing_there` | `No pixel of the area has data.` and no file |
+| `full_disk` | With `RLIMIT_FSIZE` at 60% and at 95% of the file's size (SIGXFSZ ignored): not ok, the message above, no file |
 
 `tests/test_geotiff.py` runs every check with the python of every BPS version:
 
@@ -234,7 +240,7 @@ def test_geotiff(check, version, manifest, tmp_path):
 
 - [ ] **Step 2: Run them without `geotiff.py` and see them fail.**
 - [ ] **Step 3: Implement `bpsrun/geotiff.py`** from the trial code, plus `tags`.
-- [ ] **Step 4: Run `tests/test_geotiff.py`.** Expected: 50 pass, in about a minute.
+- [ ] **Step 4: Run `tests/test_geotiff.py`.** Expected: 55 pass, in about a minute.
 - [ ] **Step 5: Commit** ("Add the step that joins BPS products into GeoTIFFs of the area").
 
 ---
