@@ -247,7 +247,8 @@ def decide(cfg, search=catalogue.search) -> dict:
     shares.append(("L0", share(chosen, aoi)))
     if not best["units"] or (shares[-1][1] > best["share"] and gains(units)):
         best = {"level": "L0", "units": chosen, "share": shares[-1][1], "all": units, "found": found, "l1a": l1a}
-    return best | {"shares": shares, "dropped_ids": sorted({*dropped, *found["dropped_ids"]})}
+    return best | {"shares": shares, "left_out": found["left_out"],
+                   "dropped_ids": sorted({*dropped, *found["dropped_ids"]})}
 
 
 def grid(aoi, out: str) -> dict:
@@ -297,26 +298,34 @@ def _from_l1a(units: list[dict]) -> tuple[dict, dict]:
 def _from_l0(d: dict, cfg) -> tuple[dict, dict]:
     """The plan's passes, those of find_passes with the chosen entries alone, and for L1C its starts. The L1 runs of an
     entry are the frames of ESA's L1A over the area, and estimated ones where ESA has none."""
-    unit = {e["raw0s"]["id"]: u for u in d["units"] for e in u["dates"]}
+    chosen = {e["raw0s"]["id"]: (u, catalogue._utc(e["raw0s"]["start"])) for u in d["units"] for e in u["dates"]}
     passes, starts = {}, {}
     for pid, ps in d["found"]["passes"].items():
-        entries = [e for e in ps["cycles"] if e["raw0s"]["id"] in unit]
+        entries = [e for e in ps["cycles"] if e["raw0s"]["id"] in chosen]
         if not entries:
             continue
         for e in entries:
-            u, slices = unit[e["raw0s"]["id"]], estimate_frames(wkt.loads(e["footprint_wkt"]), l0plan._slice_s(e))
-            guess = u["guess"].intersection(cfg.aoi)
+            u, start = chosen[e["raw0s"]["id"]]
+            slices = estimate_frames(wkt.loads(e["footprint_wkt"]), l0plan._slice_s(e))
+            # BPS makes each frame once: what the slice flown just before (95 s) guesses too is counted there
+            before = [x["guess"] for x, t in chosen.values() if 0 < (start - t).total_seconds() < 120]
+            guess = u["guess"].intersection(cfg.aoi).difference(unary_union(before))
             e["est_frames"] = len(slices)
             e["est_runs"] = (sum(fp.intersects(cfg.aoi) for fp in u["frames"].values())
                              + sum(f.intersects(guess) for f in slices))
         l1a = [r for r in d["l1a"] if r["pass"] == pid]
         known = {f: unary_union([r["full"] for r in l1a if r["frame"] == f]) for f in sorted({r["frame"] for r in l1a})}
+        over = [f for f, fp in known.items() if fp.intersects(cfg.aoi)]
+        # ESA's L1A can be cut short: where a slice fills what ESA lacks, run_pass estimates the frames beside the area
+        if share([{"ground": chosen[e["raw0s"]["id"]][0]["guess"]} for e in entries], cfg.aoi) >= ADDS:
+            known = {f: known[f] for f in over}
         passes[pid] = ps | {"cycles": entries, "known": {str(f): fp.wkt for f, fp in known.items()}}
         if cfg.desired_output == "L1C":
             passes[pid]["skip"] = {}
-            why = "force_l0" if cfg.force_l0 else "ESA's L1A does not cover the area"
+            why = "force_l0" if cfg.force_l0 else "stacks from ESA's L1A do not cover the area"
+            made = {e["l0_frame"] for e in entries}  # slice n makes frames 5n - 4 to 5n
             starts |= {f"{pid}_F{f:03d}": {"start": "L0", "baseline": None, "why": why}
-                       for f, fp in known.items() if fp.intersects(cfg.aoi)}
+                       for f in over if (f + 4) // 5 in made}
     return passes, starts
 
 
@@ -352,7 +361,7 @@ def _estimates(units: list[dict], passes: dict, l1a: dict, mpixels: float, out: 
 def build_tiff_plan(cfg, search=catalogue.search) -> dict:
     """The chosen units alone in the keys that run_l1 and run_l1c read, and what the files are made of in "tiff"."""
     d, out = decide(cfg, search), cfg.desired_output
-    left_out, warnings = (d["found"]["left_out"], d["found"]["warnings"]) if d["found"] else ([], [])
+    left_out, warnings = d.get("left_out", []), d["found"]["warnings"] if d["found"] else []
     if not d["units"]:
         msg = (f"No {cfg.mission_phase} data for desired_output={out} over the area of interest for global_coverage "
                f"{cfg.global_coverage} (looked at {', '.join(level for level, _ in d['shares'])}).")
@@ -406,13 +415,13 @@ def _time(hours: list[float]) -> str:
 
 def format_tiff_plan(plan) -> str:
     t, est, out, v = plan["tiff"], plan["estimates"], plan["inputs"]["desired_output"], plan["inputs"]["bps_version"]
-    units, one = t["units"], len(t["units"]) == 1
+    units, one_pass = t["units"], len({u["pass"] for u in t["units"]}) == 1
     made = {"stacks from ESA's L1A": f"stacks that BPS {v} makes from ESA's L1A", "L0": f"what BPS {v} makes from L0"}
     L = [f"GeoTIFF of the area, {out}: {t['share']:.1%} covered by {made.get(t['level'], t['level'])}"]
     if len(t["shares"]) > 1:
         L.append("Looked at, in this order: " + ", ".join(
             f"{level} adds no ground" if s is None else f"{level} {s:.1%}" for level, s in t["shares"]))
-    L.append("Pass used:" if one else "Passes, the newest on top:")
+    L.append("Pass used:" if one_pass else "Passes, the newest on top:")
     for u in reversed(units):
         what = f"{len(u['dates'])} dates since {u['dates'][0]}"
         if u["product"]:
@@ -424,9 +433,9 @@ def format_tiff_plan(plan) -> str:
         frame = f"L0 frame {u['frame']}" if u["l0"] else f"F{u['frame']:03d}"
         L.append(f"  {u['date']} {u['pass']} {frame}, {u['direction']}: {what}")
     if not needs_bps(plan):
-        these, them = ("this product", "it") if one else ("these products", "them")
-        L.append(f"bps_version={v} is not used, because ESA made {these}. With force_l0=true the job makes {them} from "
-                 f"L0 with BPS {v}.")
+        these = "this product" if len(units) == 1 else "these products"
+        L.append(f"bps_version={v} is not used, because ESA made {these}. With force_l0=true the job starts from L0 "
+                 f"and uses BPS {v}.")
     for what, n in (("L1 run", est.get("l1_runs")), ("stack", est.get("l1a_stacks", 0) + est.get("l0_stacks", 0))):
         if n:
             L.append(f"About {n} {what}{'' if n == 1 else 's'}")
@@ -438,10 +447,10 @@ def format_tiff_plan(plan) -> str:
           f"To download: {est['download_gb']:.1f} GB", f"Disk needed: {est['disk_gb']:.1f} GB",
           f"Time: about {_time(est['hours'])}"]
     if t["share"] < COVERED:
-        L.append("The rest of the area stays empty: no product covers it.")
+        L.append("The rest of the area can stay empty.")
     if n := t["newer"]:
         # one pass that covers the area alone is used in place of any newer ones that do not
-        alone = t["share"] >= COVERED and len({u["date"] for u in units}) == 1
+        alone = t["share"] >= COVERED and (one_pass or len({u["date"] for u in units}) == 1)
         L.append(f"Not used, because it {'covers only part of the area' if alone else 'flies in the other direction'}: "
                  f"{n['pass']} of {n['date']}, {n['direction']}, over {int(100 * n['share'])}% of the area.")
     L.append(f"Catalogue searched at {datetime.fromisoformat(plan['searched_at']):%Y-%m-%d %H:%M} UTC; "

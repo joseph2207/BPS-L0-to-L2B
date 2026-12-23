@@ -637,7 +637,28 @@ def test_starts_are_those_of_the_known_frames_over_the_area():
     p = plan_of(items + [raw(c, box(-1, -1, 2, 3)) for c in (1, 2, 3)], box(.4, .7, .6, .9), "L1C")
     assert list(p["passes"]["S1_G01_M05_T030"]["known"]) == ["4", "5"]
     assert p["starts"] == {"S1_G01_M05_T030_F004": {"start": "L0", "baseline": None,
-                                                   "why": "ESA's L1A does not cover the area"}}
+                                                   "why": "stacks from ESA's L1A do not cover the area"}}
+
+
+def test_starts_has_no_frame_of_a_slice_that_is_not_used():
+    # near the border of two slices, one of which is enough
+    slices = [raw(c, box(-1, y, 2, y + 3.6), f, after=a) for c in (1, 2, 3) for f, y, a in ((1, 0, 0), (2, 2.4, 95))]
+    frames = [esa(cycle=c, frame=f, geometry=box(-1, f - 3, 2, f - 1.75)) for c in (1, 2) for f in (4, 5, 6, 7)]
+    for y0, y1, made in ((2.6, 3.05, "F005"), (3.02, 3.2, "F006")):
+        p = plan_of(slices + frames, box(.4, y0, .6, y1), "L1C")
+        assert list(p["starts"]) == [f"S1_G01_M05_T030_{made}"] and len(p["tiff"]["units"]) == 1
+
+
+def test_esas_frames_beside_the_area_are_known_unless_a_slice_fills_what_esa_lacks():
+    def known(east, y0=.7):
+        frames = [esa(frame=f, geometry=box(-1, f - 4, east, f - 2.9)) for f in (4, 5)]
+        p = plan_of([raw(2, box(-1, -1, 2, 3)), *frames], box(.4, y0, .6, y0 + .2), "L1A", force_l0=True)
+        return list(p["passes"]["S1_G01_M05_T030"]["known"])
+
+    # frame 4 lies over the area and frame 5 beside it
+    assert known(2) == known(.5999) == ["4", "5"]  # the slice has nothing to fill, or 0.05% of the area
+    assert known(.599) == ["4"]  # 0.5%: run_pass estimates frame 5 itself, because ESA's can be cut short
+    assert known(2, 2.2) == []  # as here, where the area lies in what ESA's frame 5 lacks
 
 
 @pytest.mark.parametrize("out, dates", [("L1A", (3,)), ("L1C", (1, 2, 3))])
@@ -646,12 +667,14 @@ def test_two_slices_of_one_flight_are_two_entries(out, dates, first, second, tra
     parts = (first, 30, 0, 0), (second, track, 2.4, 95)
     slices = [raw(c, box(-1, y, 2, y + 3.6), f, after=after, track=t) for c in (1, 2, 3) for f, t, y, after in parts]
     p = plan_of(slices, box(.4, 2.7, .6, 2.9), out)
-    entries = [(pid, e["l0_frame"], e["cycle"]) for pid, ps in p["passes"].items() for e in ps["cycles"]]
-    assert entries == [(f"S1_G01_M05_T0{t}", f, c) for f, t, *_ in parts for c in dates]
+    entries = [(pid, e["l0_frame"], e["cycle"], e["est_runs"]) for pid, ps in p["passes"].items() for e in ps["cycles"]]
+    # two estimated frames of the first slice; the second has no other ground, and BPS makes each frame once
+    assert entries == [(f"S1_G01_M05_T0{t}", f, c, n) for (f, t, *_), n in zip(parts, (2, 0)) for c in dates]
     assert [(u["pass"], u["frame"], len(u["l0"])) for u in p["tiff"]["units"]] == [
         (f"S1_G01_M05_T0{t}", f, len(dates)) for f, t, *_ in parts]
     assert [x.split(",")[0] for x in P.format_plan(p).splitlines() if x.startswith("  ")] == [
         f"  2026-12-07 S1_G01_M05_T0{t} L0 frame {f}" for f, t, *_ in parts[::-1]]
+    assert P.format_plan(p).splitlines()[2] == ("Pass used:" if track == 30 else "Passes, the newest on top:")
 
 
 def test_the_l1_runs_are_esas_frames_over_the_area_and_estimated_ones_where_esa_has_none():
@@ -668,6 +691,17 @@ def test_the_l1_runs_are_esas_frames_over_the_area_and_estimated_ones_where_esa_
     assert runs(.6, .8, (1, 0)) == 1  # one frame of ESA, though two estimated ones touch the area
     assert runs(.8, 1.4, (1, 0), (2, .9)) == 2
     assert runs(.8, 1.4, (1, 0)) == 1 + 2  # from 1 on ESA has none: two estimated ones touch that part
+
+
+def test_a_slice_counts_only_the_ground_that_the_slice_before_it_does_not_guess():
+    def runs(*gone):
+        slices = [raw(c, box(-1, y, 2, y + 3.6), f, after=a) for c in (1, 2, 3, 4)
+                  for f, y, a in ((1, 0, 0), (2, 2.4, 95)) if (f, c) not in gone]
+        (ps,) = plan_of(slices, box(.4, 2.2, .6, 3.8), "L1C")["passes"].values()
+        return [[e["est_runs"] for e in ps["cycles"] if e["l0_frame"] == f] for f in (1, 2)]
+
+    assert runs() == [[3] * 4, [2] * 4]  # 3 of the second slice touch the area, 2 of them beyond the first slice's end
+    assert runs((1, 4)) == [[3] * 3, [2, 2, 2, 3]] and runs((2, 4)) == [[3] * 4, [2] * 3]  # date by date
 
 
 def test_times_that_the_catalogue_lacks_come_from_the_id(real):
@@ -796,8 +830,8 @@ SEARCHED = "Catalogue searched at 2026-12-22 21:14 UTC; refresh_plan=true search
         "BIO_S3_SCS__1S_20260903T220939_20260903T221000_T_G01_M04_C07_T029_F002_02_DX80BR (BPS 4.4.5)",
         "  2026-08-13 S2_G01_M04_T029 F002, ascending: "
         "BIO_S2_SCS__1S_20260813T220925_20260813T220945_T_G01_M04_C07_T029_F002_02_DW510B (BPS 4.4.5)",
-        "bps_version=4.5.0 is not used, because ESA made these products. With force_l0=true the job makes them from L0 "
-        "with BPS 4.5.0.",
+        "bps_version=4.5.0 is not used, because ESA made these products. With force_l0=true the job starts from L0 and "
+        "uses BPS 4.5.0.",
         "Files: 2 of 18373 x 2816 pixels, about 0.7 GB",
         "To download: 2.0 GB",
         "Disk needed: 9.7 GB",
@@ -852,8 +886,8 @@ def test_the_text_of_an_l1c_from_l0(real):
 def test_the_text_of_one_product_of_esa(real):
     lines = text_of(real, CASE2, "L1B")
     assert lines[3:5] + lines[-2:] == [
-        "bps_version=4.5.0 is not used, because ESA made this product. With force_l0=true the job makes it from L0 "
-        "with BPS 4.5.0.",
+        "bps_version=4.5.0 is not used, because ESA made this product. With force_l0=true the job starts from L0 and "
+        "uses BPS 4.5.0.",
         "File: 904 x 505 pixels, less than 0.1 GB",
         "Time: about 1 minute",
         SEARCHED]
@@ -868,7 +902,7 @@ def test_the_text_says_what_stays_empty_and_what_is_not_used(real):
     assert lines[:2] + lines[-2:] == [
         "GeoTIFF of the area, L1A: 87.3% covered by ESA's L1A",
         "Looked at, in this order: ESA's L1A 87.3%, L0 adds no ground",
-        "The rest of the area stays empty: no product covers it.",
+        "The rest of the area can stay empty.",
         SEARCHED]
     down = esa(cycle=2, geometry=box(-1, -1, .5, 2), mc=6, direction="descending")
     assert text_of([esa(geometry=part), down], AOI, "L1A")[-2] == (
@@ -878,11 +912,39 @@ def test_the_text_says_what_stays_empty_and_what_is_not_used(real):
     assert text_of(real, SULAWESI, "L1A")[-2] == (
         "Not used, because it covers only part of the area: S1_G01_M06_T021 of 2026-12-14, descending, over 5% of the "
         "area.")
+
+
+def test_the_text_of_one_pass_with_two_products_or_stacks():
+    lines = text_of([esa(frame=f, geometry=box(-1, y, 2, y + 1.6)) for f, y in ((4, -1), (5, .5))], AOI, "L1A")
+    assert lines[1] == "Pass used:" and "because ESA made these products." in lines[4]
+
+
+def test_a_pass_covers_the_area_alone_also_with_two_dates_or_two_track_numbers():
+    stacks = [esa(cycle=c, frame=f, geometry=box(-1, y, 2, y + 1.6))
+              for f, y, cycles in ((4, -1, (1, 2, 3, 4)), (5, .5, (1, 2, 3))) for c in cycles]
+    down = [esa(cycle=c, geometry=box(-1, -1, .6, 2), mc=6, direction="descending") for c in (6, 7, 8)]
+    lines = text_of(stacks + down, AOI, "L1C")
+    assert [x.split()[0] for x in lines[3:5]] == ["2026-12-10", "2026-12-07"]
+    assert lines[-2] == (
+        "Not used, because it covers only part of the area: S1_G01_M06_T030 of 2026-12-22, descending, over 57% of the "
+        "area.")
+    flight = [esa(frame=f, track=t, geometry=box(-1, y, 2, y + 1.6)) for f, t, y in ((309, 30, -1), (1, 31, .5))]
+    lines = text_of([*flight, down[0]], AOI, "L1A")
+    assert lines[1].startswith("Passes") and lines[-2].startswith("Not used, because it covers only part of the area")
+
+
+def test_the_text_names_what_was_left_out_and_what_was_not_understood():
     cat = catalogue_of([raw(1), raw(2)])
     late = (DAY1 + timedelta(days=3)).strftime("%Y%m%d")
     cat.items["BiomassAux"] = without(cat.items["BiomassAux"], f"AUX_TEC____{late}")
     assert P.format_plan(P.build_plan(tiff_cfg(AOI, "L1A"), cat.search)).splitlines()[-2:] == [
         "Left out:", "  S1_G01_M05_T030 L0 frame 1 C02: no AUX_TEC"]
+    # also when that is why ESA's products are used; what the catalogue has of a slice that is not used is no warning
+    cat = catalogue_of([esa(geometry=box(-1, -1, .6, 2)), raw(9, box(.3, -1, 3, 2), mc=6)])
+    cat.items["BiomassAux"] = without(cat.items["BiomassAux"], "AUX_TEC")
+    lines = P.format_plan(P.build_plan(tiff_cfg(AOI, "L1A", baseline="03"), cat.search)).splitlines()
+    assert lines[0].endswith("covered by ESA's L1A") and lines[-2:] == [
+        "Left out:", "  S1_G01_M06_T030 L0 frame 1 C09: no AUX_TEC"]
     north, no_frame = box(-1, 68, 2, 72), esa(frame=None, geometry=box(-1, 68, 2, 72))
     assert text_of([raw(geometry=north), no_frame], box(0, 69.5, 1, 70.5), "L1A")[-2:] == [
         f"Ids not understood (1): {no_frame['id']}",
