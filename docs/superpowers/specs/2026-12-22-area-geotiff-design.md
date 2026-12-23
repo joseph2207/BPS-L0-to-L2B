@@ -93,8 +93,8 @@ The files:
 9. Pixels are square on the ground, about 6 m for L1A and L1C (BPS's azimuth spacing is 6.7 m) and about 18 m for L1B
    (BPS's is 22.4 by 25 m), small enough to keep every BPS sample in the file on ground without layover. EPSG:4326, so
    that the borders can match the area exactly.
-10. Where passes join in L1C, the outermost 8 samples of a product are used only if no other product has data there
-    (4, no. 21).
+10. Where passes join in L1C, the outermost 8 samples and 16 lines of a product are used only if no other product has
+    data there (4, no. 21).
 11. A product whose values are far too large (4, no. 11) is delivered as it is, with a warning.
 12. The TIFFs are delivered as they are, not zipped. If the TIFF step fails after BPS has run, the BPS products are
     delivered as zips instead, so the work is not lost.
@@ -142,7 +142,7 @@ The files:
 | 18 | L1C may have 3 polarizations (HH, the mean of HV and VH, VV) instead of 4. GDAL pairs bands by number, so joining the two kinds would put values in the wrong band. | Bands are read from each product's annotation. Every product is first described with all the bands of the output, the missing ones empty |
 | 19 | Today's stack export zips and deletes each stack at once, before the TIFFs could be made. | The export is off with `tiff_only`, and nothing is deleted before both TIFFs are finished |
 | 20 | GDAL works out which part of an image it needs from 529 points only, and can lose pixels at the edge of a pass: 1,523 of 51 million with little memory. | It looks at every pixel instead (5.5). The file is then the same whatever the memory |
-| 21 | BPS's L1C images fade to zero over 5 samples (about 250 m) on one side. On top of another pass they show as dark lines. | Where passes join, the outermost 8 samples are used only if no other product has data there |
+| 21 | BPS's L1C images fade to zero over 5 samples (about 250 m) and 5 lines on one side, and the border of their data can slant by 3 samples and 7 lines (7 real products). On top of another pass the fade shows as dark lines. | Where passes join, the outermost 8 samples and 16 lines (about 400 m and 110 m) are used only if no other product has data there |
 | 22 | A 7-date stack needs about 49 GB of memory from L1A and 76 GB from L0. Today memory is checked before the plan exists. | With `tiff_only` it is checked after the plan is printed, and only if BPS has to run |
 
 Still to check on MAAP: the BPS runs that this job starts (cases 3, 4 and 5, and a stack of case 7) and their times.
@@ -221,7 +221,7 @@ BPS L1 takes 5.5 to 7.3 minutes per run on MAAP. The plan gives the number of ru
   alike. No averaging, also in the overviews. No-data is -9999, as in BPS.
 - **Order**: products are drawn oldest first, so the newest is on top. A pixel takes all its bands from one product
   (`UNIFIED_SRC_NODATA=YES`). When an L1C file joins several products, they are drawn whole first, and then once more
-  without the outermost 8 lines and samples of their data.
+  without the outermost 8 samples and 16 lines of their data.
 - **Bands**: the polarizations as BPS names them (`HH`, `HV`, `VH`, `VV`, and `XX` for the mean of HV and VH in L1C).
 - **Units**: absolute values are linear, the square root of beta nought. Phase is in radians.
 - **File**: float32, tiles of 512, DEFLATE (lossless), bands stored separately, BigTIFF when needed, internal overviews.

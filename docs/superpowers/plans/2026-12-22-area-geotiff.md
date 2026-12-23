@@ -25,7 +25,8 @@ pytest; GitHub Actions. Nothing new is installed: no lock or Dockerfile change.
 - Numbers: the area is covered from 99.9%; a product is used when it adds 0.1% of the area; a second direction, or a
   lower level, must add more than 1%. Footprints are narrowed by 3 km per side (L1A, L1B, L1A in stacks) and 6 km (ESA's
   L1C); L0 by 18 km on the far side and 5 km on the near side. A stack has 3 to 7 dates that overlap the newest by 0.7.
-  Pixels are at most 6 m (L1A, L1C) or 18 m (L1B). Where L1C products join, their outermost 8 samples go below.
+  Pixels are at most 6 m (L1A, L1C) or 18 m (L1B). Where L1C products join, their outermost 8 samples
+  and 16 lines go below.
 - A stack never mixes baselines or BPS versions. Every tie breaks the same way every time.
 - Without `tiff_only` nothing changes, except the catalogue time-out (60 to 20 seconds). Existing tests stay as they
   are, except the exact input messages named in Task 1.
@@ -193,8 +194,9 @@ products with these names, for Task 6.
 
 What the code must do beyond the spec's 5.5:
 
-- The first sample's centre is at image coordinate 0.5 (GDAL counts from its corner). Table nodes that are not evenly
-  spaced within 0.01 of a sample raise. Undefined nodes are declared as no-data, or GDAL places samples there.
+- The first sample's centre is at image coordinate 0.5 (GDAL counts from its corner). Table nodes that lie
+  more than 0.01 of a sample from even spacing raise, and so does an image whose size or number of bands is not the
+  annotation's. Undefined nodes are declared as no-data, or GDAL places samples there.
 - Every product is a virtual raster with every band of the output, the missing ones empty: `HH, HV, VH, XX, VV`.
 - Blocks of 4096 pixels, `threads` at a time, are warped into memory with one row and one column more than needed (Review
   Focus 1) and written in order by the main thread, so that each tile is compressed once.
@@ -203,9 +205,9 @@ What the code must do beyond the spec's 5.5:
 - `SAMPLE_GRID=YES` and `SAMPLE_STEPS=ALL` stay, with a comment: the small checks do not notice when they are gone, but
   the real case 1 lost 1,523 pixels.
 - `tags` are written next to `LEVEL, CONTENT, UNITS, PRODUCTS_TOP_TO_BOTTOM, AREA_WITH_DATA, LEFT_OUT, VALUES`.
-- Each finished file is closed with `Close()` and read back in full, overviews included (`Band.Checksum()`, 6 seconds for
-  case 1): when the disk is full GDAL loses the last bytes without an error (found while building). An error of GDAL
-  becomes `GDAL could not write the files (<first line of its message>). Is the disk full?`
+- Each finished file is closed with `del` (GDAL's `Close()` frees the file twice when it fails, and the process dies) and
+  read back in full, overviews included (`Band.Checksum()`, 6 seconds for case 1): when the disk is full GDAL loses the
+  last bytes without an error (found while building). An error of GDAL becomes `GDAL could not write the files (<first line of its message>). Is the disk full?`
 - The reason why a product is left out is a plain sentence: the text alone of a ValueError, else its type and text. A
   product without tables says `it has no latitude and longitude tables`.
 
@@ -219,14 +221,14 @@ What the code must do beyond the spec's 5.5:
 | `free_form` | Outside a triangle every pixel is empty; for an area of two parts the ground between them is empty and the share is 1 |
 | `small_areas` | Areas of 1 x 1 pixels, and of 101 x 101 with blocks of 100, have share 1 |
 | `newest_on_top` | Where two products overlap, every band is the newer one's; the tag lists it first |
-| `faded_edges` | L1C: the outermost 8 samples show only where no other product has data |
+| `faded_edges` | L1C: the outermost 8 samples and 16 lines show only where no other product has data |
 | `three_polarizations` | `HH, XX, VV` next to four polarizations: five bands, every value in its own band |
 | `empty_nodes` | Nodes without position leave a hole; a table without any, and a product without tables, are left out, with the reason in the answer and in `LEFT_OUT` |
 | `same_whatever_the_machine` | Blocks of 512 with 4 threads give the same pixels as blocks of 4096 with 1 |
 | `across_180` | L1A and L1B whose longitudes jump from 180 to -180: on both sides the same samples as elsewhere, share 1 |
 | `large_values` | Values of 1e6 times the normal come out as they are, and `typical` shows them |
 | `nothing_there` | `No pixel of the area has data.` and no file |
-| `full_disk` | With `RLIMIT_FSIZE` at 60% and at 95% of the file's size (SIGXFSZ ignored): not ok, the message above, no file |
+| `full_disk` | With `RLIMIT_FSIZE` at 60%, 95% and 99.9% of the file's size (SIGXFSZ ignored): not ok, the message above, no file |
 
 `tests/test_geotiff.py` runs every check with the python of every BPS version:
 
