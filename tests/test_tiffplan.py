@@ -286,6 +286,23 @@ def test_a_level_below_that_gains_no_ground_is_not_used():
     assert d["level"] == "ESA's L1A" and .85 < d["share"] < .9
     assert d["shares"] == [("ESA's L1A", d["share"]), ("L0", None)]
     assert len(cat.calls) == 9  # L1A over the area, L1A around it, L0 footprints: no pass is looked up
+    cat = catalogue_of([esa(geometry=part), raw(geometry=part), drifting(raw(mc=6))])  # no run can use the drift slice
+    assert decide(tiff_cfg(AOI, "L1A"), cat.search)["shares"][-1] == ("L0", None) and len(cat.calls) == 9
+
+
+def test_dates_that_make_no_stack_do_not_hide_the_level_below():
+    west, east = box(-1, -1, .5, 2), box(.5, -1, 2, 2)
+    l1c = [esa("STA__1S", c, geometry=west) for c in (1, 2, 3)]
+    l1c += [esa("STA__1S", c, 6, geometry=east) for c in (1, 2)]
+
+    def l1a(dates):
+        frames = (5, box(-1, -1, .6, 2)), (6, box(.4, -1, 2, 2))  # they overlap, so that narrowing leaves no gap
+        return [esa(cycle=c, frame=f, geometry=g) for c in range(1, dates + 1) for f, g in frames]
+
+    d = decide(tiff_cfg(AOI, "L1C"), catalogue_of(l1c + l1a(3)).search)
+    assert d["level"] == "stacks from ESA's L1A" and d["share"] >= .999
+    d = decide(tiff_cfg(AOI, "L1C"), catalogue_of(l1c + l1a(2) + [raw(c) for c in (1, 2, 3)]).search)
+    assert d["level"] == "L0" and d["share"] >= .999
 
 
 def test_stacks_that_only_look_wider_do_not_replace_esas_l1c():
@@ -313,6 +330,10 @@ def test_l0_is_used_when_nothing_above_makes_a_stack_though_it_reaches_no_furthe
     d = decide(tiff_cfg(AOI, "L1C"), cat.search)
     assert d["level"] == "L0" and d["share"] >= .999
     assert d["shares"] == [("ESA's L1C", 0), ("stacks from ESA's L1A", 0), ("L0", d["share"])]
+    # also when a unit above has the area inside its footprint, but only in the margin that is not trusted
+    edge = catalogue_of([esa("DGM__1S", geometry=box(-1, -1, .02, 2)), raw(geometry=box(-1, -1, .5, 2))])
+    d = decide(tiff_cfg(box(0, 0, .02, 1), "L1B"), edge.search)
+    assert d["level"] == "L0" and d["share"] >= .999
 
 
 def test_two_l0_dates_make_no_stack():

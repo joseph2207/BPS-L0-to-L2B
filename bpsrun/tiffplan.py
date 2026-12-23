@@ -178,7 +178,8 @@ def _l0_ground(raw, direction: str, cycle: int, l1a: list[dict]):
 
 def decide(cfg, search=catalogue.search) -> dict:
     """The level to use and its units: the first level that covers the area, else the one that covers most. A level
-    below counts only when it reaches more than GAIN of the area outside every product above it."""
+    below counts only when it reaches more than GAIN of the area outside the footprints of every unit above it
+    (ESA's product, or a stack of enough dates), or when nothing above gives data over the area."""
     aoi, out, dropped = cfg.aoi, cfg.desired_output, set()
     best, shares, above = {"level": "L0", "units": [], "share": 0.0, "found": None}, [], Polygon()
 
@@ -196,7 +197,7 @@ def decide(cfg, search=catalogue.search) -> dict:
             best = {"level": name, "units": chosen, "share": shares[-1][1], "all": units, "found": None}
         if best["share"] >= COVERED:
             return best | {"shares": shares, "dropped_ids": sorted(dropped)}
-        above = unary_union([above, *(r["full"] for r in records)])
+        above = unary_union([above, *(u["full"] for u in units)])
     # L0: a look at the footprints first, because find_passes asks the catalogue about 100 times
     l1a = _records(cfg, "L1A", search, dropped, margin=0.5)
 
@@ -204,8 +205,8 @@ def decide(cfg, search=catalogue.search) -> dict:
         return [r for r in l1a if r["pass"] == pid]
 
     look = [r | {"ground": _l0_ground(r["full"], r["direction"], r["cycle"], of(r["pass"]))}
-            for r in _records(cfg, "L0", search, set())]
-    if best["units"] and not gains(look):  # with no unit above, any ground counts
+            for r in _records(cfg, "L0", search, set()) if r["cycle"]]  # find_passes reads no orbit drift slice
+    if best["units"] and not gains(look):  # with no data above, any ground counts
         return best | {"shares": shares + [("L0", None)], "dropped_ids": sorted(dropped)}
     found = l0plan.find_passes(aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search, tiff=True)
     units = []
