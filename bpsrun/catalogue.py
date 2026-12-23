@@ -45,7 +45,7 @@ def fd_filter(phase: str, coverage: int) -> str:
             f"and eofeos:global_coverage_id='{coverage}'")
 
 
-ID = re.compile(r"^BIO_(S[123])_([A-Z0-9_]{7})_(\d{8}T\d{6})_(\d{8}T\d{6})_([TI])_G(\d\d)_M(\d\d)_C(\d\d)"
+ID = re.compile(r"^BIO_(S[123])_([A-Z0-9_]{7})_(\d{8}T\d{6})_(\d{8}T\d{6})_([TI])_G(\d\d)_M(\d\d)_C(\d\d|DR)"
                 r"_T(\d{3})_F(\d{3}|___)_(\d\d)_([0-9A-Z]{6})$")
 AUX_TAIL = re.compile(r"_(\d{8}T\d{6})_(\d{8}T\d{6})_(\d\d)_([0-9A-Z]{6})$")
 AUX_COLLECTIONS = ["BiomassAux", "BiomassAuxIOC", "BiomassAuxRest"]
@@ -55,13 +55,14 @@ def _stamp(s):
     return datetime.strptime(s, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
 
 
-def parse_id(pid: str) -> dict:
+def parse_id(pid: str, drift: bool = False) -> dict:
+    """The parts of a level product's id. drift: also the products of the orbit drift periods ("CDR"), as cycle 0."""
     m = ID.match(pid)
-    if not m:
+    if not m or (m[8] == "DR" and not drift):
         raise ValueError(f"unrecognised product id: {pid}")
     sw, pt, a, b, ph, gc, mc, cy, tr, fr, bl, gen = m.groups()
     return {"swath": sw, "ptype": pt, "start": _stamp(a), "stop": _stamp(b), "phase": ph,
-            "gc": int(gc), "mc": int(mc), "cycle": int(cy), "track": int(tr),
+            "gc": int(gc), "mc": int(mc), "cycle": 0 if cy == "DR" else int(cy), "track": int(tr),
             "frame": None if fr == "___" else int(fr), "baseline": bl, "gen": int(gen, 36)}
 
 
@@ -79,7 +80,7 @@ def _get(url, params=None):
         if n:
             time.sleep(BACKOFF * 2 ** (n - 1))
         try:
-            r = requests.get(url, params=params, timeout=60)
+            r = requests.get(url, params=params, timeout=20)
         except requests.RequestException as e:
             last = type(e).__name__
             continue

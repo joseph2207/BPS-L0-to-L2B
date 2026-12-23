@@ -8,6 +8,7 @@ from shapely import wkt
 from shapely.ops import unary_union
 
 from bpsrun import catalogue, l0plan
+from bpsrun.config import MAX_DATES, MIN_DATES
 from bpsrun.frames import estimate_frames
 from bpsrun.plan import SCHEMA, PlanError, inputs_hash
 from bpsrun.runner import RAM_SHARE
@@ -15,10 +16,9 @@ from bpsrun.versions import tag_for
 
 TOD_MARGIN_S = 15  # the orbit drifts about 2 s per cycle
 COVER_TOL = 0.02  # degrees, about 2 km: tune on MAAP
-MIN_DATES, MAX_DATES = 2, 8
 STA_UNKNOWN_S = 33.0  # longest merged frame: 21 s + 12 s
 NOMINAL_S = 21.0  # BPS's NOMINAL_SWATH_DURATION
-STA_GB = 0.5  # per STA__1S (design section 4: 0.47 to 0.50 GB)
+STA_GB = l0plan.SIZE_GB["STA__1S"]  # per STA__1S (design section 4: 0.47 to 0.50 GB)
 STA_RUN_S = (480, 1800)  # seconds per stack, fast and slow
 
 
@@ -145,7 +145,6 @@ def _disk_gb(passes: dict, l1a: dict) -> float:
 def _estimates(cfg, passes: dict, l1a: dict, covered: dict) -> dict:
     """covered: pass id -> the footprint of the L1A used as it is over that pass, or None. Sets each entry's
     est_frames and est_runs."""
-    plan = {"passes": passes, "l1a": l1a}
     for pid, ps in passes.items():
         done = covered[pid].buffer(COVER_TOL) if covered[pid] is not None else None
         for e in ps["cycles"]:
@@ -154,6 +153,12 @@ def _estimates(cfg, passes: dict, l1a: dict, covered: dict) -> dict:
             if done is not None:
                 todo = [f for f in todo if f.difference(done).area > 0]
             e["est_frames"], e["est_runs"] = len(slices), len(todo)
+    return l1c_estimates(passes, l1a)
+
+
+def l1c_estimates(passes: dict, l1a: dict) -> dict:
+    """What these L1A stacks and passes take, from the entries' est_runs."""
+    plan = {"passes": passes, "l1a": l1a}
     entries = [e for ps in passes.values() for e in ps["cycles"]]
     runs, l0_stacks = sum(e["est_runs"] for e in entries), sum(map(_l0_stacks, passes.values()))
     gb = sum(map(_l1a_gb, l1a.values()))
@@ -224,12 +229,9 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
             msg += (" (major cycles still being acquired: "
                     + ", ".join(sorted({i.get("stack") or i["pass"] for i in incomplete})) + ")")
         raise PlanError(msg)
-    types = ["AUX_PPS___"] + ["AUX_INS___", "AUX_PP1___"] * bool(passes)
-    cands = {t: catalogue.aux_items(t, search=search, newest_only=False) for t in types}
-    if not cands["AUX_PPS___"]:
-        raise PlanError("No AUX_PPS___ found in the catalogue.")
-    if empty := [t for t, c in cands.items() if not c]:
-        raise PlanError(f"No {' or '.join(empty)} found in the catalogue.")
+    cands = l0plan.aux_candidates(["AUX_PPS___"], search)
+    if passes:
+        cands |= l0plan.aux_candidates(["AUX_INS___", "AUX_PP1___"], search)
     return {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
             "searched_at": datetime.now(timezone.utc).isoformat(), "passes": passes, "l1a": l1a, "starts": starts,
             "skipped": skipped, "left_out": found["left_out"], "incomplete": incomplete,
@@ -264,21 +266,27 @@ def format_l1c_plan(plan) -> str:
     return "\n".join(L + l0plan.plan_notes(plan))
 
 
-def _marked(path: Path, version: str) -> bool:
-    """True when the unit's marker (written by the L1C run) is of this version and its tag."""
+def _marked(path: Path, version: str, area: str | None = None) -> bool:
+    """True when the unit's marker (written by the L1C run) is of this version, its tag and area."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError):
         return False
-    return isinstance(m, dict) and m.get("version") == version and m.get("tag") == tag_for(version)
+    return (isinstance(m, dict) and m.get("version") == version and m.get("tag") == tag_for(version)
+            and m.get("area") == area)
 
 
-def check_l1c_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
-    v = cfg.bps_version
-    d = Path(out_dir) / f"v{v}" / "L1C"
-    l1a = {sid: s for sid, s in plan["l1a"].items() if not _marked(d / sid / ".complete", v)}
-    passes = {pid: ps for pid, ps in plan["passes"].items() if not _marked(d / f".pass_{pid}.complete", v)}
+def l1c_remaining(plan, out_dir: Path, version: str) -> tuple[float, float]:
+    """(GB still to download, GB of disk) for the stacks and passes without a valid marker."""
+    d = Path(out_dir) / f"v{version}" / "L1C"
+    l1a = {sid: s for sid, s in plan["l1a"].items() if not _marked(d / sid / ".complete", version)}
+    passes = {pid: ps for pid, ps in plan["passes"].items()
+              if not _marked(d / f".pass_{pid}.complete", version, l0plan.marker_area(plan))}
     # a product shared by several passes is downloaded once
     entries = [e for ps in passes.values() for e in ps["cycles"]]
     rem = sum(map(_l1a_gb, l1a.values())) + sum(l0plan._l0_products(entries).values())
-    l0plan.refuse_over_limits(rem, _disk_gb(passes, l1a), cfg, in_dir)
+    return rem, _disk_gb(passes, l1a)
+
+
+def check_l1c_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
+    l0plan.refuse_over_limits(*l1c_remaining(plan, out_dir, cfg.bps_version), cfg, in_dir)

@@ -1,8 +1,8 @@
 """Results for ESA MAAP Processing (Insula Intellect).
 
 Intellect saves only the folders in outDir named after an output ID, so the run's results are
-zipped into outDir/products (one zip per L2B product) and outDir/report (one zip with the report,
-the plan and all the logs).
+zipped into outDir/products (one zip per L2B product; the files of tiff_only as they are) and
+outDir/report (one zip with the report, the plan and all the logs).
 """
 from __future__ import annotations
 
@@ -72,8 +72,9 @@ def export_report(out_dir: Path) -> Path | None:
 
 
 def export_outputs(out_dir: Path) -> tuple[int, Path | None]:
-    """Zip each L2B product of a done tile into out_dir/products, then the report into
-    out_dir/report. Returns the number of product zips and the report zip (None if nothing to save)."""
+    """Zip each L2B product of a done tile into out_dir/products, move the files of tiff_only there, then zip
+    the report into out_dir/report. Returns the number of files in products and the report zip (None if
+    nothing to save)."""
     out_dir = Path(out_dir)
     if not out_dir.is_dir():
         return 0, None
@@ -82,5 +83,7 @@ def export_outputs(out_dir: Path) -> tuple[int, Path | None]:
     for prod in _done_products(out_dir):
         if prod.is_dir():  # one file per product: a product is a folder tree
             _zip_folder(prod, products / f"{prod.name}.zip")
-    n = len(list(products.glob("*.zip")))  # includes products exported one by one during the run
+        elif prod.is_file():
+            shutil.move(prod, products / prod.name)
+    n = len(list(products.iterdir()))  # includes products exported one by one during the run
     return n, export_report(out_dir)

@@ -11,7 +11,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bpsrun import catalogue, download, intellect, plan as plan_mod, preflight, runner, versions
+from bpsrun import catalogue, download, intellect, plan as plan_mod, preflight, runner, tiffplan, versions
 from bpsrun.auth import AuthError, Token
 from bpsrun.config import InputError, load_config, write_template
 
@@ -54,7 +54,7 @@ def _setup_log(out_dir: Path) -> logging.Logger:
 
 
 def _cleanup(in_dir: Path) -> None:
-    for d in (in_dir / "AUX", in_dir / "L2A_PREV", *sorted((in_dir / "L1C").glob("*")),
+    for d in (in_dir / "AUX", in_dir / "L2A_PREV", in_dir / "ESA", *sorted((in_dir / "L1C").glob("*")),
               *sorted((in_dir / "L1A").glob("*")), *sorted((in_dir / "L0").glob("*"))):
         download.cleanup_partial(d)
 
@@ -97,7 +97,7 @@ def _append(path: Path, msg: str) -> None:
 
 
 def _export(env) -> None:
-    """Zip the results into the Intellect output folders; never changes the exit code."""
+    """Put the results into the Intellect output folders; never changes the exit code."""
     out = _out_dir(env)
     try:
         n, rep = intellect.export_outputs(out)
@@ -152,10 +152,15 @@ def _run(cmd: str, env, log_holder: list) -> int:
         raise InputError(f"BPS {v} is not installed correctly in this image.")
     preflight.check_writable(in_dir, out_dir)
     log = log_holder[0] = _setup_log(out_dir)
-    resources = preflight.find_resources({"AGB": "AGB", "L1": "L1", "L1C": "L1C"}.get(cfg.desired_output, "FH"), res_roots)
-    gb = preflight.memory_gb()
-    warns += preflight.check_memory(cfg.desired_output, gb)
-    cpu = preflight.cpus()
+    kind = "L1" if cfg.desired_output in ("L1A", "L1B") else cfg.desired_output
+
+    def bps_needs() -> dict:
+        """The resource folders. Refuses a machine without them, or without the memory."""
+        found = preflight.find_resources(kind, res_roots)
+        warns.extend(preflight.check_memory(kind, preflight.memory_gb()))
+        return found
+    resources = {} if cfg.tiff_only else bps_needs()  # tiff_only: only the plan knows whether BPS must run
+    gb, cpu = preflight.memory_gb(), preflight.cpus()
 
     image = manifest.get("image", {})
     log.info("bpsrun: BPS %s, tag %s, image %s (%s)", v, info["tag"],
@@ -163,17 +168,24 @@ def _run(cmd: str, env, log_holder: list) -> int:
     if info.get("fixes"):
         log.info("BPS %s includes ESA's fixes from a later BPS release: %s", v, ", ".join(info["fixes"]))
     log.info("Inputs: %s", cfg.public_dict())
-    log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
+    if not cfg.tiff_only:
+        log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
     for w in warns:
         log.info("Warning: %s", w)
     token = Token(cfg.token)
     token.bearer()  # fail fast on a bad token
     if cmd == "check":
+        if cfg.tiff_only:
+            log.info("Whether BPS must run, and so whether this machine has the memory and the resource folders for "
+                     "it, is known only from the plan.")
         log.info("Checks passed.")
         return 0
 
     plan, reused = plan_mod.load_or_build(cfg, out_dir)
     log.info("%s plan:\n%s", "Saved" if reused else "New", plan_mod.format_plan(plan))
+    if cfg.tiff_only and tiffplan.needs_bps(plan):
+        resources = bps_needs()
+        log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
     plan_mod.check_limits(plan, cfg, in_dir, out_dir)
     if cmd == "plan" or cfg.plan_only:
         log.info("Plan written to %s. Nothing was downloaded.", out_dir / "plan.json")
@@ -230,7 +242,7 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
             if env.get("INTELLECT_OUTPUTS") == "1":
                 # the job's work folder is thrown away afterwards: drop the downloads to make room
                 # for the log line and the export, which _hard_exit would otherwise skip
-                for d in (*(_in_dir(env) / n for n in ("L1C", "L1A", "L0")), _work_root(env)):
+                for d in (*(_in_dir(env) / n for n in ("L1C", "L1A", "L0", "ESA")), _work_root(env)):
                     shutil.rmtree(d, ignore_errors=True)
                 _say(holder, env, f"The disk is full{where}. Choose a smaller area, "
                      "or ask the owner of the service to raise its Storage.")

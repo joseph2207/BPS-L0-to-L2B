@@ -13,7 +13,8 @@ from datetime import datetime
 from pathlib import Path
 
 from bpsrun import auxread, catalogue, download, frames, intellect, l0plan, versions
-from bpsrun.l1cplan import MIN_DATES, stack_dates, stack_needs
+from bpsrun.config import MAX_DATES, MIN_DATES
+from bpsrun.l1cplan import stack_dates, stack_needs
 from bpsrun.l1run import (_aux_ids, _download_failed, _marker, _pass_key, _stamp, check_l1_resources, choose_aux,
                           drop_cycles_without_tec, first_readable, not_valid, run_pass)
 from bpsrun.l1run import _download as _download_l0
@@ -127,7 +128,8 @@ def _sid(pid: str, unit: dict) -> str:
     return f"{pid}_F{unit['inputs']['frame']['id']:03d}"
 
 
-def stacks_of_pass(pid: str, results: list[dict]) -> tuple[dict[str, list[dict]], list[dict]]:
+def stacks_of_pass(pid: str, results: list[dict],
+                   limits: tuple[int, int] = (MIN_DATES, MAX_DATES)) -> tuple[dict[str, list[dict]], list[dict]]:
     """run_pass's done L1 results grouped by frame into {stack id: units in cycle order}, and the frames left
     out (also one none of whose dates was made) with why."""
     by_frame: dict[str, list[dict]] = {}
@@ -140,8 +142,8 @@ def stacks_of_pass(pid: str, results: list[dict]) -> tuple[dict[str, list[dict]]
     for sid, units in sorted(by_frame.items()):
         units.sort(key=lambda u: u["id"])
         why = None
-        if len(units) < 2:
-            why = f"a stack needs 2 to 8 dates: {len(units)} could be made"
+        if len(units) < limits[0]:
+            why = f"a stack needs {limits[0]} to {limits[1]} dates: {len(units)} could be made"
         else:
             first = _scs_footprint(units[0])
             for u in units[1:]:
@@ -250,7 +252,7 @@ def _pass(ctx: Context, pid: str, choices: dict, pps: dict, err: str | None, pre
     for u in failed:
         if "inputs" in u:  # download and framing failures are not L1 dates
             bad_dates.setdefault(_sid(pid, u), []).append(u)
-    stacks, left = stacks_of_pass(pid, r["results"])
+    stacks, left = stacks_of_pass(pid, r["results"], ctx.cfg.date_limits)
     lost = {x["stack"]: x["reason"] for x in left if x["stack"] in bad_dates}
     not_made = [x for x in left if x["stack"] not in lost]
     for x in not_made:
@@ -299,9 +301,11 @@ def run_l1c(ctx: Context) -> dict:
         dropped = drop_cycles_without_tec(plan, choices)
         for x in dropped:
             ctx.log.info("Left out: %s L0 frame %s cycle %s: %s", x["pass"], x["l0_frame"], x["cycle"], x["reason"])
+        least, most = cfg.date_limits
         for pid, ps in list(plan["passes"].items()):  # may have lost cycles
-            if (n := len({e["cycle"] for e in ps["cycles"]})) < MIN_DATES:
-                ctx.log.info("Pass %s left out: L0 has %d date of it, and a stack needs 2 to 8.", pid, n)
+            if (n := len({e["cycle"] for e in ps["cycles"]})) < least:
+                ctx.log.info("Pass %s left out: L0 has %d date%s of it, and a stack needs %d to %d.",
+                             pid, n, "" if n == 1 else "s", least, most)
                 del plan["passes"][pid]
     pps = choose_pps(ctx)
     check_fnf(ctx)

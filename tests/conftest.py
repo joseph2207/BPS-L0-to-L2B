@@ -37,6 +37,10 @@ def stub_bin(tmp_path, manifest):
             f = d / exe
             f.write_text(f'#!/bin/sh\nexec "{py}" -I "{stub}" {kind} "$@"\n')
             f.chmod(0o755)
+        # for geotiff.py: bpsrun points PROJ_DATA and GDAL_DATA at the share folder beside this bin, which is not there
+        share, f = py.parents[1] / "share", d / "python"
+        f.write_text(f'#!/bin/sh\nexec env PROJ_DATA="{share}/proj" GDAL_DATA="{share}/gdal" "{py}" "$@"\n')
+        f.chmod(0o755)
         return d
 
     return make

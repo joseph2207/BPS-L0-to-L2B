@@ -18,9 +18,9 @@ def aux_id(ptype, start, stop, baseline="01", created="E005HC") -> str:
     return f"BIO_{ptype}_{start}_{stop}_{baseline}_{created}"
 
 
-def item(pid, geometry=None, start=None, stop=None) -> dict:
+def item(pid, geometry=None, start=None, stop=None, direction=None, datatake=None, bps=None) -> dict:
     try:
-        p = parse_id(pid)
+        p = parse_id(pid, drift=True)
         props = {"product:type": f"{p['swath']}_{p['ptype']}", "eofeos:global_coverage_id": p["gc"],
                  "eofeos:major_cycle_id": p["mc"], "track": p["track"], "frame": p["frame"],
                  "version": p["baseline"]}
@@ -31,6 +31,8 @@ def item(pid, geometry=None, start=None, stop=None) -> dict:
         a, b = _stamp(m[1]), _stamp(m[2])
     props["start_datetime"] = start or a.isoformat()
     props["end_datetime"] = stop or b.isoformat()
+    if direction:
+        props |= {"sat:orbit_state": direction, "eopf:datatake_id": datatake, "processing:software": {"BPS": bps}}
     return {"id": pid, "geometry": geometry, "properties": props,
             "assets": {"product": {"href": f"https://example.invalid/{pid}.zip", "file:size": 1}}}
 

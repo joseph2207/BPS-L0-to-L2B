@@ -354,6 +354,18 @@ def test_a_marker_of_another_tag_or_inputs_counts_as_not_done(tmp_path):
     assert remaining_l1_gb(p, tmp_path, "4.5.0") == full
 
 
+def test_a_pass_marker_counts_only_for_its_own_area(tmp_path):
+    p = l1_plan()
+    done_marker(p, tmp_path / "plain")  # of a run without tiff_only
+    done_marker(p, tmp_path / "own", area=p["inputs"]["aoi"])
+    done_marker(p, tmp_path / "other", area=FAR.wkt)
+
+    def finished(plan):
+        return [d for d in ("plain", "own", "other") if remaining_l1_gb(plan, tmp_path / d, "4.5.0") == 0
+                and l0plan.remaining_disk_gb(plan, tmp_path / d, "4.5.0") == 5]
+    assert finished(p) == ["plain"] and finished(p | {"tiff": {}}) == ["own"]
+
+
 def test_l1_limits_refuse_downloads_above_the_maximum(tmp_path):
     p = l1_plan()
     p["estimates"]["download_gb"] = 5
@@ -473,3 +485,39 @@ def test_an_l1a_id_without_a_frame_is_dropped():
     cat = FakeCatalogue({"BiomassLevel1a": [scs(), odd]})
     out = find_l1a(AOI, "TOMOGRAPHIC", 1, search=cat.search)
     assert list(out["groups"]) == [f"{PID}_F017"] and out["dropped_ids"] == [odd["id"]]
+
+
+def test_tiff_keeps_a_major_cycle_still_being_acquired():
+    cat = catalogue(complete(1, 2, 3, day1=datetime(2026, 12, 9, 10, tzinfo=timezone.utc)), later=False)
+    out = find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=cat.search, tiff=True)
+    assert cycles(out) == [1, 2, 3] and out["incomplete"] == []
+    assert not [c for c in cat.calls if c[1] is None]  # no request for later L0
+
+
+def test_tiff_leaves_out_a_cycle_without_tec():
+    cat = catalogue(complete(1, 2))
+    cat.items["BiomassAux"] = [i for i in cat.items["BiomassAux"] if "TEC___" not in i["id"] or "20261027" in i["id"]]
+    out = find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=cat.search, tiff=True)
+    assert cycles(out) == [1]
+    assert out["left_out"] == [{"pass": PID, "l0_frame": 4, "cycle": 2, "reason": "no AUX_TEC"}]
+
+
+def test_entries_have_direction_and_acquisition():
+    e = passes(complete(1))["passes"][PID]["cycles"][0]
+    assert (e["direction"], e["acquisition"]) == ("unknown", f"{PID}_1")
+    l0s = complete(1)
+    l0s[0]["properties"] |= {"sat:orbit_state": "ascending", "eopf:datatake_id": "42"}
+    e = passes(l0s)["passes"][PID]["cycles"][0]
+    assert (e["direction"], e["acquisition"]) == ("ascending", "42")
+
+
+def test_item_with_a_direction_and_a_drift_id():
+    i = item(level_id().replace("_C01_", "_CDR_"), direction="ascending", datatake="42", bps="4.4.4")
+    assert i["properties"]["sat:orbit_state"] == "ascending" and i["properties"]["eopf:datatake_id"] == "42"
+    assert i["properties"]["processing:software"] == {"BPS": "4.4.4"} and i["properties"]["frame"] == 4
+
+
+def test_a_null_orbit_state_is_an_unknown_direction():
+    l0s = complete(1)
+    l0s[0]["properties"]["sat:orbit_state"] = None
+    assert passes(l0s)["passes"][PID]["cycles"][0]["direction"] == "unknown"

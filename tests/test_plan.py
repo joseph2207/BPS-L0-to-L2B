@@ -239,3 +239,22 @@ def test_plan_sends_l1c_to_l1cplan(tmp_path, monkeypatch):
     assert p["schema"] == 4 and list(p["l1a"]) == ["S3_G01_M05_T030_F017"]
     assert P.format_plan(p).startswith("L1C: 1 stack(s) from ESA's L1A")
     P.check_limits(p, l1c_cfg(), tmp_path, tmp_path)
+
+
+def test_tiff_only_changes_the_hash_only_when_true():
+    # the hash as before tiff_only, so that saved plans stay
+    assert P.inputs_hash(cfg()) == "522d3c7e43245c8493e8edf39fecaeb3f77a950bbec98191322096238deb19ba"
+    c = cfg(desired_output="L1C")
+    assert P.inputs_hash(dataclasses.replace(c, tiff_only=True)) != P.inputs_hash(c)
+
+
+def test_a_saved_tiff_plan_is_used_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(0, 0, 10**15))
+    from tests.test_tiffplan import AOI, catalogue_of, esa, tiff_cfg
+    c = tiff_cfg(AOI, "L1A")
+    first, reused = P.load_or_build(c, tmp_path, catalogue_of([esa()]).search)
+    again, reused2 = P.load_or_build(dataclasses.replace(c, bps_version="4.4.5"), tmp_path, None)  # without a search
+    assert (reused, reused2) == (False, True) and {**again, "inputs": 0} == {**first, "inputs": 0}
+    assert P.format_plan(first).startswith("GeoTIFF of the area, L1A: 100.0% covered by ESA's L1A\n")
+    assert "\nbps_version=4.4.5 is not used, " in P.format_plan(again)
+    P.check_limits(again, c, tmp_path, tmp_path)

@@ -127,17 +127,62 @@ def test_l1c_and_force_l0(tmp_path):
 def test_force_l0_is_refused_for_l2b(tmp_path, out):
     with pytest.raises(InputError) as e:
         load(tmp_path, desired_output=out, force_l0="true", mission_phase="INT", global_coverage="2")
-    assert str(e.value) == ("force_l0 works with desired_output L1 or L1C in this release; "
+    assert str(e.value) == ("force_l0 works with desired_output L1A, L1B, L1 or L1C in this release; "
                             "L2A, FH, FD and AGB from L0 come in the next release.")
 
 
 def test_l2a_is_not_offered_yet(tmp_path):
     with pytest.raises(InputError) as e:
         load(tmp_path, desired_output="L2A")
-    assert str(e.value) == "desired_output must be L1, L1C, FH, FD or AGB (L2A comes in the next release)."
+    assert str(e.value) == "desired_output must be L1A, L1B, L1, L1C, FH, FD or AGB (L2A comes in the next release)."
 
 
 def test_template_offers_l1c_and_force_l0(tmp_path):
     write_template(tmp_path / "t")
     text = (tmp_path / "t").read_text()
-    assert "# L1, L1C, FH, FD or AGB." in text and "\nforce_l0=false\n" in text
+    assert "# L1A, L1B, L1, L1C, FH, FD or AGB." in text and "\nforce_l0=false\n" in text
+    assert "\ntiff_only=false\n" in text
+
+
+TIFF = {"tiff_only": "true", "desired_output": "L1A", "mission_phase": "TOM"}
+NEEDS_TIFF = "desired_output={} needs tiff_only=true. For the BPS products themselves use desired_output=L1."
+NOT_TIFF = "tiff_only works with desired_output L1A, L1B or L1C in this release."
+
+
+@pytest.mark.parametrize("out", ["L1A", "L1B", "L1C"])
+def test_tiff_only(tmp_path, out):
+    cfg, _ = load(tmp_path, **TIFF | {"desired_output": out, "force_l0": "true"})
+    assert cfg.tiff_only and cfg.force_l0 and cfg.date_limits == (3, 7) and cfg.public_dict()["tiff_only"] is True
+    assert load(tmp_path, desired_output="L1C")[0].date_limits == (2, 8)
+
+
+@pytest.mark.parametrize("over, message", [
+    ({"tiff_only": "true", "desired_output": "FH"}, NOT_TIFF),
+    ({"tiff_only": "true", "desired_output": "L1"}, NOT_TIFF),
+    ({"tiff_only": "true", "desired_output": "FD", "force_l0": "true"}, NOT_TIFF),  # before FD's and force_l0's rules
+    ({"desired_output": "L1A"}, NEEDS_TIFF.format("L1A")),
+    ({"desired_output": "L1B"}, NEEDS_TIFF.format("L1B")),
+    ({"desired_output": "L2A"},
+     "desired_output must be L1A, L1B, L1, L1C, FH, FD or AGB (L2A comes in the next release)."),
+    ({"force_l0": "true"}, "force_l0 works with desired_output L1A, L1B, L1 or L1C in this release; L2A, FH, FD and "
+                           "AGB from L0 come in the next release."),
+    (TIFF | {"aoi": "MULTIPOLYGON(((179 0,180 0,180 1,179 0)),((-180 0,-179 0,-180 1,-180 0)))"},
+     "With tiff_only the area cannot lie on both sides of the 180th meridian. Run it as two areas."),
+    (TIFF | {"aoi": "POLYGON((0 0, 1 1, 0 0, 0 0))"}, "aoi has no surface.")])
+def test_tiff_only_messages(tmp_path, over, message):
+    with pytest.raises(InputError) as e:
+        load(tmp_path, **over)
+    assert str(e.value) == message
+
+
+def test_tiff_only_keeps_the_surfaces_of_a_repaired_area(tmp_path):
+    spike = "POLYGON((0 0, 1 0, 1 1, 0 1, 0 0, -1 0, 0 0))"
+    cfg, warns = load(tmp_path, **TIFF | {"aoi": spike})
+    assert cfg.aoi.geom_type == "Polygon" and cfg.aoi.bounds == (0, 0, 1, 1) and any("repaired" in w for w in warns)
+
+
+@pytest.mark.parametrize("tiff, area", [("true", 7), ("false", 6)])
+def test_the_repair_of_overlapping_parts(tmp_path, tiff, area):
+    squares = "MULTIPOLYGON(((0 0, 2 0, 2 2, 0 2, 0 0)), ((1 1, 3 1, 3 3, 1 3, 1 1)))"
+    cfg, _ = load(tmp_path, **TIFF | {"tiff_only": tiff, "desired_output": "L1C", "aoi": squares})
+    assert cfg.aoi.area == area

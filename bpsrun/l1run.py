@@ -15,7 +15,6 @@ from pathlib import Path
 from shapely import wkt
 
 from bpsrun import auxread, catalogue, download, frames, intellect, joborder, l0plan, versions
-from bpsrun.l1cplan import MIN_DATES
 from bpsrun.plan import _write
 from bpsrun.preflight import PreflightError
 from bpsrun.runner import Context, RunError, _fresh, _now, _run, exit_code, ver_dir
@@ -120,12 +119,13 @@ def _stamp(ctx: Context, inputs: list, **more) -> dict:
 
 def _marker(path: Path, want: dict) -> dict | None:
     """The marker at path if it holds every value of want; a torn, stale or other version's marker counts as absent.
-    So does a pass marker with skipped frames when want skips none."""
+    So does a pass marker with skipped frames or an area when want has none."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError):
         return None
-    return m if isinstance(m, dict) and all(m.get(k) == v for k, v in {"skip": None, **want}.items()) else None
+    want = {"skip": None, "area": None, **want}
+    return m if isinstance(m, dict) and all(m.get(k) == v for k, v in want.items()) else None
 
 
 def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
@@ -133,17 +133,26 @@ def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
 
 
 def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
-    """The pass marker and what it must hold to count (l0plan._done reads its inputs, version and tag)."""
+    """The pass marker and what it must hold to count (l0plan._done reads its inputs, version, tag and area)."""
     ps = ctx.plan["passes"][pid]
     skip = {"skip": sorted(ps["skip"])} if ps.get("skip") else {}  # none: delivery 1's marker
+    # tiff_only makes the frames of this area only, with date limits of its own; without it: the markers of before
+    area = {"area": ctx.cfg.aoi.wkt} if ctx.cfg.tiff_only else {}
     return (ver_dir(ctx) / "L1" / f".pass_{pid}.complete",
             _stamp(ctx, sorted(l0plan._l0_products(ps.get("all_cycles", ps["cycles"]))),
-                   aux=_aux_ids(ps["cycles"], choices), **skip))
+                   aux=_aux_ids(ps["cycles"], choices), **skip, **area))
+
+
+def _gone(ctx: Context, products: list[str]) -> bool:
+    """Whether products that tiff_only needs were deleted since, by hand or by a plain L1 run of another area."""
+    return ctx.cfg.tiff_only and not all(Path(p).is_dir() for p in products)
 
 
 def _pass_done(ctx: Context, pid: str, choices: dict) -> dict | None:
     """The pass marker, if it counts. One in which an L1C run left frames out does not count for an L1 run."""
     m = _marker(*_pass_key(ctx, pid, choices))
+    if m and _gone(ctx, [p for u in m["results"] for p in u["products"]]):
+        return None
     return m if m and (ctx.cfg.desired_output == "L1C" or not m["info"].get("left_out")) else None
 
 
@@ -221,7 +230,7 @@ def _unit(ctx: Context, pid: str, sw: str, l0: Path, r: dict, choices: dict) -> 
     want = _stamp(ctx, [*(v for v in inputs.values() if isinstance(v, str)), *inputs["AUX_TEC"],
                         *inputs["frame"].values()])
     u = {"id": uid, "kind": "L1", "status": "done", "products": [], "message": "", "inputs": inputs}
-    if (m := _marker(out / ".complete", want)):
+    if (m := _marker(out / ".complete", want)) and not _gone(ctx, m["products"]):
         return u | {"products": m["products"]}
     res, aux = ctx.resources, ctx.in_dir / "AUX"
     v = _values(ctx, sw, l0, e, out) | {
@@ -319,11 +328,11 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
             on_l1()
         return u
 
-    left_out = []
+    left_out, (least, most) = [], ctx.cfg.date_limits
     for fr in kept:
         rs = by_frame[fr]
-        if ctx.cfg.desired_output == "L1C" and len(rs) < MIN_DATES:  # no L1 run for a frame that cannot be stacked
-            why = f"L0 has {len(rs)} date of it and a stack needs 2 to 8"
+        if ctx.cfg.desired_output == "L1C" and len(rs) < least:  # no L1 run for a frame that cannot be stacked
+            why = f"L0 has {len(rs)} date{'' if len(rs) == 1 else 's'} of it and a stack needs {least} to {most}"
             left_out.append({"stack": f"{pid}_F{fr:03d}", "reason": why})
             ctx.log.info("Frame %03d of %s: left out, %s.", fr, pid, why)
             continue
@@ -340,8 +349,9 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
             units = [units[0] if r is probe else unit(r) for r in rs]
             why = "its L1 footprint is outside the area" if misses(units) else None
         if why:
-            for u in units:
-                shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
+            if not ctx.cfg.tiff_only:  # with it, the files of another area over this outDir may be drawn from them
+                for u in units:
+                    shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
             dropped.append({"frame": fr, "why": why})
             ctx.log.info("%s frame %03d: dropped, %s", pid, fr, why)
         else:

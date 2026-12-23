@@ -320,8 +320,10 @@ def test_wgs84_fallback_fails_the_unit(l1ctx, monkeypatch):
 
 
 def test_rerun_skips_done_work_and_redoes_changed_inputs(l1ctx, count):
+    l1ctx.export = True  # the products are zipped and deleted, and the work still counts as done
     first = run_pass(l1ctx, P1, given_choices(l1ctx))
     calls = count()
+    assert not any(Path(p).exists() for u in first["results"] for p in u["products"])
     assert run_pass(l1ctx, P1, given_choices(l1ctx)) == first and count() == calls
     prepare_l0(l1ctx)  # the clean pass deleted its L0, which the changed L1 runs need again
     second = run_pass(l1ctx, P1, given_choices(l1ctx, pp1=PP1_OLD))
@@ -342,6 +344,20 @@ def test_a_new_version_redoes_framing_and_l1(l1ctx, stub_bin, count):
     assert {u["status"] for u in r["results"]} == {"done"}
     for v in ("4.4.5", "4.5.0"):
         assert sorted(p.name for p in (l1ctx.out_dir / f"v{v}" / "L1").iterdir()) == [f".pass_{P1}.complete", *UNITS]
+
+
+@pytest.mark.parametrize("tiff_first", [False, True])
+def test_runs_with_and_without_tiff_only_do_not_take_each_others_pass(l1ctx, monkeypatch, tiff_first):
+    north = box(-79.8, 11.2, -79.5, 11.5)  # over the estimates of frames 19 and 20 only
+    l1ctx.plan["passes"][P1]["cycles"].pop()  # one date
+    for tiff_only in (tiff_first, not tiff_first):
+        aoi, lat, frames = (north, 11.3, (19, 20)) if tiff_only else (AOI, 9.1, (17, 18))
+        monkeypatch.setenv("STUB_FOOTPRINT", f"{lat} -79.7 {lat} -79.6 {lat + .1} -79.6 {lat + .1} -79.7")
+        l1ctx.cfg = dataclasses.replace(l1ctx.cfg, aoi=aoi, desired_output="L1A" if tiff_only else "L1",
+                                        tiff_only=tiff_only)
+        prepare_l0(l1ctx)  # a clean pass deletes its L0
+        r = run_pass(l1ctx, P1, given_choices(l1ctx))
+        assert [u["id"] for u in r["results"]] == [f"{P1}_F{n:03d}_C01" for n in frames]
 
 
 def test_a_failed_first_pass_stops_the_run(l1ctx, monkeypatch):
@@ -508,3 +524,13 @@ def test_a_pass_marker_records_its_skipped_frames(l1ctx, count):
     del l1ctx.plan["passes"][P1]["skip"]  # e.g. force_l0: a marker with skipped frames does not cover them
     prepare_l0(l1ctx)
     assert [u["id"] for u in run_pass(l1ctx, P1, given_choices(l1ctx))["results"]] == UNITS
+
+
+def test_tiff_only_makes_no_l1_run_for_a_frame_with_2_dates(l1ctx, count, caplog):
+    caplog.set_level("INFO")
+    l1ctx.cfg = dataclasses.replace(l1ctx.cfg, desired_output="L1C", tiff_only=True)
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    why = "L0 has 2 dates of it and a stack needs 3 to 7"
+    assert count() == ["L1F", "L1F"] and r["results"] == []
+    assert r["info"]["left_out"] == [{"stack": f"{P1}_F{f:03d}", "reason": why} for f in (17, 18)]
+    assert f"Frame 017 of {P1}: left out, {why}." in caplog.text

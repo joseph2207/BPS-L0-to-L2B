@@ -443,3 +443,9 @@ def test_fd_tile_without_any_previous_fd_is_no_data(tmp_path, srv, stub_bin, mon
     assert statuses(rep) == {"N05W061": "no_data", "N05W060": "done"}  # N05W061: STACK_A only
     assert rep["targets"][0]["message"] == "No previous FD for any of its stacks."
     assert count.read_text().split() == ["L2A", "L2A", "FD"]  # no all-no-data L2B for N05W061
+
+
+def test_explain_names_who_failed(tmp_path):
+    log = tmp_path / "x.log"
+    assert explain(-9, 0, log, 4, who="The TIFF step").startswith("The TIFF step ran out of memory")
+    assert explain(3, 0, log, who="The TIFF step").startswith("The TIFF step exited with code 3")
