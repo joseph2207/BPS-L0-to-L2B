@@ -267,7 +267,8 @@ def test_geotiff(check, version, manifest, tmp_path):
   unit of that level), `shares` (`[(level, share, or None when L0 cannot add ground)]`), `found` (the answer of
   `find_passes`, or None), `l1a` (for L0: ESA's L1A records around the area) and `dropped_ids`. ESA units also have
   `item`, `version` and `baseline`; stacks have `dates` (their records, oldest first); L0 units have `dates` (their
-  entries of `find_passes`). `tiffplan.COVERED`, `ADDS`, `GAIN`, `SOURCE`.
+  entries of `find_passes`), `frames` (number to footprint of the frames of ESA's L1A that the slice makes) and `guess`
+  (the ground where ESA has no L1A), for a stack those of its newest date. `tiffplan.COVERED`, `ADDS`, `GAIN`, `SOURCE`.
 
 - [ ] **Step 1: Write the failing tests.** On the real records (`CASE1`, `CASE2`: the areas of the spec's section 2;
   `SULAWESI = box(121.36, -2.35, 121.44, -2.27)`; `shown()` gives `(pass, frame, date)` of the units):
@@ -314,7 +315,8 @@ The rules, on simple grounds (an area of one degree, units given as `name, day, 
 | `a_pass_from_l0_gives_its_newest_seven_dates` | L0 frames with cycles 1 to 7 and 2 to 8: cycles 2 to 8 for both, because BPS joins the dates of all L0 frames of a pass |
 | `two_l0_dates_make_no_stack`, `the_newest_l0_date_needs_its_aux_files`, `nothing_anywhere` | |
 | `the_l0_footprint_is_cut_on_the_far_side_where_esa_has_no_l1a` | Share `1 - 23 km`, ascending and descending; with L1A of another date, that footprint without 3 km per side |
-| `each_frame_comes_from_the_slice_that_holds_it` | Two consecutive slices, small areas on both sides of the border between their frames. With ESA's L1A: only the slice that makes the frame. Without: both, and only one far from the border |
+| `each_frame_comes_from_the_slice_that_holds_it` | Two consecutive slices, small areas on both sides of the border between their frames; within a track, and slice 62 followed by slice 1 of the next track. With ESA's L1A: only the slice that the frame's number names. Without: both, oldest first, and only one far from the border |
+| `a_frame_counts_for_its_own_slice_from_half_of_it` | Just above and just below half of the frame in its slice; a partial frame that lies whole in two slices counts for its own only |
 | `the_search_stays_inside_the_limits_of_the_catalogue`, `products_of_another_phase_or_coverage_are_not_used` | Boxes within 180 and 90 degrees; the filters |
 
 - [ ] **Step 2: Run them and see them fail** (no module `tiffplan`).
@@ -362,10 +364,10 @@ What goes into the keys that the runs read:
 - Stacks from ESA's L1A: `l1a[<stack id>]` as `build_l1c_plan` makes it, with the chosen dates as `products`; `starts`
   has `L1A` and the baseline; `aux_candidates` has AUX_PPS.
 - L0: `passes[<pass id>]` is the pass of `find_passes` with the chosen entries as `cycles` and `known`: frame to the
-  union of its L1A footprints in `decide`'s `l1a`, as `l0plan.known_footprints` gives it. An entry's `est_runs` counts
-  the known frames of its slice (`tiffplan._l0_frames`) over the area, or without any the estimated slices, as
-  `build_l1_plan` does. For L1C also `skip` = `{}`, and `starts` of the known frames: `L0`, with why `force_l0` or
-  `ESA's L1A does not cover the area`. `aux_candidates` has AUX_INS and AUX_PP1, and AUX_PPS for L1C.
+  union of its L1A footprints in `decide`'s `l1a`, as `l0plan.known_footprints` gives it. An entry's `est_runs` is the
+  number of its unit's `frames` that touch the area, plus the slices of `estimate_frames` (as in `build_l1_plan`) that
+  touch the unit's `guess` inside the area. For L1C also `skip` = `{}`, and `starts` of the known frames: `L0`, with why
+  `force_l0` or `ESA's L1A does not cover the area`. `aux_candidates` has AUX_INS and AUX_PP1, and AUX_PPS for L1C.
 
 Estimates: `download_gb`, `disk_gb` and `hours` are those of `l1_estimates` or `l1c_estimates`, or for ESA's products the
 sum of their sizes, that sum plus the largest plus 5, and the download at `l0plan.MBPS`. To each is added: `disk_gb` the
