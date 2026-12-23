@@ -1,11 +1,12 @@
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 from shapely.geometry import box, mapping
 
-from bpsrun import tiffplan
+from bpsrun import l0plan, tiffplan
 from bpsrun.catalogue import parse_id
 from bpsrun.config import Config
 from bpsrun.tiffplan import choose, decide, share
@@ -150,6 +151,25 @@ def test_passes_are_joined_newest_first_without_those_the_others_make_useless():
 def test_an_older_date_fills_what_the_newest_dates_leave():
     assert chosen(unit("A", 9, -1, .4), unit("A", 2, -1, .55), unit("A", 5, -1, .45), unit("B", 8, .5, 2)) == [
         ("A", 2), ("B", 8)]
+    # the one that fills most, not the newest of the older ones: that would take days 5 and 4
+    older = unit("A", 5, .35, .5), unit("A", 4, .5, .65), unit("A", 2, .38, .62)
+    assert chosen(unit("A", 9, -1, .4), *older, unit("B", 8, .6, 2)) == [("A", 2), ("B", 8), ("A", 9)]
+
+
+def test_a_product_is_used_from_a_thousandth_of_the_area():
+    newest = unit("A", 9, -1, .5)
+    for east, used in ((.5008, False), (.5012, True)):
+        assert (("B", 5) in chosen(newest, unit("B", 5, .2, east))) == used  # the newest date of another pass
+        assert (("A", 5) in chosen(newest, unit("A", 5, .2, east))) == used  # an older date of the same
+    west, east = unit("B", 5, -1, .2), unit("C", 4, .2, .5006)  # 0.06% each: neither is used for the sake of the other
+    assert chosen(unit("A", 9, .0006, .5), west, east) == [("A", 9)]
+    older = unit("A", 5, -1, .2), unit("A", 4, .2, .5006)
+    assert chosen(unit("A", 9, .0006, .5), *older) == [("A", 9)]
+
+
+def test_a_frame_beside_the_area_does_not_make_its_date_the_newest_of_the_pass():
+    units = unit("A", 9, 1.05, 2, frame=2), unit("A", 8, -1, .6), unit("B", 1, -1, .7), unit("C", 0, .5, 2)
+    assert chosen(*units) == [("C", 0), ("A", 8)]
 
 
 def test_older_dates_wait_until_the_newest_date_of_every_pass_is_in():
@@ -163,7 +183,8 @@ def test_one_direction_when_it_covers_the_area():
     assert chosen(*up, down[0]) == [("A", 1), ("B", 2)]
     assert chosen(*up, *down) == [("E", 19), ("D", 20)]  # both cover it: the newer
     assert chosen(up[0], down[1]) == [("A", 1), ("E", 19)]  # neither does: both
-    assert chosen(unit("A", 1, -1, .9), unit("D", 20, .7, .905, "descending")) == [("A", 1)]  # adds less than 1%
+    assert chosen(unit("A", 1, -1, .9), unit("D", 20, .7, .908, "descending")) == [("A", 1)]  # adds less than 1%
+    assert chosen(unit("A", 1, -1, .9), unit("D", 20, .7, .912, "descending")) == [("A", 1), ("D", 20)]  # more
 
 
 def test_nothing_over_the_area():
@@ -200,6 +221,28 @@ def test_a_tie_breaks_the_same_way_in_any_order_of_the_catalogue():
     assert ids[0] == ids[1]
 
 
+def test_esas_footprints_lose_3_km_per_side_measured_at_their_latitude():
+    for ptype, out in (("SCS__1S", "L1A"), ("DGM__1S", "L1B")):
+        d = decide(tiff_cfg(AOI, out), catalogue_of([esa(ptype, geometry=box(0, -1, 1, 2))]).search)
+        assert abs(d["share"] - (1 - 6 / 111.32)) < .001
+    d = decide(tiff_cfg(box(0, 60, 1, 61), "L1A"), catalogue_of([esa(geometry=box(0, 59, 1, 62))]).search)
+    assert abs(d["share"] - (1 - 6 / (111.32 * math.cos(math.radians(60.5))))) < .001
+
+
+def test_the_search_stays_inside_the_limits_of_the_catalogue():
+    for aoi in (box(179.95, 89.95, 180, 90), box(-180, -90, -179.95, -89.95)):
+        cat = FakeCatalogue({})
+        decide(tiff_cfg(aoi, "L1A"), cat.search)
+        boxes = [c[2] for c in cat.calls if c[2]]
+        assert boxes and all(x0 >= -180 and y0 >= -90 and x1 <= 180 and y1 <= 90 for x0, y0, x1, y1 in boxes)
+
+
+def test_products_of_another_phase_or_coverage_are_not_used():
+    cat = catalogue_of([esa(phase="I"), esa(gc=2)])
+    assert decide(tiff_cfg(AOI, "L1A"), cat.search)["units"] == []
+    assert [u["gc"] for u in decide(tiff_cfg(AOI, "L1A", global_coverage=2), cat.search)["units"]] == [2]
+
+
 def stack(*items, **kw):
     """The stacks from these L1A items, as ([cycles], baseline, BPS version)."""
     d = decide(tiff_cfg(AOI, "L1C", **kw), FakeCatalogue({"BiomassLevel1a": list(items)}).search)
@@ -221,13 +264,28 @@ def test_a_stack_never_mixes_baselines_or_bps_versions():
     assert stack(*old, *new[:2]) == [([1, 2, 3, 4, 5, 6, 7], "01", "4.3.1")]
     two_bps = [esa(cycle=c, bps="4.4.5" if c < 5 else "4.5.0") for c in range(1, 8)]
     assert stack(*two_bps) == [([1, 2, 3, 4], "02", "4.4.5")]
+    unnamed = [esa(cycle=c, bps=None) for c in (1, 2, 3)]  # the catalogue names no version: no crash on the tie
+    assert stack(*unnamed, *(esa(cycle=c) for c in (4, 5, 6))) == [([1, 2, 3], "02", "unknown")]
 
 
-def test_a_date_that_overlaps_the_newest_too_little_is_left_out():
-    aside = esa(cycle=2, geometry=box(.5, -1, 3.5, 2))
-    assert stack(esa(cycle=1), aside, esa(cycle=3), esa(cycle=4)) == [([1, 3, 4], "02", "4.5.0")]
+def test_a_date_that_overlaps_the_others_too_little_is_left_out():
+    aside = box(.5, -1, 3.5, 2)
+    middle = esa(cycle=2, geometry=aside)
+    assert stack(esa(cycle=1), middle, esa(cycle=3), esa(cycle=4)) == [([1, 3, 4], "02", "4.5.0")]
+    newest = esa(cycle=4, geometry=aside)  # also when it is the newest
+    assert stack(*(esa(cycle=c) for c in (1, 2, 3)), newest) == [([1, 2, 3], "02", "4.5.0")]
+    others = [esa(cycle=c, geometry=aside) for c in (4, 5, 6)]  # as many on each side: the newest
+    assert stack(*(esa(cycle=c) for c in (1, 2, 3)), *others) == [([4, 5, 6], "02", "4.5.0")]
     old = [esa(cycle=c, baseline="01") for c in (1, 2, 3)]  # without it baseline 02 has too few dates: 01 is used
-    assert stack(esa(cycle=1), aside, esa(cycle=3), *old) == [([1, 2, 3], "01", "4.5.0")]
+    assert stack(esa(cycle=1), middle, esa(cycle=3), *old) == [([1, 2, 3], "01", "4.5.0")]
+
+
+def test_dates_without_common_ground_make_no_stack():
+    whole, south, north = box(-1, -1, 2, 10), box(-1, -1, 2, .2), box(-1, .8, 2, 10)
+    for make, kw in ((esa, {}), (raw, {"force_l0": True})):
+        items = [make(cycle=c, geometry=g) for c, g in ((1, south), (2, north), (3, whole))]
+        d = decide(tiff_cfg(AOI, "L1C", **kw), catalogue_of(items).search)
+        assert d["units"] == [] and d["all"] == []
 
 
 def drifting(it):
@@ -245,6 +303,9 @@ def test_ids_that_are_not_understood_are_listed_and_not_used():
     bad = esa() | {"id": "BIO_S1_SCS__1S_20261201T100000_20261201T100021_T_G01_M05_CXX_T030_F005_02_AAAAAA"}
     d = decide(tiff_cfg(AOI, "L1A"), FakeCatalogue({"BiomassLevel1a": [bad]}).search)
     assert (d["units"], d["dropped_ids"]) == ([], [bad["id"]])
+    no_frame = esa(frame=None)
+    d = decide(tiff_cfg(AOI, "L1A"), FakeCatalogue({"BiomassLevel1a": [no_frame]}).search)
+    assert (d["units"], d["dropped_ids"]) == ([], [no_frame["id"]])
 
 
 def split_box(west, east):
@@ -258,8 +319,8 @@ def test_esas_l1a_is_known_in_l0_also_across_the_180th_meridian():
     cat = catalogue_of([raw() | {"geometry": split_box(179, -179.8)}, seen])
     d = decide(tiff_cfg(box(179.4, 0, 180, 1), "L1A", force_l0=True), cat.search)
     assert d["share"] == 1  # without L1A the far (west) side would be cut 18 km, to 179.16
-    d = decide(tiff_cfg(box(179.1, 0, 179.2, 1), "L1A", force_l0=True), cat.search)
-    assert d["units"] == []  # west of the L1A frame the L0 footprint is not believed
+    cat = catalogue_of([raw(geometry=box(178, -1, 180, 2)), esa(cycle=2) | {"geometry": split_box(179, -179.95)}])
+    assert decide(tiff_cfg(box(179.4, 0, 180, 1), "L1A", force_l0=True), cat.search)["share"] == 1
 
 
 def test_a_footprint_split_at_the_180th_meridian_is_made_whole():
@@ -272,11 +333,11 @@ def test_a_footprint_split_at_the_180th_meridian_is_made_whole():
 
 # --- which level
 
-def raw(cycle=1, geometry=box(-1, -1, 2, 2), frame=2, **kw):
-    t = DAY1 + timedelta(days=3 * (cycle - 1), seconds=-40)
+def raw(cycle=1, geometry=box(-1, -1, 2, 2), frame=2, direction="ascending", after=0, **kw):
+    t = DAY1 + timedelta(days=3 * (cycle - 1), seconds=after - 40)
     a, b = (x.strftime("%Y%m%dT%H%M%S") for x in (t, t + timedelta(seconds=117)))
     return item(level_id("S1", "RAW__0S", a, b, cycle=cycle, frame=frame, baseline="02", **kw), mapping(geometry),
-                direction="ascending", datatake=f"take {kw.get('mc')} {cycle}", bps="01.20")
+                direction=direction, datatake=f"take {kw.get('mc')} {cycle}", bps="01.20")
 
 
 def test_a_level_below_that_gains_no_ground_is_not_used():
@@ -288,6 +349,40 @@ def test_a_level_below_that_gains_no_ground_is_not_used():
     assert len(cat.calls) == 9  # L1A over the area, L1A around it, L0 footprints: no pass is looked up
     cat = catalogue_of([esa(geometry=part), raw(geometry=part), drifting(raw(mc=6))])  # no run can use the drift slice
     assert decide(tiff_cfg(AOI, "L1A"), cat.search)["shares"][-1] == ("L0", None) and len(cat.calls) == 9
+    # nor does another pass that stays on ground the first one has
+    cat = catalogue_of([esa(geometry=part), raw(geometry=part, mc=6)])
+    assert decide(tiff_cfg(AOI, "L1A"), cat.search)["shares"][-1] == ("L0", None)
+
+
+def test_a_level_below_must_add_more_than_a_hundredth_and_cover_more():
+    half = esa(geometry=box(-1, -1, .5, 2))  # trusted up to .473
+    for east, level in ((.527, "ESA's L1A"), (.533, "L0")):  # L0 of another pass, trusted 5 km less: up to .482, .488
+        cat = catalogue_of([half, raw(geometry=box(-1, -1, east, 2), mc=6)])
+        assert decide(tiff_cfg(AOI, "L1A"), cat.search)["level"] == level
+    d = decide(tiff_cfg(AOI, "L1A"), catalogue_of([half, raw(geometry=box(.8, -1, 2, 2), mc=6)]).search)
+    assert d["level"] == "ESA's L1A" and d["shares"][1][1] < d["share"]  # new ground, but less of the area
+    l1c = [esa("STA__1S", c, geometry=box(-1, -1, .5, 2)) for c in (1, 2, 3)]
+    l1a = [esa(cycle=c, geometry=box(.8, -1, 2, 2), mc=6) for c in (1, 2, 3)]
+    assert decide(tiff_cfg(AOI, "L1C"), catalogue_of(l1c + l1a).search)["level"] == "ESA's L1C"
+
+
+@pytest.mark.parametrize("out, ptype, west, east", [("L1A", "SCS__1S", .02, .028), ("L1C", "STA__1S", .04, .06)])
+def test_a_product_that_only_grazes_the_area_does_not_hide_another_pass_below(out, ptype, west, east):
+    aoi, edge = box(0, 0, west, 1), box(-1, -1, east, 2)  # the area inside the edge, hardly any of it trusted
+    above = [esa(ptype, c, geometry=edge) for c in (1, 2, 3)]
+    below = [esa(cycle=c, mc=6) for c in (1, 2, 3)] if out == "L1C" else [raw(mc=6)]
+    d = decide(tiff_cfg(aoi, out), catalogue_of(above + below).search)
+    assert 0 < d["shares"][0][1] < .5 and d["level"] == ("stacks from ESA's L1A" if out == "L1C" else "L0")
+    assert d["share"] >= .999
+    if out == "L1A":  # making the same pass again gives no new ground
+        assert decide(tiff_cfg(aoi, out), catalogue_of(above + [raw()]).search)["level"] == "ESA's L1A"
+
+
+def test_l0_is_looked_at_first_only_when_a_level_above_gives_data():
+    cat, alone = catalogue_of([raw()]), catalogue_of([raw()])
+    decide(tiff_cfg(AOI, "L1A", force_l0=True), cat.search)
+    l0plan.find_passes(AOI, "TOMOGRAPHIC", 1, "02", search=alone.search, tiff=True)
+    assert len(cat.calls) == 3 + len(alone.calls)  # ESA's L1A around the area, then find_passes
 
 
 def test_dates_that_make_no_stack_do_not_hide_the_level_below():
@@ -350,11 +445,47 @@ def test_a_pass_from_l0_gives_its_newest_seven_dates():
 
 
 def test_the_l0_footprint_is_cut_on_the_far_side_where_esa_has_no_l1a():
-    d = decide(tiff_cfg(AOI, "L1A"), catalogue_of([raw(geometry=box(0, -1, 1, 2))]).search)
-    assert abs(d["share"] - (1 - 23 / 111.32)) < .001  # ascending: 18 km in the west, 5 km in the east
+    slice_ = box(0, -1, 1, 2)
+    d = decide(tiff_cfg(AOI, "L1A"), catalogue_of([raw(geometry=slice_)]).search)
+    assert abs(d["share"] - (1 - 23 / 111.32)) < .001  # 18 km on the far side, 5 km on the near side
+    west = box(0, 0, .1, 1)  # 11 km: far when ascending, near when descending
+    assert decide(tiff_cfg(west, "L1A"), catalogue_of([raw(geometry=slice_)]).search)["units"] == []
+    down = catalogue_of([raw(geometry=slice_, direction="descending")])
+    assert abs(decide(tiff_cfg(west, "L1A"), down.search)["share"] - (1 - 5 / 11.132)) < .001
     # where ESA has L1A of the pass, of any date, its footprint without 3 km on each side counts
-    seen = catalogue_of([raw(geometry=box(0, -1, 1, 2)), esa(geometry=box(.2, -1, .9, 2), cycle=2)])
-    assert abs(decide(tiff_cfg(AOI, "L1A", force_l0=True), seen.search)["share"] - (.7 - 6 / 111.32)) < .001
+    seen = catalogue_of([raw(geometry=slice_), esa(geometry=box(.126, -1, .991, 2), cycle=2)])
+    assert abs(decide(tiff_cfg(AOI, "L1A", force_l0=True), seen.search)["share"] - (.865 - 6 / 111.32)) < .001
+
+
+def test_the_l1a_date_nearest_to_the_l0_date_stands_for_a_frame():
+    frames = [esa(cycle=c, geometry=box(x, -1, 1, 2)) for c, x in ((2, .1), (5, .3))]
+    for cycle, width in ((1, .9), (6, .7)):
+        d = decide(tiff_cfg(AOI, "L1A", force_l0=True), catalogue_of([raw(cycle, box(0, -1, 1, 2)), *frames]).search)
+        assert abs(d["share"] - (width - 6 / 111.32)) < .001
+
+
+def test_a_frame_counts_for_a_slice_from_90_percent_of_it():
+    aoi = box(.4, 3.1, .6, 3.3)
+    for south, share_ in ((2.75, 0), (2.65, 1)):  # 85% and 95% of the frame lie in the slice
+        cat = catalogue_of([raw(geometry=box(-1, 0, 2, 3.6)), esa(geometry=box(-1, south, 2, south + 1))])
+        assert decide(tiff_cfg(aoi, "L1A", force_l0=True), cat.search)["share"] == share_
+
+
+@pytest.mark.parametrize("out, dates", [("L1A", (1,)), ("L1C", (1, 2, 3))])
+def test_each_frame_comes_from_the_slice_that_holds_it(out, dates):
+    # two slices that overlap, and frames of one degree: the first makes those up to 3 degrees, the second the others
+    slices = [raw(c, box(-1, y0, 2, y1), frame, after=after)
+              for c in dates for frame, y0, y1, after in ((1, 0, 3.6, 0), (2, 2.4, 6, 95))]
+    frames = [esa(cycle=c, frame=y, geometry=box(-1, y, 2, y + 1)) for c in dates for y in (1, 2, 3, 4)]
+
+    def used(items, y):
+        d = decide(tiff_cfg(box(.4, y, .6, y + .2), out, force_l0=True), catalogue_of(items).search)
+        return sorted(u["frame"] for u in d["units"])
+
+    assert [used(slices + frames, y) for y in (2.7, 3.1)] == [[1], [2]]  # ESA's L1A shows which
+    both = [esa(cycle=c, frame=9, geometry=box(-1, 2.45, 2, 3.5)) for c in dates]  # both slices hold this one whole
+    assert used(slices + both, 2.9) == [2]  # its ground is not guessed: the newer slice is enough
+    assert [used(slices, y) for y in (2.7, 3.1, 1)] == [[1, 2], [1, 2], [1]]  # it does not: both where both may
 
 
 def test_the_newest_l0_date_needs_its_aux_files():
