@@ -265,7 +265,8 @@ The downloads are 2.4 GB for L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for
 - The plan prints the same before anything is downloaded, with the number of BPS runs, the size of the files and the
   date of the catalogue search. A saved plan is used again as today, and `refresh_plan=true` searches again. The disk
   check counts the TIFFs at their size before compression.
-- BPS products are not exported. In a local run, those the job made stay in `outDir/v<version>/`.
+- BPS products are not exported, except one that cannot be placed on the map (5.7). In a local run, those the job made
+  stay in `outDir/v<version>/`.
 
 ### 5.7 When something fails
 
@@ -273,6 +274,7 @@ The downloads are 2.4 GB for L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for
 | --- | --- | --- |
 | An ESA product cannot be downloaded | Stops with the reason. In a local run, running again continues from there | 1 |
 | An ESA product has no usable geolocation table | Leaves it out, names it, delivers the rest | 2 |
+| A product that the job made has no usable geolocation table | Leaves it out, names it, delivers the rest, and this product as a zip | 2 |
 | BPS fails on the first pass or stack | Stops with the reason, as today | 1 |
 | BPS fails on a later one | Leaves it out, names it, delivers the rest | 2 |
 | The TIFF step fails after BPS has run | Delivers the BPS products as zips, with the reason in the report | 2 |

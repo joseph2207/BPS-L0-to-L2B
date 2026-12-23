@@ -168,8 +168,8 @@ Other files, with their own helpers:
 - [ ] **Step 2: Run them and see them fail**, each for its own reason.
 - [ ] **Step 3: Implement the interfaces above.** With `tiff_only` an invalid area is repaired
   with `shapely.make_valid(g, method="structure", keep_collapsed=False)`, which keeps surfaces only and counts parts that
-  overlap once. The pass markers of a `tiff_only` L1C run hold its date limits, so that a run with the other limits over
-  the same `outDir` makes the pass again.
+  overlap once. The pass markers of a `tiff_only` run hold its area (Task 5's review; at first its date limits), so that
+  another area, or a run without `tiff_only`, over the same `outDir` makes the pass again.
 - [ ] **Step 4: Run the test files of the modules, then the whole suite.** Expected: all pass.
 - [ ] **Step 5: Commit** ("Add the tiff_only input and what the planners and runs need for it").
 
@@ -466,17 +466,18 @@ What `run_tiff` does, in order:
    error is `BPS made no product over the area of interest.`
 5. Done: renames the files to `<out>_<centre>_<first date>_<last date>_<ESA or BPS4.5.0>_<abs or phase>.tiff`, for
    example `L1A_N0129_E11385_20260813_20261024_ESA_abs.tiff` (centre of the borders x 100, rounded; dates of the products
-   drawn). Deletes `inDir/ESA` unless `keep_l1c`. Warns above a `typical` of 100: `<id> holds values far too large
+   drawn). Deletes this run's products in `inDir/ESA` unless `keep_l1c`. Warns above a `typical` of 100: `<id> holds values far too large
    (typical absolute value <n>, normal values are 0.04 to 0.9). It is delivered as it is.`
-6. Failed: removes the `.part` files, and with `ctx.export` zips BPS's products one by one (`export_product`).
+6. Failed: removes the `.part` files, and with `ctx.export` zips BPS's products one by one (`export_product`). A product
+   of BPS that the step could not place is zipped with the rest of its frame or stack, also when the files are made.
 
 The report is that of `run_l1` or `run_l1c`, or for ESA's products the same keys that apply (`bps_version`: None,
 `image, inputs, searched_at, inputs_fingerprint, left_out, targets, timings, exit_code`), with:
 
 - `targets`: `{"id": <file name without its content>, "kind": "TIFF", "status", "products": [paths], "message": "100.0% of
   the area has data."}`, then the products that could not be placed (`kind` = the output, `failed`, `It cannot be placed on
-  the map: <why>`), then BPS's failed targets. BPS's done targets move to `made`; when the TIFF step failed they stay in
-  `targets`, so they are delivered and the exit code is 2.
+  the map: <why>`), then BPS's failed targets. BPS's done targets move to `made`; when the TIFF step failed, or could not
+  place a product of theirs, they stay in `targets`, so they are delivered and the exit code is 2.
 - `tiff`: `level, shares, share_on_paper, share_with_data` (None without a file), `bps_version_used` (`needs_bps(plan)`),
   `newer` and `products`, from top to bottom: `id, pass, date, dates` (of an L1C stack), `direction, bps_version, made_by,
   typical, outline`.
