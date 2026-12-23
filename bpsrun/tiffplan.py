@@ -14,7 +14,7 @@ from shapely.geometry import MultiPolygon, shape
 from shapely.ops import unary_union
 
 from bpsrun import catalogue, download, l0plan, l1cplan
-from bpsrun.frames import slice_footprint
+from bpsrun.frames import estimate_frames, slice_footprint
 from bpsrun.l1crun import OVERLAP_MIN
 from bpsrun.plan import SCHEMA, PlanError, inputs_hash
 
@@ -296,13 +296,14 @@ def _from_l1a(units: list[dict]) -> tuple[dict, dict]:
 
 
 def _l0_frames(e: dict) -> list:
-    """The frames of an entry's raw slice where BPS puts them: 21 s every 19 s, centred in it, each widened by 5 s as
-    run_pass does. The equal parts of estimate_frames reach to the ends of the slice, which BPS leaves to the slices
-    before and after it: two slices of one flight would both count the ground that they share."""
+    """The frames of an entry's raw slice, each widened by 5 s as run_pass does. In a whole slice (112 s and more) BPS's
+    five frames, 21 s every 19 s, begin 5 to 10 s after its start and end 10 to 16 s before its end: centred here. In a
+    shorter one, cut by the start or end of a flight, they reach to 1 to 4 s from that end, as equal parts do."""
     fp, s = wkt.loads(e["footprint_wkt"]), l0plan._slice_s(e)
-    n = max(1, round((s - 22) / 19))  # as in estimate_frames
-    first = (s - 19 * n - 2) / 2  # n frames take 19 n + 2 s
-    return [slice_footprint(fp, (first + 19 * k - 5) / s, (first + 19 * k + 26) / s, "south") for k in range(n)]
+    if s < 112:
+        return estimate_frames(fp, s)
+    first = (s - 97) / 2  # the five take 97 s
+    return [slice_footprint(fp, (first + 19 * k - 5) / s, (first + 19 * k + 26) / s, "south") for k in range(5)]
 
 
 def _from_l0(d: dict, cfg) -> tuple[dict, dict]:
@@ -323,10 +324,10 @@ def _from_l0(d: dict, cfg) -> tuple[dict, dict]:
         l1a = [r for r in d["l1a"] if r["pass"] == pid]
         known = {f: unary_union([r["full"] for r in l1a if r["frame"] == f]) for f in sorted({r["frame"] for r in l1a})}
         over = [f for f, fp in known.items() if fp.intersects(cfg.aoi)]
-        # a guess is ground that ESA's L1A has on no date. A frame of ESA may be cut short there, so run_pass estimates
-        # the ones beside the area itself
-        if share([{"ground": unit[e["raw0s"]["id"]]["guess"]} for e in entries], cfg.aoi) >= ADDS:
-            known = {f: known[f] for f in over}
+        # run_pass judges a known frame on ESA's footprint alone. Of one beside the area that ESA has cut short on every
+        # date (the next frame starts 19 s later), BPS may make more: run_pass estimates it itself
+        whole = {r["frame"] for r in l1a if (r["stop"] - r["start"]).total_seconds() >= 19}
+        known = {f: fp for f, fp in known.items() if f in over or f in whole}
         passes[pid] = ps | {"cycles": entries, "known": {str(f): fp.wkt for f, fp in known.items()}}
         if cfg.desired_output == "L1C":
             passes[pid]["skip"] = {}

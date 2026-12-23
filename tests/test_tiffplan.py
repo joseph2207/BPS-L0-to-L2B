@@ -200,9 +200,9 @@ def test_nothing_over_the_area():
 # --- the records of a level
 
 def esa(ptype="SCS__1S", cycle=1, frame=5, baseline="02", geometry=box(-1, -1, 2, 2), bps="4.5.0",
-        direction="ascending", datatake=None, day=None, swath="S1", **kw):
+        direction="ascending", datatake=None, day=None, swath="S1", seconds=21, **kw):
     t = DAY1 + timedelta(days=3 * (cycle - 1) if day is None else day)
-    a, b = (x.strftime("%Y%m%dT%H%M%S") for x in (t, t + timedelta(seconds=21)))
+    a, b = (x.strftime("%Y%m%dT%H%M%S") for x in (t, t + timedelta(seconds=seconds)))
     return item(level_id(swath, ptype, a, b, cycle=cycle, frame=frame, baseline=baseline, **kw), mapping(geometry),
                 direction=direction, datatake=datatake or f"take {kw.get('mc')} {cycle}", bps=bps)
 
@@ -649,16 +649,18 @@ def test_starts_has_no_frame_of_a_slice_that_is_not_used():
         assert list(p["starts"]) == [f"S1_G01_M05_T030_{made}"] and len(p["tiff"]["units"]) == 1
 
 
-def test_esas_frames_beside_the_area_are_known_unless_a_slice_fills_what_esa_lacks():
-    def known(east, y0=.7):
-        frames = [esa(frame=f, geometry=box(-1, f - 4, east, f - 2.9)) for f in (4, 5)]
-        p = plan_of([raw(2, box(-1, -1, 2, 3)), *frames], box(.4, y0, .6, y0 + .2), "L1A", force_l0=True)
+def test_esas_frames_beside_the_area_are_known_unless_cut_short_on_every_date():
+    def known(*seconds, y0=.7):  # with these lengths of ESA's frame 5, one per date
+        cut = [esa(cycle=c, frame=5, geometry=box(-1, 1, 2, 2.1), seconds=s) for c, s in enumerate(seconds, 1)]
+        items = [raw(3, box(-1, -1, 2, 3)), esa(frame=4, geometry=box(-1, 0, 2, 1.1)), *cut]
+        p = plan_of(items, box(.4, y0, .6, y0 + .2), "L1A", force_l0=True)
         return list(p["passes"]["S1_G01_M05_T030"]["known"])
 
-    # frame 4 lies over the area and frame 5 beside it, both of another date than the slice
-    assert known(2) == known(.5999) == ["4", "5"]  # the slice has nothing to fill, or 0.05% of the area
-    assert known(.599) == ["4"]  # 0.5%: run_pass estimates frame 5 itself, because ESA's can be cut short
-    assert known(2, 2.2) == []  # as here, where the area lies in what ESA's frame 5 lacks
+    # frame 4 lies over the area and frame 5 beside it: whole on one date, ESA's footprint tells where BPS makes it
+    assert known(21) == known(19) == known(7, 21) == ["4", "5"]
+    assert known(18) == known(18, 7) == ["4"]  # BPS may make more of it than ESA has: run_pass estimates it itself
+    assert known(18, y0=1.2) == ["4", "5"]  # over the area it is made in any case
+    assert known(21, y0=2.2) == ["5"]  # also beside ground that ESA has on no date (frame 4 is too far off to be found)
 
 
 @pytest.mark.parametrize("out, dates", [("L1A", (3,)), ("L1C", (1, 2, 3))])
@@ -699,9 +701,10 @@ def test_the_frames_of_a_slice_are_estimated_where_bps_puts_them():
         found = tiffplan._l0_frames({"raw0s": times, "footprint_wkt": box(0, 0, 5, s).wkt})
         return [(round(f.bounds[1], 2), round(f.bounds[3], 2)) for f in found]
 
-    # 21 s every 19 s, centred (up to 6 s earlier in ESA's recorded L1A), each 5 s wider on both sides
-    assert frames(117) == [(5, 36), (24, 55), (43, 74), (62, 93), (81, 112)]
-    assert (len(frames(110)), frames(110)[0], frames(25)) == (5, (1.5, 32.5), [(0, 25)])
+    # five of 21 s, one every 19 s, centred (up to 6 s earlier in ESA's L1A), each 5 s wider on both sides
+    assert frames(117) == [(5, 36), (24, 55), (43, 74), (62, 93), (81, 112)] and frames(112)[0] == (2.5, 33.5)
+    # a shorter slice is cut by the start or end of a flight: BPS's frames reach to its ends, and equal parts do too
+    assert frames(111)[::4] == [(0, 27.2), (83.8, 111)] and frames(60) == [(0, 35), (25, 60)]
 
 
 @pytest.mark.parametrize("size", [.1, 1])
