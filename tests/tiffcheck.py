@@ -286,10 +286,19 @@ def check_empty_nodes(folder):
         times[:] = times[:] + 1e-4 * i * (i - i[-1]) * (times[1] - times[0]) / 12
     bad[drifting] = "the nodes of its latitude and longitude tables are not evenly spaced"
     for n, (old, new) in enumerate(((r"<polarisation>VV</polarisation>", ""),
-                                    (r"(<numberOfSamples[^>]*>)\d+", r"\g<1>7")), 8):
+                                    (r"(<numberOfSamples[^>]*>)\d+", r"\g<1>7"),
+                                    (r"(<numberOfLines[^>]*>)\d+", r"\g<1>7")), 8):
         q = product(folder, NAME.format("SCS__1S", 20 + n, 20 + n, n))
         xml = next(q.glob("annotation/*_annot.xml"))
         xml.write_text(re.sub(old, new, xml.read_text(encoding="utf-8"), count=1), encoding="utf-8")
+        bad[q] = "its image does not match its annotation"
+    for n, (lines, count) in enumerate(((-1, 0), (0, -1), (0, 1)), 1):  # the phase image alone is not as annotated
+        q = product(folder, NAME.format("SCS__1S", n, n, 10 + n))
+        tiff = str(next(q.glob("measurement/*_i_phase.tiff")))
+        d = gdal.Open(tiff)
+        size = d.RasterXSize, d.RasterYSize + lines, d.RasterCount + count
+        d = None
+        gdal.GetDriverByName("GTiff").Create(tiff, *size, gdal.GDT_Float32)
         bad[q] = "its image does not match its annotation"
     a, out, _ = run(folder, "L1A", [whole, *bad], INSIDE)
     assert a["ok"] and a["share"] == 1 and a["skipped"] == [{"id": q.name, "why": why} for q, why in bad.items()]

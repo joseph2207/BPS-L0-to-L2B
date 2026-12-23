@@ -135,10 +135,11 @@ def layer(q: dict, kind: str, bands: list[str], window=None) -> str:
 
 def look(q: dict) -> None:
     """q["typical"]: the median of the first band; q["inner"]: the window of its data inside the edges."""
-    d = gdal.Open(str(q["files"]["abs"]))
-    if (d.RasterXSize, d.RasterYSize, d.RasterCount) != (q["samples"], q["lines"], len(q["bands"])):
-        raise ValueError("its image does not match its annotation")
-    v = d.ReadAsArray(band_list=[1])
+    for path in filter(None, q["files"].values()):
+        d = gdal.Open(str(path))
+        if (d.RasterXSize, d.RasterYSize, d.RasterCount) != (q["samples"], q["lines"], len(q["bands"])):
+            raise ValueError("its image does not match its annotation")
+    v = gdal.Open(str(q["files"]["abs"])).ReadAsArray(band_list=[1])
     ok = v != NODATA
     q["typical"] = float(np.median(v[ok])) if ok.any() else None
     r, c = np.flatnonzero(ok.any(axis=1)), np.flatnonzero(ok.any(axis=0))
@@ -185,7 +186,8 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
         # UNIFIED_SRC_NODATA: one product gives all bands of a pixel. SAMPLE_GRID and SAMPLE_STEPS make GDAL look at
         # every pixel to find the part of an image it needs: without them it lost 1,523 pixels of a real area with
         # little memory. No small check notices when they are gone, so they must stay.
-        # quiet: a product whose box reaches a block that its swath does not gives warnings, and GDAL stops after 1,000
+        # quiet: a product whose box reaches a block that its swath does not gives warnings, and after 1,000 messages
+        # GDAL prints no more of them, errors included
         with gdal.quiet_errors():
             d = gdal.Warp("", near, format="MEM", geoloc=True, resampleAlg="near", outputBounds=box, width=bw + 1,
                           height=bh + 1, dstSRS="EPSG:4326", srcNodata=NODATA, dstNodata=NODATA, errorThreshold=0,
