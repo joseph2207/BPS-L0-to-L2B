@@ -353,8 +353,9 @@ def _join(units, aoi):
     `{"level", "shares", "share", "grid", "units", "newer"}`. `units`, oldest first, are `{"pass", "frame", "direction",
     "date", "dates", "baseline", "version", "product", "l0"}`: dates as `YYYY-MM-DD`; `product` is the catalogue product
     to download (`catalogue._product`; for ESA's L1C the newest date's), or None when BPS makes it; `l0` the RAW_0S ids,
-    or `[]`. `newer` is `{"pass", "date", "direction", "share"}`: the newest unit over the area, newer than those chosen,
-    of a direction they do not have (of any direction when one acquisition covers the area alone), or None.
+    or `[]`. `newer` is `{"pass", "date", "direction", "share", "why"}`: the newest unit over the area, newer than those
+    chosen, of a direction they do not have (of any direction when one acquisition covers the area alone), with the
+    reason why it is not used, or None.
   - `tiffplan.needs_bps(plan) -> bool`: the plan has passes or stacks.
   - `tiffplan.check_tiff_limits(plan, cfg, in_dir, out_dir)` and `tiffplan.format_tiff_plan(plan) -> str`, which
     `plan.check_limits` and `plan.format_plan` call for `tiff_only` plans, as `plan.build_plan` calls `build_tiff_plan`.
