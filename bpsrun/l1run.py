@@ -143,9 +143,16 @@ def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
                    aux=_aux_ids(ps["cycles"], choices), **skip, **area))
 
 
+def _gone(ctx: Context, products: list[str]) -> bool:
+    """Whether products that tiff_only needs were deleted since, by hand or by a plain L1 run of another area."""
+    return ctx.cfg.tiff_only and not all(Path(p).is_dir() for p in products)
+
+
 def _pass_done(ctx: Context, pid: str, choices: dict) -> dict | None:
     """The pass marker, if it counts. One in which an L1C run left frames out does not count for an L1 run."""
     m = _marker(*_pass_key(ctx, pid, choices))
+    if m and _gone(ctx, [p for u in m["results"] for p in u["products"]]):
+        return None
     return m if m and (ctx.cfg.desired_output == "L1C" or not m["info"].get("left_out")) else None
 
 
@@ -223,7 +230,7 @@ def _unit(ctx: Context, pid: str, sw: str, l0: Path, r: dict, choices: dict) -> 
     want = _stamp(ctx, [*(v for v in inputs.values() if isinstance(v, str)), *inputs["AUX_TEC"],
                         *inputs["frame"].values()])
     u = {"id": uid, "kind": "L1", "status": "done", "products": [], "message": "", "inputs": inputs}
-    if (m := _marker(out / ".complete", want)):
+    if (m := _marker(out / ".complete", want)) and not _gone(ctx, m["products"]):
         return u | {"products": m["products"]}
     res, aux = ctx.resources, ctx.in_dir / "AUX"
     v = _values(ctx, sw, l0, e, out) | {

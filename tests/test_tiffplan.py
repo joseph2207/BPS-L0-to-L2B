@@ -155,11 +155,15 @@ def test_passes_are_joined_newest_first_without_those_the_others_make_useless():
 
 
 def test_an_older_date_fills_what_the_newest_dates_leave():
+    # the older one covers all the ground of the newest, which stays on top
     assert chosen(unit("A", 9, -1, .4), unit("A", 2, -1, .55), unit("A", 5, -1, .45), unit("B", 8, .5, 2)) == [
-        ("A", 2), ("B", 8)]
+        ("A", 2), ("B", 8), ("A", 9)]
     # the one that fills most, not the newest of the older ones: that would take days 5 and 4
     older = unit("A", 5, .35, .5), unit("A", 4, .5, .65), unit("A", 2, .38, .62)
     assert chosen(unit("A", 9, -1, .4), *older, unit("B", 8, .6, 2)) == [("A", 2), ("B", 8), ("A", 9)]
+    # and it is dropped when newer ones, taken for the rest, cover its ground too
+    older = *older[:2], unit("A", 2, .42, .58)
+    assert chosen(unit("A", 9, -1, .4), *older, unit("B", 8, .6, 2)) == [("A", 4), ("A", 5), ("B", 8), ("A", 9)]
 
 
 def test_a_product_is_used_from_a_thousandth_of_the_area():
@@ -734,7 +738,8 @@ def test_nothing_over_the_area_stops_the_plan():
            "ESA's L1C, stacks from ESA's L1A, L0).")
     with pytest.raises(PlanError) as e:
         plan_of([], AOI, "L1C")
-    assert str(e.value) == msg
+    assert str(e.value) == msg + (" Try another mission_phase or global_coverage, and check that the coordinates are "
+                                  "lon lat.")
     cat = catalogue_of([raw(c, frame=f) for c in (1, 2) for f in (1, 2)])
     cat.items["BiomassAux"] = without(cat.items["BiomassAux"], "AUX_TEC")
     with pytest.raises(PlanError) as e:
@@ -744,7 +749,8 @@ def test_nothing_over_the_area_stops_the_plan():
 
 def test_the_newer_pass_of_the_other_direction_is_named(real):
     assert plan_of(real, CASE1, "L1A")["tiff"]["newer"] == {
-        "pass": "S1_G01_M06_T036", "date": "2026-12-15", "direction": "descending", "share": approx(.3307, abs=1e-4)}
+        "pass": "S1_G01_M06_T036", "date": "2026-12-15", "direction": "descending", "share": approx(.3307, abs=1e-4),
+        "why": "flies in the other direction"}
     assert plan_of(real, CASE2, "L1A")["tiff"]["newer"] is None
 
     def newer(*items, chosen=(esa(cycle=2),)):
@@ -756,11 +762,24 @@ def test_the_newer_pass_of_the_other_direction_is_named(real):
 
     want = "S1_G01_M06_T030", "2026-12-10", "descending", .5
     assert newer(other(3), other(4)) == want
-    assert newer(other(1)) is None and newer(esa(cycle=4, geometry=box(-1, -1, .5, 2), mc=6)) is None
+    assert newer(other(1)) is None
     assert newer(other(4), other(5, box(-1, -1, 2, .005), mc=7)) == want  # one over less than 1% says nothing
     assert newer(other(4, box(-1, -1, .5, .4)), other(4, box(-1, .4, .5, 2), frame=6)) == want  # its frames together
     joined = esa(cycle=1, geometry=box(-1, -1, .6, 2)), esa(cycle=4, geometry=box(.4, -1, 2, 2), mc=7)
     assert newer(other(3), chosen=joined) is None  # older than the newest of those chosen
+    assert newer(esa(cycle=5, geometry=box(.2, -1, .8, 2), mc=8), chosen=joined) is None  # the same direction
+
+
+def test_a_newer_date_over_part_of_the_area_is_named():
+    items = [esa(), esa(frame=6, day=19 / 86400, geometry=box(-1, .5, 2, 3))]  # one flight: frame 6 adds nothing
+    assert plan_of(items, AOI, "L1A")["tiff"]["newer"] is None
+    items.append(esa(cycle=2, geometry=box(-1, -1, .9, 2)))
+    assert plan_of(items, AOI, "L1A")["tiff"]["newer"] == {
+        "pass": "S1_G01_M05_T030", "date": "2026-12-04", "direction": "ascending", "share": approx(.873, abs=1e-3),
+        "why": "covers only part of the area"}
+    assert text_of(items, AOI, "L1A")[-2] == (
+        "Not used, because it covers only part of the area: S1_G01_M05_T030 of 2026-12-04, ascending, over 87% of the "
+        "area.")
 
 
 def test_the_estimates_of_esas_products(real):
@@ -859,7 +878,7 @@ SEARCHED = "Catalogue searched at 2026-12-22 21:14 UTC; refresh_plan=true search
         "GeoTIFF of the area, L1C: 100.0% covered by stacks that BPS 4.5.0 makes from ESA's L1A",
         "Looked at, in this order: ESA's L1C 0.0%, stacks from ESA's L1A 100.0%",
         "Pass used:",
-        "  2026-12-13 S1_G01_M06_T013 F309, ascending: 7 dates since 2026-11-25, baseline 02",
+        "  2026-12-13 S1_G01_M06_T013 F309, ascending: 7 dates since 2026-11-25, baseline 02 (BPS 4.5.0)",
         "About 1 stack",
         "Memory for stacking: up to 48 GB",
         "Files: 2 of 1489 x 1490 pixels, less than 0.1 GB",
@@ -926,7 +945,7 @@ def test_the_text_says_what_stays_empty_and_what_is_not_used(real):
         "area.")
     # one pass that covers the area alone wins over newer ones of both directions
     assert text_of(real, SULAWESI, "L1A")[-2] == (
-        "Not used, because it covers only part of the area: S1_G01_M06_T021 of 2026-12-14, descending, over 5% of the "
+        "Not used, because it covers only part of the area: S2_G01_M06_T013 of 2026-12-19, ascending, over 13% of the "
         "area.")
 
 
@@ -947,6 +966,10 @@ def test_a_pass_covers_the_area_alone_also_with_two_dates_or_two_track_numbers()
     flight = [esa(frame=f, track=t, geometry=box(-1, y, 2, y + 1.6)) for f, t, y in ((309, 30, -1), (1, 31, .5))]
     lines = text_of([*flight, down[0]], AOI, "L1A")
     assert lines[1].startswith("Passes") and lines[-2].startswith("Not used, because it covers only part of the area")
+    # two dates that only cover it together: a pass of their direction would be used
+    joined = [esa(cycle=c, geometry=box(x, -1, x + 1.6, 2)) for c, x in ((1, -1), (2, .4))]
+    lines = text_of([*joined, down[0]], AOI, "L1A")
+    assert lines[1] == "Pass used:" and lines[-2].startswith("Not used, because it flies in the other direction")
 
 
 def test_the_text_names_what_was_left_out_and_what_was_not_understood():

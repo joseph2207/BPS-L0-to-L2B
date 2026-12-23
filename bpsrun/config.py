@@ -209,13 +209,13 @@ baseline=02
 global_coverage=1
 # Only compute and write the plan, download nothing (true/false)
 plan_only=false
-# Keep the downloaded L1C data after the run (true/false)
+# Keep the products of ESA that were downloaded, after the run (true/false; FH, FD, AGB and tiff_only only)
 keep_l1c=false
 # Stop before downloading more than this many GB
 max_download_gb=500
 # Ignore a saved plan and compute it again (true/false)
 refresh_plan=false
-# Make every stack from L0, even where ESA's L1A exists (true/false; L1A, L1B, L1 and L1C only)
+# Start from L0 even where ESA's products exist (true/false; L1A, L1B, L1 and L1C only)
 force_l0=false
 # GeoTIFF files with exactly the area's borders, ready for QGIS, in place of the BPS products (true/false; L1A, L1B and L1C only)
 tiff_only=false

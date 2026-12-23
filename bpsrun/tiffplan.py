@@ -57,12 +57,14 @@ def _grouped(units: list[dict], *keys) -> list[list[dict]]:
 
 
 def _without_needless(units: list[dict], aoi) -> list[dict]:
-    """The units, oldest first, without those whose ground the others cover, the oldest dropped first."""
+    """The units, oldest first, without those whose ground the others cover, the oldest dropped first. One stays while
+    an older date of its pass does."""
     units, all_of_it = sorted(units, key=itemgetter("start")), share(units, aoi)
     least = COVERED if all_of_it >= COVERED else all_of_it - ADDS
     for u in list(units):
         rest = [x for x in units if x is not u]
-        if rest and share(rest, aoi) >= least:
+        older = any(x["pass"] == u["pass"] and x["date"] < u["date"] for x in rest)  # it would show in place of u
+        if rest and not older and share(rest, aoi) >= least:
             units = rest
     return units
 
@@ -339,13 +341,16 @@ def _from_l0(d: dict, cfg) -> tuple[dict, dict]:
 
 
 def _newer(d: dict, aoi) -> dict | None:
-    """The newest pass over more than GAIN of the area, if it is newer than the chosen units and of a direction they do
-    not have."""
-    have, last = {u["direction"] for u in d["units"]}, d["units"][-1]["start"]
-    u = max((u for u in d["all"] if u["direction"] not in have and u["start"] > last and share([u], aoi) > GAIN),
+    """The newest pass over more than GAIN of the area, if it is newer than the chosen units, and why it is not used:
+    any other acquisition when one covers the area alone, else one of a direction they do not have."""
+    alone = d["share"] >= COVERED and len({u["acquisition"] for u in d["units"]}) == 1
+    key, last = "acquisition" if alone else "direction", d["units"][-1]["start"]
+    have = {u[key] for u in d["units"]}
+    u = max((u for u in d["all"] if u[key] not in have and u["start"] > last and share([u], aoi) > GAIN),
             key=itemgetter("start"), default=None)
     return u and {"pass": u["pass"], "date": f"{u['start']:%Y-%m-%d}", "direction": u["direction"],
-                  "share": share([x for x in d["all"] if x["acquisition"] == u["acquisition"]], aoi)}
+                  "share": share([x for x in d["all"] if x["acquisition"] == u["acquisition"]], aoi),
+                  "why": "covers only part of the area" if alone else "flies in the other direction"}
 
 
 def _esa_gb(products: list[dict], out: str) -> tuple[float, float]:
@@ -377,6 +382,8 @@ def build_tiff_plan(cfg, search=catalogue.search) -> dict:
         if left_out:
             msg += " Not usable: " + ", ".join(dict.fromkeys(
                 f"{x['pass']} C{x['cycle']:02d} ({x['reason']})" for x in left_out)) + "."
+        else:
+            msg += " Try another mission_phase or global_coverage, and check that the coordinates are lon lat."
         raise PlanError(msg)
     esa = d["level"] == f"ESA's {out}"
     passes, l1a, starts, aux = {}, {}, {}, ["AUX_PPS___"] if out == "L1C" and not esa else []
@@ -436,7 +443,7 @@ def format_tiff_plan(plan) -> str:
         if u["product"]:
             what = f"{u['product']['id']} (BPS {u['version']})"
         elif not u["l0"]:
-            what += f", baseline {u['baseline']}"
+            what += f", baseline {u['baseline']} (BPS {u['version']})"
         elif out != "L1C":
             what = u["l0"][0]
         frame = f"L0 frame {u['frame']}" if u["l0"] else f"F{u['frame']:03d}"
@@ -458,10 +465,8 @@ def format_tiff_plan(plan) -> str:
     if t["share"] < COVERED:
         L.append("The rest of the area can stay empty.")
     if n := t["newer"]:
-        # one pass that covers the area alone is used in place of any newer ones that do not
-        alone = t["share"] >= COVERED and (one_pass or len({u["date"] for u in units}) == 1)
-        L.append(f"Not used, because it {'covers only part of the area' if alone else 'flies in the other direction'}: "
-                 f"{n['pass']} of {n['date']}, {n['direction']}, over {int(100 * n['share'])}% of the area.")
+        L.append(f"Not used, because it {n['why']}: {n['pass']} of {n['date']}, {n['direction']}, over "
+                 f"{int(100 * n['share'])}% of the area.")
     L.append(f"Catalogue searched at {datetime.fromisoformat(plan['searched_at']):%Y-%m-%d %H:%M} UTC; "
              "refresh_plan=true searches again.")
     return "\n".join(L + l0plan.plan_notes(plan))

@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import logging
+import shutil
 from pathlib import Path
 
 import pytest
@@ -317,6 +318,23 @@ def test_a_later_failure_leaves_a_hole(l0ctx, step, monkeypatch):
     assert len(rep["made"]) == 3 and rep["exit_code"] == 2
 
 
+def test_a_date_that_drops_out_of_its_stack_is_named(make_l1cctx, stub_bin, step, monkeypatch):  # noqa: F811
+    bad = f"{P2}_F017_C04"  # the newest date
+    monkeypatch.setenv("STUB_FAIL", bad)
+    ctx = tiff(make_l1cctx(stub_bin(), 4), "L1C")
+    ctx.plan |= {"l1a": {}, "starts": {}}
+    rep = run_all(ctx)
+    why = f"BPS reported a failure; see {ver_dir(ctx) / 'logs' / f'L1_{bad}.log'}"
+    assert step.asked[0]["left_out"] == [f"{bad}: {why}"]
+    tiff_, failed = rep["targets"]
+    assert (tiff_["status"], len(tiff_["products"])) == ("done", 2)
+    assert failed == {"id": bad, "kind": "L1", "status": "failed", "products": [],
+                      "message": f"{why}\nstub: failing on request"}
+    assert sorted((p["pass"], p["date"]) for p in rep["tiff"]["products"]) == [
+        (P1, "2026-11-05"), (P1, "2026-11-05"), (P2, "2026-11-03"), (P2, "2026-11-06")]
+    assert len(rep["made"]) == 4 and rep["exit_code"] == 2
+
+
 def test_no_product_over_the_area(l0ctx, step, monkeypatch):
     monkeypatch.setenv("STUB_FAR_FRAMES", "17,18")  # BPS puts both frames beside the area
     ctx = l0ctx()
@@ -417,6 +435,17 @@ def test_a_second_area_over_the_same_folder_gets_its_own_frames(l0ctx, step, cou
     assert run(first, 9.1) == (south, 4)
     assert run(second, 10.8) == (north, 5)
     assert run(first, 9.1) == (south, 5) and count().count("L1F") == 1
+
+
+@pytest.mark.parametrize("gone", ["", "/BIO_S3_SCS__1S_*"])  # by a plain L1 run of another area, or by hand
+def test_a_frame_whose_products_are_gone_is_made_again(l0ctx, step, count, gone):  # noqa: F811
+    run_all(l0ctx())
+    ctx = l0ctx()  # with its L0, which a finished pass deletes
+    shutil.rmtree(next((ver_dir(ctx) / "L1").glob(UNITS[1] + gone)))
+    rep = run_all(ctx)
+    paths = [Path(p["path"]) for p in step.asked[1]["products"]]
+    assert [p.parent.name for p in paths] == UNITS and all(p.is_dir() for p in paths)
+    assert count().count("L1") == 4 + 1 and count().count("L1F") == 2 and rep["exit_code"] == 0
 
 
 def test_only_the_downloads_of_this_run_are_deleted(esactx, step):

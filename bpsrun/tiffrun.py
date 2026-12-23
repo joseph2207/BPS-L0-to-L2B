@@ -28,7 +28,8 @@ def _esas(ctx: Context) -> tuple[dict, dict[str, dict]]:
     plan, start, t, products = ctx.plan, _now(), time.monotonic(), {}
     download.cleanup_partial(ctx.in_dir / "ESA")
     for u in plan["tiff"]["units"]:
-        ctx.log.info("Downloading %s", u["product"]["id"])
+        if not download.done_dir(ctx.in_dir / "ESA", u["product"]["id"]):
+            ctx.log.info("Downloading %s", u["product"]["id"])
         try:
             path = download.fetch(u["product"], ctx.in_dir / "ESA", ctx.token)
         except download.DownloadError as e:
@@ -57,6 +58,9 @@ def _made(ctx: Context) -> tuple[dict, dict[str, dict]]:
                 "pass": t["id"].rsplit("_F", 1)[0], "dates": [f"{_start(p.name):%Y-%m-%d}" for p in found]}
         else:
             t |= {"status": "failed", "products": [], "message": f"BPS finished without {t['id'][:2]}_{ptype}."}
+    # a date that BPS could not make drops out of its stack, and the file can show an older one: a failure to name
+    rep["targets"] += [{"id": d["date"], "kind": "L1", "status": "failed", "products": [], "message": d["why"]}
+                       for t in rep["targets"] if t["status"] == "done" for d in t.get("dropped_dates", [])]
     return rep, products
 
 
@@ -66,7 +70,7 @@ def step(ctx: Context, request: dict) -> dict:
     _fresh(work)
     (work / "request.json").write_text(json.dumps(request))
     log.parent.mkdir(parents=True, exist_ok=True)
-    ctx.log.info("Running the TIFF step (log: %s)", log)
+    ctx.log.info("Running the TIFF step, which can take some minutes (log: %s)", log)
     with open(log, "wb") as f:
         p = subprocess.run([str(ctx.bin_dir / "python"), "-I", str(Path(__file__).resolve().with_name("geotiff.py")),
                             str(work / "request.json")], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=f,

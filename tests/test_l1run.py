@@ -320,8 +320,10 @@ def test_wgs84_fallback_fails_the_unit(l1ctx, monkeypatch):
 
 
 def test_rerun_skips_done_work_and_redoes_changed_inputs(l1ctx, count):
+    l1ctx.export = True  # the products are zipped and deleted, and the work still counts as done
     first = run_pass(l1ctx, P1, given_choices(l1ctx))
     calls = count()
+    assert not any(Path(p).exists() for u in first["results"] for p in u["products"])
     assert run_pass(l1ctx, P1, given_choices(l1ctx)) == first and count() == calls
     prepare_l0(l1ctx)  # the clean pass deleted its L0, which the changed L1 runs need again
     second = run_pass(l1ctx, P1, given_choices(l1ctx, pp1=PP1_OLD))
