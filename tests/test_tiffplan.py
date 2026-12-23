@@ -1,15 +1,21 @@
 import json
 import math
+import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from shapely.geometry import box, mapping
+from pytest import approx
+from shapely import wkt
+from shapely.geometry import box, mapping, shape
+from shapely.ops import unary_union
 
-from bpsrun import l0plan, tiffplan
+from bpsrun import l0plan, l1cplan, plan as P, tiffplan
 from bpsrun.catalogue import parse_id
 from bpsrun.config import Config
-from bpsrun.tiffplan import choose, decide, share
+from bpsrun.plan import PlanError
+from bpsrun.tiffplan import choose, decide, grid, needs_bps, share
+from bpsrun.versions import tag_for
 from tests.catitems import FakeCatalogue, aux_id, item, level_id
 
 CASE1 = box(113.353447, 1.218164, 114.340541, 1.369376)
@@ -536,3 +542,339 @@ def test_the_newest_l0_date_needs_its_aux_files():
 def test_nothing_anywhere():
     d = decide(tiff_cfg(AOI, "L1C"), FakeCatalogue({}).search)
     assert d["units"] == [] and d["share"] == 0
+
+
+# --- the plan
+
+def unsized(items):
+    """The records without their sizes, so that those of l0plan.SIZE_GB count."""
+    return [i | {"assets": {"product": {"href": i["assets"]["product"]["href"]}}} for i in items]
+
+
+def plan_of(items, aoi, out, **kw):
+    return P.build_plan(tiff_cfg(aoi, out, **kw), catalogue_of(items).search)
+
+
+def test_the_grid_has_the_borders_of_the_area():
+    assert grid(CASE1, "L1A") == {"west": 113.353447, "south": 1.218164, "east": 114.340541, "north": 1.369376,
+                                  "width": 18373, "height": 2816}
+    assert [grid(CASE1, "L1B")[k] for k in ("width", "height")] == [6125, 939]
+    assert [grid(box(10, 60, 10.01, 60.01), "L1C")[k] for k in ("width", "height")] == [94, 187]
+    assert grid(box(10, -60, 11, 1), "L1A")["width"] == 18617  # the widest degree is at the equator
+    assert grid(box(10, -61, 10.01, -60), "L1C")["width"] == 94  # and in the south at the north side
+
+
+@pytest.mark.parametrize("out", ["L1A", "L1B", "L1C"])
+def test_the_plan_of_esas_products(real, out):
+    p = plan_of(real, CASE1, out)
+    assert (p["passes"], p["l1a"], p["starts"], p["aux_candidates"]) == ({}, {}, {}, {}) and not needs_bps(p)
+    t, (collection, ptype) = p["tiff"], tiffplan.SOURCE[out]
+    assert (t["level"], t["shares"], t["grid"]) == (f"ESA's {out}", [[f"ESA's {out}", t["share"]]], grid(CASE1, out))
+    assert [(u["pass"], u["frame"], u["date"]) for u in t["units"]] == FOUR
+    for u in t["units"]:
+        (i,) = [i for i in real if i["id"] == u["product"]["id"]]
+        assert u["product"] == {"id": i["id"], "href": i["assets"]["product"]["href"], "size": 1,
+                                "collection": collection, "start": i["properties"]["start_datetime"],
+                                "end": i["properties"]["end_datetime"]}
+        assert ptype in i["id"] and u["product"]["start"][:10] == u["date"] == max(u["dates"])
+        assert u["dates"] == sorted(set(u["dates"])) and len(u["dates"]) == (7 if out == "L1C" else 1)
+        assert (u["direction"], u["baseline"], u["version"], u["l0"]) == ("ascending", "02", "4.4.5", [])
+    assert "SECRET123" not in json.dumps(p)
+
+
+def test_the_plan_from_l0_has_what_run_l1_reads(real):
+    p = plan_of(real, CASE2, "L1A", force_l0=True)
+    today = l0plan.build_l1_plan(tiff_cfg(CASE2, "L1", tiff_only=False), catalogue_of(real).search)
+    assert set(today) <= set(p) and needs_bps(p) and p["l1a"] == p["starts"] == {}
+    ((pid, ps),), old = p["passes"].items(), today["passes"]["S2_G01_M04_T029"]
+    (e,) = ps["cycles"]  # one of the two dates of its pass, and no other pass
+    assert (set(ps), set(e)) == (set(old), set(old["cycles"][0]))
+    assert (pid, e["l0_frame"], e["cycle"], e["est_frames"], e["est_runs"]) == ("S2_G01_M06_T036", 31, 2, 5, 1)
+    esas = [shape(i["geometry"]) for i in real if "S2_SCS" in i["id"] and "_M06_" in i["id"] and "_F154_" in i["id"]]
+    assert len(esas) == 2 and wkt.loads(ps["known"]["154"]).equals(unary_union(esas))
+    assert set(p["aux_candidates"]) == {"AUX_INS___", "AUX_PP1___"}
+    assert p["tiff"]["units"] == [{
+        "pass": pid, "frame": 31, "direction": "descending", "date": "2026-12-21", "dates": ["2026-12-21"],
+        "baseline": "01", "version": None, "product": None, "l0": [e["raw0s"]["id"]]}]
+    json.dumps(p)
+
+
+def test_the_plan_of_stacks_has_what_run_l1c_reads(real):
+    sid, cat = "S1_G01_M06_T013_F309", catalogue_of(real)
+    p = P.build_plan(tiff_cfg(SULAWESI, "L1C"), cat.search)
+    today = l1cplan.build_l1c_plan(tiff_cfg(SULAWESI, "L1C", tiff_only=False), cat.search)
+    assert set(p) == {*today, "tiff"} and needs_bps(p) and p["passes"] == {}
+    assert p["l1a"] == {sid: today["l1a"][sid]}
+    assert [(x["cycle"], x["baseline"]) for x in p["l1a"][sid]["products"]] == [(c, "02") for c in range(1, 8)]
+    assert p["starts"] == {sid: {"start": "L1A", "baseline": "02", "why": "ESA's L1C does not cover the area"}}
+    assert set(p["aux_candidates"]) == {"AUX_PPS___"}
+    (u,) = p["tiff"]["units"]
+    assert (u["dates"], u["date"]) == ([x["start"][:10] for x in p["l1a"][sid]["products"]], "2026-12-13")
+    assert (u["baseline"], u["version"], u["product"], u["l0"]) == ("02", "4.5.0", None, [])
+
+    p = P.build_plan(tiff_cfg(SULAWESI, "L1C", force_l0=True), cat.search)
+    today = l1cplan.build_l1c_plan(tiff_cfg(SULAWESI, "L1C", tiff_only=False, force_l0=True), cat.search)
+    ((pid, ps),) = p["passes"].items()
+    assert p["l1a"] == {} and set(ps) == set(today["passes"][pid]) and (ps["skip"], list(ps["known"])) == ({}, ["309"])
+    assert p["starts"] == {sid: {"start": "L0", "baseline": None, "why": "force_l0"}}
+    assert set(p["aux_candidates"]) == {"AUX_INS___", "AUX_PP1___", "AUX_PPS___"}
+    (u,) = p["tiff"]["units"]
+    assert u["l0"] == [e["raw0s"]["id"] for e in ps["cycles"]] and len(u["l0"]) == 7
+    json.dumps(p)
+
+
+def test_starts_are_those_of_the_known_frames_over_the_area():
+    items = [esa(cycle=c, frame=f, geometry=box(-1, f - 4, 2, f - 2.9)) for c in (1, 2) for f in (4, 5)]
+    p = plan_of(items + [raw(c, box(-1, -1, 2, 3)) for c in (1, 2, 3)], box(.4, .7, .6, .9), "L1C")
+    assert list(p["passes"]["S1_G01_M05_T030"]["known"]) == ["4", "5"]
+    assert p["starts"] == {"S1_G01_M05_T030_F004": {"start": "L0", "baseline": None,
+                                                   "why": "ESA's L1A does not cover the area"}}
+
+
+@pytest.mark.parametrize("out, dates", [("L1A", (3,)), ("L1C", (1, 2, 3))])
+@pytest.mark.parametrize("first, second, track", [(1, 2, 30), (62, 1, 31)])
+def test_two_slices_of_one_flight_are_two_entries(out, dates, first, second, track):
+    parts = (first, 30, 0, 0), (second, track, 2.4, 95)
+    slices = [raw(c, box(-1, y, 2, y + 3.6), f, after=after, track=t) for c in (1, 2, 3) for f, t, y, after in parts]
+    p = plan_of(slices, box(.4, 2.7, .6, 2.9), out)
+    entries = [(pid, e["l0_frame"], e["cycle"]) for pid, ps in p["passes"].items() for e in ps["cycles"]]
+    assert entries == [(f"S1_G01_M05_T0{t}", f, c) for f, t, *_ in parts for c in dates]
+    assert [(u["pass"], u["frame"], len(u["l0"])) for u in p["tiff"]["units"]] == [
+        (f"S1_G01_M05_T0{t}", f, len(dates)) for f, t, *_ in parts]
+    assert [x.split(",")[0] for x in P.format_plan(p).splitlines() if x.startswith("  ")] == [
+        f"  2026-12-07 S1_G01_M05_T0{t} L0 frame {f}" for f, t, *_ in parts[::-1]]
+
+
+def test_the_l1_runs_are_esas_frames_over_the_area_and_estimated_ones_where_esa_has_none():
+    slice_ = raw(geometry=box(-1, 0, 2, 3.6))  # estimated frames of 0.72 degrees, widened by 0.15 on both sides
+
+    def runs(y0, y1, *frames):
+        p = plan_of([slice_, *(esa(cycle=2, frame=f, geometry=box(-1, y, 2, y + 1)) for f, y in frames)],
+                    box(.4, y0, .6, y1), "L1A", force_l0=True)
+        (e,) = p["passes"]["S1_G01_M05_T030"]["cycles"]
+        assert e["est_frames"] == 5 and p["estimates"]["l1_runs"] == e["est_runs"]
+        return e["est_runs"]
+
+    assert runs(1, 1.2) == 1 and runs(.6, .8) == 2
+    assert runs(.6, .8, (1, 0)) == 1  # one frame of ESA, though two estimated ones touch the area
+    assert runs(.8, 1.4, (1, 0), (2, .9)) == 2
+    assert runs(.8, 1.4, (1, 0)) == 1 + 2  # from 1 on ESA has none: two estimated ones touch that part
+
+
+def test_times_that_the_catalogue_lacks_come_from_the_id(real):
+    bare = [i | {"properties": i["properties"] | {"start_datetime": None, "end_datetime": None}} for i in real
+            if "RAW__0S" not in i["id"]]
+    stacks, esas = plan_of(bare, SULAWESI, "L1C"), plan_of(bare, CASE2, "L1A")
+    for p in (*stacks["l1a"]["S1_G01_M06_T013_F309"]["products"], esas["tiff"]["units"][0]["product"]):
+        r = parse_id(p["id"])
+        assert (p["start"], p["end"]) == (r["start"].isoformat(), r["stop"].isoformat())
+
+
+def test_nothing_over_the_area_stops_the_plan():
+    msg = ("No TOMOGRAPHIC data for desired_output=L1C over the area of interest for global_coverage 1 (looked at "
+           "ESA's L1C, stacks from ESA's L1A, L0).")
+    with pytest.raises(PlanError) as e:
+        plan_of([], AOI, "L1C")
+    assert str(e.value) == msg
+    cat = catalogue_of([raw(c, frame=f) for c in (1, 2) for f in (1, 2)])
+    cat.items["BiomassAux"] = without(cat.items["BiomassAux"], "AUX_TEC")
+    with pytest.raises(PlanError) as e:
+        P.build_plan(tiff_cfg(AOI, "L1C"), cat.search)
+    assert str(e.value) == msg + " Not usable: S1_G01_M05_T030 C01 (no AUX_TEC), S1_G01_M05_T030 C02 (no AUX_TEC)."
+
+
+def test_the_newer_pass_of_the_other_direction_is_named(real):
+    assert plan_of(real, CASE1, "L1A")["tiff"]["newer"] == {
+        "pass": "S1_G01_M06_T036", "date": "2026-12-15", "direction": "descending", "share": approx(.3307, abs=1e-4)}
+    assert plan_of(real, CASE2, "L1A")["tiff"]["newer"] is None
+
+    def newer(*items, chosen=(esa(cycle=2),)):
+        n = plan_of([*chosen, *items], AOI, "L1A")["tiff"]["newer"]
+        return n and (n["pass"], n["date"], n["direction"], round(n["share"], 1))
+
+    def other(cycle, geometry=box(-1, -1, .5, 2), mc=6, **kw):
+        return esa(cycle=cycle, geometry=geometry, mc=mc, direction="descending", **kw)
+
+    want = "S1_G01_M06_T030", "2026-12-10", "descending", .5
+    assert newer(other(3), other(4)) == want
+    assert newer(other(1)) is None and newer(esa(cycle=4, geometry=box(-1, -1, .5, 2), mc=6)) is None
+    assert newer(other(4), other(5, box(-1, -1, 2, .005), mc=7)) == want  # one over less than 1% says nothing
+    assert newer(other(4, box(-1, -1, .5, .4)), other(4, box(-1, .4, .5, 2), frame=6)) == want  # its frames together
+    joined = esa(cycle=1, geometry=box(-1, -1, .6, 2)), esa(cycle=4, geometry=box(.4, -1, 2, 2), mc=7)
+    assert newer(other(3), chosen=joined) is None  # older than the newest of those chosen
+
+
+def test_the_estimates_of_esas_products(real):
+    items = unsized(real)
+    for i in items:
+        if "S2_DGM__1S_20261024" in i["id"]:
+            i["assets"]["product"]["file:size"] = 10**9
+    est = plan_of(items, CASE1, "L1B")["estimates"]  # one file of 6125 x 939 pixels, from products of 1 + 3 x 0.15 GB
+    assert (est["download_gb"], est["disk_gb"], est["file_gb"]) == (
+        approx(1.45), approx(1.45 + 1 + 5 + .1227, abs=1e-4), approx(.0805, abs=1e-4))
+    assert [h * 3600 for h in est["hours"]] == approx([1450 / 30 + 40 + 5.75, 1450 / 10 + 80 + 17.25], abs=.01)
+
+
+@pytest.mark.parametrize("aoi, out, force, units", [(CASE1, "L1A", True, 4), (SULAWESI, "L1C", False, 1)])
+def test_the_estimates_of_bps_runs_are_todays_and_the_files(real, aoi, out, force, units):
+    p = plan_of(unsized(real), aoi, out, force_l0=force)
+    est, mpx = p["estimates"], 2 * p["tiff"]["grid"]["width"] * p["tiff"]["grid"]["height"] / 1e6
+    today = l1cplan.l1c_estimates(p["passes"], p["l1a"]) if out == "L1C" else l0plan.l1_estimates(p["passes"])
+    assert {k: est[k] for k in today} == today | {
+        "disk_gb": approx(today["disk_gb"] + mpx * 4 * 4 * 4 / 3 / 1000),
+        "hours": approx([today["hours"][0] + (10 * units + mpx) / 3600,
+                         today["hours"][1] + (20 * units + 3 * mpx) / 3600])}
+    assert est["file_gb"] == approx(mpx * 6.6 / 1000)
+
+
+def test_tiff_limits(real, tmp_path, monkeypatch):
+    def limits(aoi, out, download, disk, force_l0=False):
+        """The limits pass with these GB and refuse a little less."""
+        def check(gb, free):
+            monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(0, 0, int(free * 1e9)))
+            P.check_limits(p, tiff_cfg(aoi, out, max_download_gb=gb), tmp_path / "in", tmp_path / "out")
+        p = plan_of(unsized(real), aoi, out, force_l0=force_l0)
+        check(download + .01, disk + .01)
+        with pytest.raises(PlanError, match=f"Not enough disk space: {disk:.1f} GB needed"):
+            check(500, disk - .01)
+        if download:
+            with pytest.raises(PlanError, match=f"needs to download {download:.1f} GB, more than max_download_gb="):
+                check(download - .01, 1000)
+        return p
+
+    def mark(path, **marker):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(marker))
+
+    stamp = {"version": "4.5.0", "tag": tag_for("4.5.0")}
+    files = 18373 * 2816 * 2 * 4 * 4 * 4 / 3 / 1e9
+    ids = [u["product"]["id"] for u in limits(CASE1, "L1A", 2, 2 + .5 + 5 + files)["tiff"]["units"]]
+    mark(tmp_path / "in" / "ESA" / f"{ids[0]}.complete")
+    limits(CASE1, "L1A", 1.5, 1.5 + .5 + 5 + files)
+    for i in ids:
+        mark(tmp_path / "in" / "ESA" / f"{i}.complete")
+    limits(CASE1, "L1A", 0, 5 + files)
+
+    files = 2711 * 1514 * 2 * 4 * 4 * 4 / 3 / 1e9
+    ((pid, ps),) = limits(CASE2, "L1A", 1.69, 2 * 1.69 + .7 + 5 + files, force_l0=True)["passes"].items()
+    mark(tmp_path / "out" / "v4.5.0" / "L1" / f".pass_{pid}.complete", **stamp,
+         inputs=sorted(l0plan._l0_products(ps["cycles"])))
+    limits(CASE2, "L1A", 0, 5 + files, force_l0=True)
+
+    files = 1489 * 1490 * 2 * 4 * 4 * 4 / 3 / 1e9
+    (sid,) = limits(SULAWESI, "L1C", 3.5, 55.7863 + files)["l1a"]
+    mark(tmp_path / "out" / "v4.5.0" / "L1C" / sid / ".complete", **stamp)
+    limits(SULAWESI, "L1C", 0, 5 + files)
+
+
+def text_of(items, aoi, out, **kw):
+    p = plan_of(unsized(items), aoi, out, **kw)
+    return P.format_plan(p | {"searched_at": "2026-12-22T21:14:05.123456+00:00"}).splitlines()
+
+
+SEARCHED = "Catalogue searched at 2026-12-22 21:14 UTC; refresh_plan=true searches again."
+
+
+@pytest.mark.parametrize("aoi, out, force, want", [
+    (CASE1, "L1A", False, [
+        "GeoTIFF of the area, L1A: 100.0% covered by ESA's L1A",
+        "Passes, the newest on top:",
+        "  2026-10-24 S2_G01_M05_T029 F002, ascending: "
+        "BIO_S2_SCS__1S_20261024T221409_20261024T221429_T_G01_M05_C07_T029_F002_02_DZUNAI (BPS 4.4.5)",
+        "  2026-10-03 S1_G01_M05_T029 F002, ascending: "
+        "BIO_S1_SCS__1S_20261003T221354_20261003T221415_T_G01_M05_C07_T029_F002_02_DYRJYK (BPS 4.4.5)",
+        "  2026-09-03 S3_G01_M04_T029 F002, ascending: "
+        "BIO_S3_SCS__1S_20260903T220939_20260903T221000_T_G01_M04_C07_T029_F002_02_DX80BR (BPS 4.4.5)",
+        "  2026-08-13 S2_G01_M04_T029 F002, ascending: "
+        "BIO_S2_SCS__1S_20260813T220925_20260813T220945_T_G01_M04_C07_T029_F002_02_DW510B (BPS 4.4.5)",
+        "bps_version=4.5.0 is not used, because ESA made these products. With force_l0=true the job makes them from L0 "
+        "with BPS 4.5.0.",
+        "Files: 2 of 18373 x 2816 pixels, about 0.7 GB",
+        "To download: 2.0 GB",
+        "Disk needed: 9.7 GB",
+        "Time: about 4 to 10 minutes",
+        "Not used, because it flies in the other direction: S1_G01_M06_T036 of 2026-12-15, descending, over 33% of the "
+        "area.",
+        SEARCHED]),
+    (SULAWESI, "L1C", False, [
+        "GeoTIFF of the area, L1C: 100.0% covered by stacks that BPS 4.5.0 makes from ESA's L1A",
+        "Looked at, in this order: ESA's L1C 0.0%, stacks from ESA's L1A 100.0%",
+        "Pass used:",
+        "  2026-12-13 S1_G01_M06_T013 F309, ascending: 7 dates since 2026-11-25, baseline 02",
+        "About 1 stack",
+        "Memory for stacking: up to 48 GB",
+        "Files: 2 of 1489 x 1490 pixels, less than 0.1 GB",
+        "To download: 3.5 GB",
+        "Disk needed: 55.9 GB",
+        "Time: about 10 to 36 minutes",
+        SEARCHED]),
+    (CASE2, "L1A", True, [
+        "GeoTIFF of the area, L1A: 100.0% covered by what BPS 4.5.0 makes from L0",
+        "Pass used:",
+        "  2026-12-21 S2_G01_M06_T036 L0 frame 31, descending: "
+        "BIO_S2_RAW__0S_20261221T103257_20261221T103454_T_G01_M06_C02_T036_F031_01_E2SEPB",
+        "About 1 L1 run",
+        "Files: 2 of 2711 x 1514 pixels, about 0.1 GB",
+        "To download: 1.7 GB",
+        "Disk needed: 9.3 GB",
+        "Time: about 6 to 10 minutes",
+        SEARCHED,
+        "Warning: S2_G01_M06_T036 L0 frame 31: baseline 02 is not in every cycle: baseline 01, which is, is used"])])
+def test_the_text_of_the_plan(real, aoi, out, force, want):
+    assert text_of(real, aoi, out, force_l0=force) == want
+
+
+def test_the_text_of_an_l1c_from_l0(real):
+    assert text_of(real, SULAWESI, "L1C", force_l0=True)[:-1] == [
+        "GeoTIFF of the area, L1C: 100.0% covered by what BPS 4.5.0 makes from L0",
+        "Pass used:",
+        "  2026-12-13 S1_G01_M06_T013 L0 frame 62, ascending: 7 dates since 2026-11-25",
+        "About 7 L1 runs",
+        "About 1 stack",
+        "Memory for stacking: up to 76 GB",
+        "Files: 2 of 1489 x 1490 pixels, less than 0.1 GB",
+        "To download: 11.8 GB",
+        "Disk needed: 102.7 GB",
+        "Time: about 0.8 to 1.6 hours",
+        SEARCHED]
+    assert {"About 28 L1 runs", "About 4 stacks"} <= set(text_of(real, CASE1, "L1C", force_l0=True))
+
+
+def test_the_text_of_one_product_of_esa(real):
+    lines = text_of(real, CASE2, "L1B")
+    assert lines[3:5] + lines[-2:] == [
+        "bps_version=4.5.0 is not used, because ESA made this product. With force_l0=true the job makes it from L0 "
+        "with BPS 4.5.0.",
+        "File: 904 x 505 pixels, less than 0.1 GB",
+        "Time: about 1 minute",
+        SEARCHED]
+    p = plan_of(real, CASE2, "L1B")
+    for hours, text in (([1, 1.49], "60 to 89 minutes"), ([1, 1.5], "1.0 to 1.5 hours")):
+        assert f"\nTime: about {text}\n" in P.format_plan(p | {"estimates": p["estimates"] | {"hours": hours}})
+
+
+def test_the_text_says_what_stays_empty_and_what_is_not_used(real):
+    part = box(-1, -1, .9, 2)
+    lines = text_of([esa(geometry=part), raw(geometry=part)], AOI, "L1A")
+    assert lines[:2] + lines[-2:] == [
+        "GeoTIFF of the area, L1A: 87.3% covered by ESA's L1A",
+        "Looked at, in this order: ESA's L1A 87.3%, L0 adds no ground",
+        "The rest of the area stays empty: no product covers it.",
+        SEARCHED]
+    down = esa(cycle=2, geometry=box(-1, -1, .5, 2), mc=6, direction="descending")
+    assert text_of([esa(geometry=part), down], AOI, "L1A")[-2] == (
+        "Not used, because it flies in the other direction: S1_G01_M06_T030 of 2026-12-04, descending, over 47% of the "
+        "area.")
+    # one pass that covers the area alone wins over newer ones of both directions
+    assert text_of(real, SULAWESI, "L1A")[-2] == (
+        "Not used, because it covers only part of the area: S1_G01_M06_T021 of 2026-12-14, descending, over 5% of the "
+        "area.")
+    cat = catalogue_of([raw(1), raw(2)])
+    late = (DAY1 + timedelta(days=3)).strftime("%Y%m%d")
+    cat.items["BiomassAux"] = without(cat.items["BiomassAux"], f"AUX_TEC____{late}")
+    assert P.format_plan(P.build_plan(tiff_cfg(AOI, "L1A"), cat.search)).splitlines()[-2:] == [
+        "Left out:", "  S1_G01_M05_T030 L0 frame 1 C02: no AUX_TEC"]
+    north, no_frame = box(-1, 68, 2, 72), esa(frame=None, geometry=box(-1, 68, 2, 72))
+    assert text_of([raw(geometry=north), no_frame], box(0, 69.5, 1, 70.5), "L1A")[-2:] == [
+        f"Ids not understood (1): {no_frame['id']}",
+        "Warning: 1 tile(s) outside the BPS grid (latitude -70..70) dropped"]

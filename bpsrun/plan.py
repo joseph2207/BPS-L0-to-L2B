@@ -37,6 +37,9 @@ def _utc(s):
 def build_plan(cfg: Config, search=catalogue.search) -> dict:
     if cfg.aoi.is_empty:
         raise PlanError("The area of interest is empty.")
+    if cfg.tiff_only:
+        from bpsrun import tiffplan  # tiffplan imports this module
+        return tiffplan.build_tiff_plan(cfg, search)
     out = cfg.desired_output
     if out == "L1":
         from bpsrun import l0plan  # l0plan imports this module
@@ -154,6 +157,9 @@ def _need_gb(plan, remaining: float, keep_l1c: bool) -> float:
 
 
 def check_limits(plan, cfg: Config, in_dir: Path, out_dir: Path) -> None:
+    if "tiff" in plan:
+        from bpsrun import tiffplan
+        return tiffplan.check_tiff_limits(plan, cfg, in_dir, out_dir)
     if cfg.desired_output == "L1":
         from bpsrun import l0plan
         return l0plan.check_l1_limits(plan, cfg, in_dir, out_dir)
@@ -176,6 +182,9 @@ def check_limits(plan, cfg: Config, in_dir: Path, out_dir: Path) -> None:
 
 
 def format_plan(plan) -> str:
+    if "tiff" in plan:
+        from bpsrun import tiffplan
+        return tiffplan.format_tiff_plan(plan)
     if plan["inputs"]["desired_output"] == "L1":
         from bpsrun import l0plan
         return l0plan.format_l1_plan(plan)
