@@ -364,10 +364,15 @@ What goes into the keys that the runs read:
 - Stacks from ESA's L1A: `l1a[<stack id>]` as `build_l1c_plan` makes it, with the chosen dates as `products`; `starts`
   has `L1A` and the baseline; `aux_candidates` has AUX_PPS.
 - L0: `passes[<pass id>]` is the pass of `find_passes` with the chosen entries as `cycles` and `known`: frame to the
-  union of its L1A footprints in `decide`'s `l1a`, as `l0plan.known_footprints` gives it. An entry's `est_runs` is the
-  number of its unit's `frames` that touch the area, plus the slices of `estimate_frames` (as in `build_l1_plan`) that
-  touch the unit's `guess` inside the area. For L1C also `skip` = `{}`, and `starts` of the known frames: `L0`, with why
-  `force_l0` or `ESA's L1A does not cover the area`. `aux_candidates` has AUX_INS and AUX_PP1, and AUX_PPS for L1C.
+  union of its L1A footprints in `decide`'s `l1a`, as `l0plan.known_footprints` gives it, but without the frames outside
+  the area when the guess of the chosen slices reaches 0.1% of the area (`run_pass` then estimates those itself: ESA's
+  L1A of a frame can be cut short). An entry's `est_runs` is the number of its unit's `frames` that touch the area, plus
+  the slices of `estimate_frames` (as in `build_l1_plan`) that touch the unit's `guess` inside the area, without the
+  ground that a chosen slice flown less than 2 minutes before guesses too (BPS makes each frame once). For L1C also
+  `skip` = `{}`, and `starts` of the known frames over the area that the chosen slices make: `L0`, with why `force_l0`
+  or `stacks from ESA's L1A do not cover the area`. `aux_candidates` has AUX_INS and AUX_PP1, and AUX_PPS for L1C.
+- `left_out` has the L0 dates without their AUX files whenever `find_passes` ran, also when ESA's level is kept;
+  `warnings` only what `find_passes` says about the chosen slices and about the area.
 
 Estimates: `download_gb`, `disk_gb` and `hours` are those of `l1_estimates` or `l1c_estimates`, or for ESA's products the
 sum of their sizes, that sum plus the largest plus 5, and the download at `l0plan.MBPS`. To each is added: `disk_gb` the
@@ -404,12 +409,12 @@ def test_the_grid_has_the_borders_of_the_area():
 GeoTIFF of the area, L1A: 100.0% covered by ESA's L1A
 Passes, the newest on top:
   2026-10-24 S2_G01_M05_T029 F002, ascending: <product id> (BPS 4.4.5)
-bps_version=4.5.0 is not used, because ESA made these products. With force_l0=true the job makes them from L0 with BPS 4.5.0.
+bps_version=4.5.0 is not used, because ESA made these products. With force_l0=true the job starts from L0 and uses BPS 4.5.0.
 Files: 2 of 18373 x 2816 pixels, about 0.7 GB
 To download: <x> GB
 Disk needed: <x> GB
 Time: about <a> to <b> minutes                     (hours, with one decimal, from 90 minutes)
-The rest of the area stays empty: no product covers it.                       (share below 99.9%)
+The rest of the area can stay empty.                                          (share below 99.9%)
 Not used, because it flies in the other direction: <pass> of <date>, descending, over <n>% of the area.
 Catalogue searched at 2026-12-22 21:14 UTC; refresh_plan=true searches again.
 ```
@@ -419,7 +424,8 @@ Catalogue searched at 2026-12-22 21:14 UTC; refresh_plan=true searches again.
   ESA's L1A` or `what BPS 4.5.0 makes from L0`. A stack reads `<date> <pass> F309, ascending: 7 dates since 2026-11-25,
   baseline 02`, an L0 unit `<date> <pass> L0 frame 31, descending: <RAW_0S id>`, or for L1C `7 dates since <date>`. In
   place of the `bps_version` line, plans with BPS have `About <n> L1 runs`, `About <n> stacks` and `Memory for stacking:
-  up to <n> GB`, each when it applies. `l0plan.plan_notes(plan)` comes last.
+  up to <n> GB`, each when it applies. Units of one pass stand under `Pass used:`. When one pass covers the area alone,
+  the reason is `because it covers only part of the area`. `l0plan.plan_notes(plan)` comes last.
 
 - `tests/test_plan.py::test_a_saved_tiff_plan_is_used_again`: `load_or_build` twice; the second time without a search.
 
