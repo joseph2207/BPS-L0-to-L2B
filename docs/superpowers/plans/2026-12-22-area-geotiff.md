@@ -205,6 +205,10 @@ What the code must do beyond the spec's 5.5:
   product that crosses the 180th meridian was drawn with holes (found while building), and such an area is run as two.
 - `SAMPLE_GRID=YES` and `SAMPLE_STEPS=ALL` stay, with a comment: the small checks do not notice when they are gone, but
   the real case 1 lost 1,523 pixels.
+- GDAL's temporary files stay in memory (`CPL_TMPDIR=/vsimem`), and an error that it gives inside a warp ends the step.
+  By default it writes them in the working folder: where it could not, as in the image, it went on and left 2 to 13% of
+  the pixels of small areas empty (found by the tests in the image). `overviewLevel="NONE"` keeps it away from the
+  reduced copies in BPS's images.
 - `tags` are written next to `LEVEL, CONTENT, UNITS, PRODUCTS_TOP_TO_BOTTOM, AREA_WITH_DATA, LEFT_OUT, VALUES`.
 - Each finished file is closed with `del` (GDAL's `Close()` frees the file twice when it fails, and the process dies) and
   read back in full, overviews included (`Band.Checksum()`, 6 seconds for case 1): when the disk is full GDAL loses the
@@ -228,6 +232,7 @@ What the code must do beyond the spec's 5.5:
 | `same_whatever_the_machine` | Blocks of 512 with 4 threads give the same pixels as blocks of 4096 with 1 |
 | `across_180` | L1A and L1B whose longitudes jump from 180 to -180: on both sides the same samples as elsewhere, share 1 |
 | `large_values` | Values of 1e6 times the normal come out as they are, and `typical` shows them |
+| `gdal_error` | An error from which GDAL goes on (no folder for its temporary files) is the answer, and no file |
 | `nothing_there` | `No pixel of the area has data.` and no file |
 | `full_disk` | With `RLIMIT_FSIZE` at 60%, 95% and 99.9% of the file's size (SIGXFSZ ignored): not ok, the message above, no file |
 
@@ -236,19 +241,21 @@ What the code must do beyond the spec's 5.5:
 ```python
 CHECK = Path(__file__).with_name("tiffcheck.py")
 CHECKS = re.findall(r"^def check_(\w+)", CHECK.read_text(), re.M)
+TEMPORARY = ("CPL_TMPDIR", "TMPDIR", "TEMP")  # where GDAL looks before it takes the working folder
 
 @pytest.mark.parametrize("version", ["4.4.2", "4.4.3", "4.4.4", "4.4.5", "4.5.0"])
 @pytest.mark.parametrize("check", CHECKS)
 def test_geotiff(check, version, manifest, tmp_path):
     python = Path(manifest["versions"][version]["bin"]) / "python"
-    r = subprocess.run([str(python), "-I", str(CHECK), check, str(tmp_path)], capture_output=True, text=True,
-                       env=versions.bps_env(python.parent.parent))
+    env = versions.bps_env(python.parent.parent, {k: v for k, v in os.environ.items() if k not in TEMPORARY})
+    r = subprocess.run([str(python), "-I", str(CHECK), check, str(tmp_path)], capture_output=True, text=True, env=env,
+                       cwd="/proc")  # as in the image: a working folder that cannot be written
     assert r.returncode == 0, r.stdout + r.stderr
 ```
 
 - [ ] **Step 2: Run them without `geotiff.py` and see them fail.**
 - [ ] **Step 3: Implement `bpsrun/geotiff.py`** from the trial code, plus `tags`.
-- [ ] **Step 4: Run `tests/test_geotiff.py`.** Expected: 60 pass, in about a minute.
+- [ ] **Step 4: Run `tests/test_geotiff.py`.** Expected: 65 pass, in about a minute.
 - [ ] **Step 5: Commit** ("Add the step that joins BPS products into GeoTIFFs of the area").
 
 ---

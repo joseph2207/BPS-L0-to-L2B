@@ -352,6 +352,15 @@ def check_large_values(folder):
     assert a["products"][0]["typical"] > 1e8 and all((v == usual[k] * 1e6).all() for k, v in out["abs"].items())
 
 
+def check_gdal_error(folder):
+    """An error from which GDAL goes on, leaving holes, is the answer: here it cannot write its temporary files."""
+    p = product(folder, NAME.format("SCS__1S", 15, 15, 1))
+    gdal.SetConfigOption("CPL_TMPDIR", "/proc")
+    a = run(folder, "L1A", [p], INSIDE)[0]
+    print(a)
+    assert a["ok"] is False and a["error"].startswith("GDAL could not write the files (") and "/proc/" in a["error"]
+
+
 def check_nothing_there(folder):
     """No pixel with data: no file, and why."""
     p = product(folder, NAME.format("SCS__1S", 15, 15, 1))

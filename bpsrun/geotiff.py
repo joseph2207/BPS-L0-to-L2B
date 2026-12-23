@@ -35,6 +35,9 @@ gdal.UseExceptions()
 # Our warps run side by side and must not use GDAL's shared pool of threads: its jobs wait for each other, for ever.
 # Set here, this also wins over a GDAL_NUM_THREADS in the environment.
 gdal.SetConfigOption("GDAL_NUM_THREADS", "1")
+# GDAL needs temporary files to place an image on the map, and writes them in the working folder unless told otherwise.
+# Where it cannot, it goes on and leaves holes (13% of a small area), so they stay in memory.
+gdal.SetConfigOption("CPL_TMPDIR", "/vsimem")
 SRS = osr.SpatialReference()
 SRS.ImportFromEPSG(4326)
 SRS.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
@@ -188,14 +191,19 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
             return x, y, np.full((len(bands), bh, bw), NODATA, "f4")
         # UNIFIED_SRC_NODATA: one product gives all bands of a pixel. SAMPLE_GRID and SAMPLE_STEPS make GDAL look at
         # every pixel to find the part of an image it needs: without them it lost 1,523 pixels of a real area with
-        # little memory. No small check notices when they are gone, so they must stay.
-        # quiet: a product whose box reaches a block that its swath does not gives warnings, and after 1,000 messages
-        # GDAL prints no more of them, errors included
-        with gdal.quiet_errors():
+        # little memory. No small check notices when they are gone, so they must stay. So must overviewLevel: BPS's
+        # images carry reduced copies, which GDAL would take for pixels larger than ours, and put in a wrong place.
+        errors = []  # GDAL goes on from some and leaves holes. Its warnings are usual: a box reaches beyond its swath.
+        gdal.PushErrorHandler(lambda kind, number, text: errors.append(text) if kind >= gdal.CE_Failure else None)
+        try:
             d = gdal.Warp("", near, format="MEM", geoloc=True, resampleAlg="near", outputBounds=box, width=bw + 1,
                           height=bh + 1, dstSRS="EPSG:4326", srcNodata=NODATA, dstNodata=NODATA, errorThreshold=0,
-                          warpMemoryLimit=256, outputType=gdal.GDT_Float32,
+                          warpMemoryLimit=256, outputType=gdal.GDT_Float32, overviewLevel="NONE",
                           warpOptions=["UNIFIED_SRC_NODATA=YES", "SAMPLE_GRID=YES", "SAMPLE_STEPS=ALL"])
+        finally:
+            gdal.PopErrorHandler()
+        if errors:
+            raise RuntimeError(errors[0])
         return x, y, d.ReadAsArray(0, 0, bw, bh).reshape(len(bands), bh, bw)
 
     data = inside = 0
