@@ -303,7 +303,10 @@ The rules, on simple grounds (an area of one degree, units given as `name, day, 
 | `orbit_drift_products_are_single_passes_and_never_stacked` | Pass `S1_G01_M05_T030_DR20261203` |
 | `ids_that_are_not_understood_are_listed_and_not_used` | `dropped_ids` |
 | `a_footprint_split_at_the_180th_meridian_is_made_whole` | Share 1 on both sides, for ESA's products and for L0 |
+| `esas_l1a_is_known_in_l0_also_across_the_180th_meridian`, `a_tie_breaks_the_same_way` | |
 | `a_level_below_that_gains_no_ground_is_not_used` | `shares[-1] == ("L0", None)` after 9 searches |
+| `dates_that_make_no_stack_do_not_hide_the_level_below` | ESA's L1C with 3 dates over one part and 2 over the other, L1A with 3 over both: `stacks from ESA's L1A` |
+| `l0_is_used_when_nothing_above_makes_a_stack` | L1A with 2 dates, L0 with 3 |
 | `stacks_that_only_look_wider_do_not_replace_esas_l1c` | Same footprints: ESA's L1C stays |
 | `the_frames_of_a_pass_stay_together_when_their_newest_dates_differ` | Stacks from L1A and from L0 |
 | `a_pass_from_l0_gives_its_newest_seven_dates` | L0 frames with cycles 1 to 7 and 2 to 8: cycles 2 to 8 for both, because BPS joins the dates of all L0 frames of a pass |
@@ -321,7 +324,7 @@ def _join(units, aoi):
     # then drop, oldest first, each unit whose removal keeps the share at COVERED (or, below it, within ADDS)
 ```
 
-- [ ] **Step 4: Run `tests/test_tiffplan.py`.** Expected: 37 pass, in seconds.
+- [ ] **Step 4: Run `tests/test_tiffplan.py`.** Expected: 41 pass, in seconds.
 - [ ] **Step 5: Commit** ("Choose the products that cover the area, and their level").
 
 ---

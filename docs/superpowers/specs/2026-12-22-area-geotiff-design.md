@@ -190,8 +190,9 @@ units are stacks with at least 3 dates, and the date of a stack is its newest on
 
 - The first level that covers the area is used alone.
 - A level that does not cover the area is set aside for a lower one if the lower one covers more of the area, and
-  reaches more than 1% of it outside the full footprints of every product of the levels above. Every level is looked at
-  until one covers the area. If none does, the best one is used with the rest left empty.
+  reaches more than 1% of it outside the full footprints of everything the levels above can deliver: every product, or
+  for L1C every stack of at least 3 dates. Every level is looked at until one covers the area. If none does, the best
+  one is used with the rest left empty.
 - `force_l0=true` uses L0 only.
 - If no level has anything over the area, the job stops with a message, as today. If the chosen level needs BPS and BPS
   cannot run here (memory, DEM or FNF folders), the job stops and says why. It does not fall back to a worse level.
