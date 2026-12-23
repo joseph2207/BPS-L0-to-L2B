@@ -295,7 +295,7 @@ The rules, on simple grounds (an area of one degree, units given as `name, day, 
 | `one_pass_that_covers_the_area_wins_over_newer_ones_that_do_not` | A (day 4) alone, not B and C (days 8, 9) that need each other; the newest date of A |
 | `frames_of_one_acquisition_count_as_one_pass…` | Two frames with different passes and one datatake cover the area together |
 | `passes_are_joined_newest_first_without_those_the_others_make_useless` | Also when the area is not covered in full |
-| `an_older_date_fills_what_the_newest_dates_leave` | The older date that fills most, and the newest is dropped when useless |
+| `an_older_date_fills_what_the_newest_dates_leave` | The older date that fills most, and the newest date of its pass stays, also when the older one covers its ground |
 | `older_dates_wait_until_the_newest_date_of_every_pass_is_in` | A9 `0–.4`, A8 `0–.6`, B5 `.4–.9`, C4 `.6–1`: C4, B5, A9 |
 | `one_direction_when_it_covers_the_area` | One covers: that one; both: the one with the newer unit; none: both together; a gain below 1%: one |
 | `a_date_uses_the_chosen_baseline_else_the_highest_then_the_newest_creation` | Baselines 01, 02, 02 and 03 |
@@ -327,7 +327,8 @@ def _join(units, aoi):
     """The newest date of each pass, newest pass first, then the older dates that fill most of what is missing."""
     # newest dates: use a unit when what is still missing overlaps its ground by at least ADDS of the area
     # older dates: while more than 1 - COVERED is missing, take the unit that covers most of it, if at least ADDS
-    # then drop, oldest first, each unit whose removal keeps the share at COVERED (or, below it, within ADDS)
+    # then drop, oldest first, each unit whose removal keeps the share at COVERED (or, below it, within ADDS), but never
+    # one while an older date of its own pass stays
 ```
 
 - [ ] **Step 4: Run `tests/test_tiffplan.py`.** Expected: all pass, in seconds.
@@ -353,7 +354,7 @@ def _join(units, aoi):
     "date", "dates", "baseline", "version", "product", "l0"}`: dates as `YYYY-MM-DD`; `product` is the catalogue product
     to download (`catalogue._product`; for ESA's L1C the newest date's), or None when BPS makes it; `l0` the RAW_0S ids,
     or `[]`. `newer` is `{"pass", "date", "direction", "share"}`: the newest unit over the area, newer than those chosen,
-    of a direction they do not have, or None.
+    of a direction they do not have (of any direction when one acquisition covers the area alone), or None.
   - `tiffplan.needs_bps(plan) -> bool`: the plan has passes or stacks.
   - `tiffplan.check_tiff_limits(plan, cfg, in_dir, out_dir)` and `tiffplan.format_tiff_plan(plan) -> str`, which
     `plan.check_limits` and `plan.format_plan` call for `tiff_only` plans, as `plan.build_plan` calls `build_tiff_plan`.

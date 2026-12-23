@@ -76,7 +76,9 @@ Which products:
 
 1. A pass is one swath in one major cycle on one track. "The newest S1, S2 and S3" alone would leave a gap in the
    case 1 area.
-2. One pass that covers the area alone is preferred to newer passes joined together, as in case 2.
+2. One pass that covers the area alone is preferred to newer passes joined together, as in case 2. The same holds for
+   the dates of one pass: in a test on random areas, 12% of the one-pass plans used an older date alone, where the newest
+   date covers 93 to 95% of the area (median). The plan names the newer one.
 3. When no level covers the whole area, the job delivers what exists, leaves the rest empty, and reports the share.
 4. The job steps back a level only when that reaches more than 1% of the area that the level above does not (5.3).
 5. For L1C the newest stack of each pass is used, also when it has fewer than 7 dates (3 are enough), because the files
@@ -174,7 +176,8 @@ Still to check on MAAP: the BPS runs that this job starts (cases 3, 4 and 5, and
    touch the area.
 4. **Joined passes** (case 1): otherwise go through the newest date of each pass, newest pass first, and add a product
    when it covers ground still missing. If ground is still missing, add among the older dates the product that covers
-   most of it, and repeat. Then drop, oldest first, every product whose ground the others cover.
+   most of it, and repeat. Then drop, oldest first, every product whose ground the others cover, but never one that an
+   older date of its own pass would replace.
 5. **Direction**: step 4 runs on the ascending passes alone and on the descending passes alone. If one of
    them covers the area, it is used (if both do, the one with the newer product). Otherwise the better one is used,
    unless both together cover at least 1% more of the area.
@@ -240,7 +243,7 @@ BPS L1 takes 5.5 to 7.3 minutes per run on MAAP. The plan gives the number of ru
 Checked on 22 Dec with trial code:
 
 - **Right sample**: with images whose samples hold their own line and column number, 100% of the pixels hold the nearest
-  sample in L1A and L1C, and 99.0 to 99.7% in L1B (the others hold its neighbour, on steep slopes).
+  sample in L1A and L1C, and 97 to 100% in L1B (the others hold its neighbour, on steep slopes).
 - **Real products**, 18 of ESA's (cases 1 and 2 at the three levels, and bare mountains in Chile): the borders are off
   by 0, every value is a BPS sample, and the absolute value and the phase of a pixel come from the same sample. The four
   passes of case 1 cover 100% of the area and fit together within 10 m.
@@ -261,7 +264,8 @@ The downloads are 2.4 GB for L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for
 - On Insula they are in the `products` output. In a local run they are in `outDir/v<version>/TIFF/`.
 - `run_report.json` gains `tiff`: the level used, the share that each level covers on paper, the share of pixels with
   data, the products from top to bottom with pass, date, direction, BPS version, typical value (the median of HH) and
-  outline (for L1C also the dates of the stack), and the newer pass of the other direction when there is one.
+  outline (for L1C also the dates of the stack), and a newer pass that is not used: of the other direction, or of any
+  direction when one pass covers the area alone.
 - The plan prints the same before anything is downloaded, with the number of BPS runs, the size of the files and the
   date of the catalogue search. A saved plan is used again as today, and `refresh_plan=true` searches again. The disk
   check counts the TIFFs at their size before compression.
@@ -276,7 +280,7 @@ The downloads are 2.4 GB for L1A, 0.7 GB for L1B, 2.3 GB for L1C, and 7.2 GB for
 | An ESA product has no usable geolocation table | Leaves it out, names it, delivers the rest | 2 |
 | A product that the job made has no usable geolocation table | Leaves it out, names it, delivers the rest, and this product as a zip | 2 |
 | BPS fails on the first pass or stack | Stops with the reason, as today | 1 |
-| BPS fails on a later one | Leaves it out, names it, delivers the rest | 2 |
+| BPS fails on a later one, or on one date of a stack | Leaves it out, names it, delivers the rest | 2 |
 | The TIFF step fails after BPS has run | Delivers the BPS products as zips, with the reason in the report | 2 |
 | No pixel of the area has data | Says so, delivers no TIFF. After a BPS run it delivers the BPS products, as in the row above | 1, after a BPS run 2 |
 
