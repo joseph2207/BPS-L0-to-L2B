@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -258,3 +259,23 @@ def test_a_saved_tiff_plan_is_used_again(tmp_path, monkeypatch):
     assert P.format_plan(first).startswith("GeoTIFF of the area, L1A: 100.0% covered by ESA's L1A\n")
     assert "\nbps_version=4.4.5 is not used, " in P.format_plan(again)
     P.check_limits(again, c, tmp_path, tmp_path)
+
+
+def test_tiff_only_plans_of_an_earlier_release_are_made_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(0, 0, 10**15))
+    from tests.test_tiffplan import AOI, catalogue_of, esa, tiff_cfg
+    c = tiff_cfg(AOI, "L1A")
+    search = catalogue_of([esa()]).search
+    plan, _ = P.load_or_build(c, tmp_path, search)
+    # the hash that 2026.12.6 wrote for these inputs
+    before = [c.aoi.wkt, c.mission_phase, c.desired_output, c.baseline, c.global_coverage, c.force_l0, True]
+    P._write(tmp_path / "plan.json",
+             plan | {"schema": 4, "inputs_hash": hashlib.sha256(json.dumps(before).encode()).hexdigest()})
+    new, reused = P.load_or_build(c, tmp_path, search)
+    assert not reused and new["inputs_hash"] == plan["inputs_hash"]
+
+
+def test_the_third_file_shares_the_plan_of_the_other_two():
+    c = cfg(desired_output="L1C", tiff_only=True)
+    assert P.inputs_hash(c) == P.inputs_hash(dataclasses.replace(c, tiff_angles=True))
+    assert P.inputs_hash(cfg()) == "522d3c7e43245c8493e8edf39fecaeb3f77a950bbec98191322096238deb19ba"

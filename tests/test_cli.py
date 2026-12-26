@@ -14,7 +14,7 @@ from shapely.geometry import box
 
 from bpsrun import __main__ as cli
 from bpsrun import download, plan as plan_mod, preflight, runner, tiffrun
-from bpsrun.auth import Token
+from bpsrun.auth import AuthError, Token
 from tests.test_intellect import all_bytes, report_text
 from tests.test_runner import make_plan, srv  # noqa: F401  (srv is a fixture)
 from tests.test_tiffplan import esa
@@ -95,6 +95,30 @@ def test_bad_input_exit1_fast(env, monkeypatch, capsys):
 def test_check_stops_after_preflight(env, monkeypatch):
     with_plan(env, monkeypatch, {})
     assert go(env, "check") == 0 and not env["plan_calls"]
+
+
+def test_the_area_is_named_before_the_inputs(env, capsys):
+    aoi = "POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))"
+    assert go(env, "check", props=PROPS.replace(PROPS.splitlines()[0], f"aoi={aoi}")) == 0
+    said = capsys.readouterr().out
+    assert said.index("Area: centre 3.350 S, 48.550 W, 11.11 x 11.13 km\n") < said.index("Inputs: ")
+    assert cli._where(box(112.28, -0.15, 113.18, 0.74)) == "centre 0.295 N, 112.730 E, 100.19 x 99.07 km"
+    assert cli._where(box(-179.9, 0, 179.9, 1)) == "on both sides of the 180th meridian"
+
+
+def test_a_run_removes_the_report_of_an_earlier_run(env, monkeypatch, srv):
+    with_plan(env, monkeypatch, make_plan(srv))
+    report = env["work"] / "outDir" / "run_report.json"
+    report.parent.mkdir()
+    report.write_text("old")
+    assert go(env, "check") == 0 and go(env, "plan") == 0 and go(env, props=PROPS + "plan_only=true\n") == 0
+    assert go(env, props=PROPS.replace("4.4.5", "4.9.9")) == 1
+    assert report.read_text() == "old"
+
+    def refused(self):
+        raise AuthError("Your MAAP token is invalid or expired (HTTP 400).")
+    monkeypatch.setattr(Token, "bearer", refused)
+    assert go(env) == 1 and not report.exists()
 
 
 def test_check_logs_the_bps_fixes(env, monkeypatch, capsys):
@@ -670,7 +694,7 @@ def test_tiff_only_from_the_catalogue_to_the_files(l1_catalogue, stub_bin, tmp_p
         env["served"](i, {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file()})
     env["catalogue"].items["BiomassLevel1a"] = items
     area = "aoi=POLYGON((113.788 1.208, 113.796 1.208, 113.796 1.22, 113.788 1.22, 113.788 1.208))\n"
-    assert go(env, props=L1A_TIFF + area) == 0
+    assert go(env, props=L1A_TIFF.replace(L1A_TIFF.splitlines()[0] + "\n", area)) == 0
     out, name = env["work"] / "outDir", "L1A_N0121_E11379_20261013_20261024_ESA"
     files = sorted((out / "products").iterdir())
     assert [f.name for f in files] == [f"{name}_abs.tiff", f"{name}_phase.tiff"]

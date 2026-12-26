@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import math
 import os
 import shutil
 import signal
@@ -33,6 +34,16 @@ def _hard_exit(code: int):
 
 def _on_sigterm(signum, frame):
     raise KeyboardInterrupt
+
+
+def _where(aoi) -> str:
+    """The middle and the size of the area, so that swapped coordinates are seen at once."""
+    x0, y0, x1, y1 = aoi.bounds
+    if x1 - x0 > 180:
+        return "on both sides of the 180th meridian"
+    lat, lon = (y0 + y1) / 2, (x0 + x1) / 2
+    return (f"centre {abs(lat):.3f} {'S' if lat < 0 else 'N'}, {abs(lon):.3f} {'W' if lon < 0 else 'E'}, "
+            f"{(x1 - x0) * 111.32 * math.cos(math.radians(lat)):.2f} x {(y1 - y0) * 111.32:.2f} km")
 
 
 def _setup_log(out_dir: Path) -> logging.Logger:
@@ -152,6 +163,8 @@ def _run(cmd: str, env, log_holder: list) -> int:
         raise InputError(f"BPS {v} is not installed correctly in this image.")
     preflight.check_writable(in_dir, out_dir)
     log = log_holder[0] = _setup_log(out_dir)
+    if cmd == "run" and not cfg.plan_only:  # an earlier run's: it would pass for this one's if this one stops early
+        (out_dir / "run_report.json").unlink(missing_ok=True)
     kind = "L1" if cfg.desired_output in ("L1A", "L1B") else cfg.desired_output
 
     def bps_needs() -> dict:
@@ -167,6 +180,7 @@ def _run(cmd: str, env, log_holder: list) -> int:
              image.get("tag"), image.get("commit"))
     if info.get("fixes"):
         log.info("BPS %s includes ESA's fixes from a later BPS release: %s", v, ", ".join(info["fixes"]))
+    log.info("Area: %s", _where(cfg.aoi))
     log.info("Inputs: %s", cfg.public_dict())
     if not cfg.tiff_only:
         log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))

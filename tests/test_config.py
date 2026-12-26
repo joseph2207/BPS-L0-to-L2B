@@ -168,7 +168,8 @@ def test_tiff_only(tmp_path, out):
                            "AGB from L0 come in the next release."),
     (TIFF | {"aoi": "MULTIPOLYGON(((179 0,180 0,180 1,179 0)),((-180 0,-179 0,-180 1,-180 0)))"},
      "With tiff_only the area cannot lie on both sides of the 180th meridian. Run it as two areas."),
-    (TIFF | {"aoi": "POLYGON((0 0, 1 1, 0 0, 0 0))"}, "aoi has no surface.")])
+    (TIFF | {"aoi": "POLYGON((0 0, 1 1, 0 0, 0 0))"}, "aoi has no surface."),
+    ({"tiff_angles": "true"}, "tiff_angles needs tiff_only=true.")])
 def test_tiff_only_messages(tmp_path, over, message):
     with pytest.raises(InputError) as e:
         load(tmp_path, **over)
@@ -186,3 +187,25 @@ def test_the_repair_of_overlapping_parts(tmp_path, tiff, area):
     squares = "MULTIPOLYGON(((0 0, 2 0, 2 2, 0 2, 0 0)), ((1 1, 3 1, 3 3, 1 3, 1 1)))"
     cfg, _ = load(tmp_path, **TIFF | {"tiff_only": tiff, "desired_output": "L1C", "aoi": squares})
     assert cfg.aoi.area == area
+
+
+def test_tiff_angles(tmp_path):
+    assert load(tmp_path, **TIFF)[0].tiff_angles is False
+    assert load(tmp_path, **TIFF | {"tiff_angles": "true"})[0].public_dict()["tiff_angles"] is True
+    write_template(tmp_path / "t")
+    assert "\ntiff_angles=false\n" in (tmp_path / "t").read_text()
+
+
+def test_an_empty_setting_counts_as_not_given(tmp_path):
+    cfg, _ = load(tmp_path, max_download_gb="", force_l0='""')
+    assert (cfg.max_download_gb, cfg.force_l0) == (500.0, False)
+    with pytest.raises(InputError, match="^Missing required key 'baseline' in the input file.$"):
+        load(tmp_path, baseline="")
+
+
+def test_a_setting_given_twice(tmp_path):
+    text = "".join(f"{k}={v}\n" for k, v in BASE.items())  # 7 lines, the token on line 5
+    assert load(tmp_path, f"{text}AOI={POLY}\nbaseline=\nnote=1\nnote=2\n")[0].baseline == "02"
+    with pytest.raises(InputError) as e:
+        load(tmp_path, text + "\nToken=OTHER456\n")
+    assert str(e.value) == "token is set twice, on lines 5 and 9 of the input file. Keep one of them."

@@ -19,6 +19,10 @@ class AuthError(Exception):
     pass
 
 
+class NoAnswer(AuthError):
+    """MAAP's login does not answer now: worth another try later."""
+
+
 class Token:
     def __init__(self, offline, url=None, clock=time.monotonic):
         self._offline = offline
@@ -54,12 +58,12 @@ class Token:
             except requests.RequestException:
                 last = "MAAP IAM could not be reached. Check your internet connection."
                 continue
-            if r.status_code >= 500:
+            if r.status_code == 429 or r.status_code >= 500:
                 last = f"MAAP IAM returned HTTP {r.status_code}. Try again later."
                 continue
             break
         else:
-            raise AuthError(last) from None
+            raise NoAnswer(last) from None
         if r.status_code != 200:
             raise AuthError(f"Your MAAP token is invalid or expired (HTTP {r.status_code}). {HINT}") from None
         try:

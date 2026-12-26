@@ -123,3 +123,28 @@ def test_repr_hides_tokens():
         t = Token(OFFLINE, base + "/token")
         t.bearer()
     assert OFFLINE not in repr(t) and "A1" not in repr(t)
+
+
+@pytest.mark.parametrize("status, message", [
+    (429, "MAAP IAM returned HTTP 429. Try again later."),
+    (503, "MAAP IAM returned HTTP 503. Try again later."),
+    (None, "MAAP IAM could not be reached. Check your internet connection.")])
+def test_a_login_that_does_not_answer(monkeypatch, status, message):
+    calls, post = [], auth.requests.post
+    monkeypatch.setattr(auth.requests, "post", lambda *a, **kw: (calls.append(1), post(*a, **kw))[1])
+    with serve(iam([], status=status or 200, body={"x": 1})) as base:
+        if status:
+            with pytest.raises(auth.NoAnswer) as e:
+                Token(OFFLINE, base + "/token").bearer()
+    if not status:  # the server is gone: no connection
+        with pytest.raises(auth.NoAnswer) as e:
+            Token(OFFLINE, base + "/token").bearer()
+    assert str(e.value) == message and len(calls) == 3
+
+
+def test_a_refused_token_is_an_answer():
+    calls = []
+    with serve(iam(calls, status=400, body={"error": "invalid_grant"})) as base:
+        with pytest.raises(AuthError) as e:
+            Token(OFFLINE, base + "/token").bearer()
+    assert not isinstance(e.value, auth.NoAnswer) and len(calls) == 1
