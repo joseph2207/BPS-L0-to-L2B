@@ -36,7 +36,8 @@ does not name stays as in `docs/superpowers/specs/2026-12-22-area-geotiff-design
 - Tests, from the repository root: `env PYTHONDONTWRITEBYTECODE=1 BPSRUN_MANIFEST=/tmp/envs/versions.json
   BPSRUN_ENVS_ROOT=/tmp/envs PYTHONPATH=. /tmp/envs/orchestrator/bin/python -m pytest -p no:cacheprovider -q <files>`.
   Slow files (`test_l1run.py`, `test_l1crun.py`, `test_tiffrun.py`) run in parts side by side, at most four at a time.
-  After a failure only the failed tests are run again; the whole suite runs once per task, at its end.
+  After a failure only the failed tests are run again. A task ends with the files that it names under Test; the
+  controller runs the whole suite after Tasks 2, 5 and 8.
 - Commits by path, with the attribution lines that the controller gives: `git add -- <paths> && git commit -m
   "<subject>" -m "<attribution>" -- <paths>`.
 
@@ -146,7 +147,7 @@ area in place of the other.
 - [ ] **Step 2: Run them and see them fail**, each for its own reason.
 - [ ] **Step 3: Implement.** `_run` logs `Area: <where>` before `Inputs: …`, and removes `run_report.json` as soon as
   the log is open, for the command `run` without `plan_only`.
-- [ ] **Step 4: Run the five files, then the whole suite.** Expected: all pass.
+- [ ] **Step 4: Run the five files.** Expected: all pass.
 - [ ] **Step 5: Commit** ("Accept tiff_angles, refuse a setting given twice, and try MAAP's login again").
 
 ---
@@ -247,7 +248,7 @@ RunError), `a_date_that_drops_out_of_its_stack_is_named` (the target has `inputs
 
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement.** `choose_aux`, `choose_pps`, `check_l1_resources` and `check_fnf` stop the run as today.
-- [ ] **Step 4: Run the four files, then the whole suite.**
+- [ ] **Step 4: Run the four files.** Expected: all pass.
 - [ ] **Step 5: Commit** ("Keep a failure in L1 and L1C runs to its own pass, stack or date").
 
 ---
@@ -372,7 +373,7 @@ full.`, `inDir/ESA` is gone).
 
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement.** `runner.exit_code` and `intellect._done_products` stay as they are.
-- [ ] **Step 4: Run both files, then the whole suite.**
+- [ ] **Step 4: Run both files.** Expected: all pass.
 - [ ] **Step 5: Commit** ("Join ESA's products and BPS's in one run, and say when files are partial").
 
 ---
@@ -422,8 +423,8 @@ the other direction (`sat:orbit_state`), so that its passes stay.
 
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement**, with the trial's `gives_nothing`, which was tried on 2,900 real passes.
-- [ ] **Step 4: Run `test_l0plan.py`, `test_l1cplan.py`, `test_plan.py`, `test_tiffplan.py` and `test_cli.py`, then the
-  whole suite.**
+- [ ] **Step 4: Run `test_l0plan.py`, `test_l1cplan.py`, `test_plan.py`, `test_tiffplan.py` and `test_cli.py`.**
+  Expected: all pass.
 - [ ] **Step 5: Commit** ("Leave out L0 passes that give no image of the area, and say why nothing was found").
 
 ---
@@ -492,7 +493,7 @@ Tests that change (their new form is in the trial's `test_tiffplan.py`):
 
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement** from the trial. Until Task 7, `build_tiff_plan` needs to serve plans of one level only.
-- [ ] **Step 4: Run `tests/test_tiffplan.py` (seconds), then the whole suite.** Expected: all pass.
+- [ ] **Step 4: Run `tests/test_tiffplan.py`, `tests/test_plan.py` and `tests/test_cli.py`.** Expected: all pass.
 - [ ] **Step 5: Commit** ("Choose from ESA's products and what BPS can add, and no image much older than another").
 
 ---
@@ -500,7 +501,7 @@ Tests that change (their new form is in the trial's `test_tiffplan.py`):
 ### Task 7: The plan for both makers, its limits and its text
 
 **Files:** Modify `bpsrun/tiffplan.py` (from `_product` to its end). Test: `tests/test_tiffplan.py`,
-`tests/test_plan.py`.
+`tests/test_plan.py`, `tests/test_cli.py` (its hand-made plan of Task 4 gets the new keys).
 
 **Interfaces:**
 - Consumes: Task 6's `decide`, Task 5's `reasons`.
@@ -555,7 +556,7 @@ Tests that change: those that hold the plan's text, `starts` or `estimates` (the
 
 - [ ] **Step 2: Run them and see them fail.**
 - [ ] **Step 3: Implement** from the trial.
-- [ ] **Step 4: Run both files, then the whole suite.**
+- [ ] **Step 4: Run the three files.** Expected: all pass.
 - [ ] **Step 5: Commit** ("Plan files of ESA's products and BPS's together, and say what matters about them").
 
 ---
@@ -592,8 +593,8 @@ Tests that change: those that hold the plan's text, `starts` or `estimates` (the
   twice, empty settings; the passes that `L1` and `L1C` leave out, the date that drops out of a stack; the report's
   keys (`partial`, `rfi_corrected`, `dropped_dates`), the exit codes; the new messages under "Common problems", and
   those that no longer exist taken out.
-- [ ] **Step 4: Check every message that the README quotes** against the code (`grep -F` each one). Run the whole
-  suite.
+- [ ] **Step 4: Check every message that the README quotes** against the code (`grep -F` each one). Run
+  `tests/test_cli.py`. Expected: all pass.
 - [ ] **Step 5: Commit** ("tiff_only with both makers end to end, and the README").
 
 ## After the last task
