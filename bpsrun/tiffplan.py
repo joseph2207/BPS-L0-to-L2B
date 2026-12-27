@@ -304,8 +304,8 @@ def decide(cfg, search=catalogue.search) -> dict:
         units = (_stacks(records, cfg.baseline, cfg.date_limits, KM[level]) if out == "L1C"
                  else _products(records, cfg.baseline, KM[level]))
         have = {(u["pass"], u["frame"]) for u in above}
-        add(f"ESA's {level}" if level == out else "stacks from ESA's L1A",
-            [u for u in units if (u["pass"], u["frame"]) not in have])
+        units = [u for u in units if (u["pass"], u["frame"]) not in have]
+        add(f"ESA's {level}" if level == out else "stacks from ESA's L1A", units)
         above += units
         if covers(chosen, aoi):
             break

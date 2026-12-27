@@ -772,6 +772,12 @@ def test_a_frame_that_esa_has_is_not_made_again_though_its_product_did_not_join(
     assert [u["skip"] for u in d["units"] if u["level"] == "L0"] == [{5}]
 
 
+def test_a_stack_that_esas_l1c_keeps_from_being_made_hides_no_ground_from_l0():
+    items = [esa("STA__1S", c, geometry=box(-1, -1, .5, 2)) for c in (1, 2, 3)] + [esa(cycle=c) for c in (1, 2, 3)]
+    d = decide(tiff_cfg(AOI, "L1C"), catalogue_of(items + [raw(c, mc=7) for c in (1, 2, 3)]).search)
+    assert levels(d) == [("L0", "S1_G01_M07_T030", 1)] and d["share"] >= .999
+
+
 def test_an_l0_slice_skips_the_frames_that_bring_no_ground():
     # ESA's L1B of another flight has the south
     other = esa("DGM__1S", frame=9, mc=6, geometry=box(-1, -1, 2, .6))
