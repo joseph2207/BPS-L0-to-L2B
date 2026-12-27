@@ -75,29 +75,33 @@ def _grouped(units: list[dict], *keys) -> list[list[dict]]:
 
 def _adds(u: dict, units: list[dict], aoi):
     """The part of the area where these units show nothing, or only images more than OLD older than u."""
-    young = unary_union([x["ground"] for x in units if x["start"] >= u["start"] - OLD])
+    young = unary_union([x["ground"] for x in units if x["start"] >= u["start"] - OLD
+                         and x["ground"].intersects(u["ground"])])
     return u["ground"].intersection(aoi).difference(young)
 
 
-def _late(chosen: list[dict], units: list[dict], aoi, limit: timedelta) -> bool:
-    """Does chosen, on more than GAIN of the area, show an image more than limit older than another one of the units?"""
+def _late(chosen: list[dict], units: list[dict], aoi, limit: timedelta) -> float:
+    """The part of the area, in square degrees, where chosen shows an image more than limit older than one of units."""
     late, seen = [], unary_union([])
     for u in sorted(chosen, key=itemgetter("start"), reverse=True):
-        newer = unary_union([x["ground"] for x in units if x["start"] > u["start"] + limit])
+        newer = unary_union([x["ground"] for x in units if x["start"] > u["start"] + limit
+                             and x["ground"].intersects(u["ground"])])
         late.append(u["ground"].intersection(aoi).difference(seen).intersection(newer))
         seen = seen.union(u["ground"])
-    return unary_union(late).area > least(aoi, GAIN)
+    return unary_union(late).area
 
 
-def _without_needless(units: list[dict], aoi) -> list[dict]:
+def _without_needless(units: list[dict], aoi, offer: list[dict]) -> list[dict]:
     """The units, oldest first, without those whose ground the others cover, the oldest dropped first. One stays while
-    an older date of its pass does, or where the others show only much older images."""
+    an older date of its pass does, or when without it more than GAIN of the area, and more than with all of them, would
+    show an image more than OLD older than one of offer."""
     units, slack = sorted(units, key=itemgetter("start")), least(aoi, ADDS) / aoi.area
     enough = 1 - slack if covers(units, aoi) else share(units, aoi) - slack
+    late = max(least(aoi, GAIN), _late(units, offer, aoi, OLD) + least(aoi, ADDS))
     for u in list(units):
         rest = [x for x in units if x is not u]
         older = any(x["pass"] == u["pass"] and x["date"] < u["date"] for x in rest)  # it would show in place of u
-        if rest and not older and share(rest, aoi) >= enough and _adds(u, rest, aoi).area <= least(aoi, GAIN):
+        if rest and not older and share(rest, aoi) >= enough and _late(rest, offer, aoi, OLD) <= late:
             units = rest
     return units
 
@@ -121,7 +125,7 @@ def _join(units: list[dict], aoi) -> list[dict]:
         used.append(u)
         left = left.difference(u["ground"])
         older = [x for x in older if x is not u]
-    return _without_needless(used, aoi)
+    return _without_needless(used, aoi, units)
 
 
 def choose(units: list[dict], aoi) -> list[dict]:
@@ -130,10 +134,10 @@ def choose(units: list[dict], aoi) -> list[dict]:
     where another image is more than OLD newer, nor one direction where one is more than ONE_WAY newer."""
     units = [u for u in units if u["ground"].intersects(aoi)]  # one beside the area is not its pass's newest date
     alone = next((g for g in _grouped(units, "acquisition") if covers(g, aoi)), None)
-    if alone and not _late(alone, units, aoi, OLD):
-        return _without_needless(alone, aoi)
+    if alone and _late(alone, units, aoi, OLD) <= least(aoi, GAIN):
+        return _without_needless(alone, aoi, alone)
     ways = [_join([u for u in units if u["direction"] == d], aoi) for d in ("ascending", "descending")]
-    ways = [w for w in ways if not _late(w, units, aoi, ONE_WAY)]
+    ways = [w for w in ways if _late(w, units, aoi, ONE_WAY) <= least(aoi, GAIN)]
     if full := [w for w in ways if covers(w, aoi)]:
         return max(full, key=lambda w: w[-1]["start"])
     best, both = max(ways, key=lambda w: share(w, aoi), default=[]), _join(units, aoi)
@@ -226,33 +230,36 @@ def _l0_ground(u: dict, l1a: list[dict]) -> dict:
     sides = (FAR_KM, NEAR_KM) if u["direction"] == "ascending" else (NEAR_KM, FAR_KM)
     # the outline of the raw data reaches up to 15 km beyond the first and the last frame
     end = 3 / (u["stop"] - u["start"]).total_seconds()
-    guess = narrow(slice_footprint(u["full"], end, 1 - end, "south"), *sides).difference(unary_union(seen))
+    outline = [slice_footprint(p, end, 1 - end, "south") for p in getattr(u["full"], "geoms", [u["full"]])]
+    guess = narrow(unary_union(outline), *sides).difference(unary_union(seen))
     return {"frames": frames, "guess": guess}
 
 
-def _l0_units(slices: list[dict], l1a: list[dict], pool: list[dict], cfg, brings) -> list[dict]:
-    """What BPS can give from these L0 slices that the pool lacks: for L1A and L1B a unit per slice, for L1C one stack
-    per pass and L0 frame. skip: the frames over the area that the pool has of the same date or stack, or that bring no
-    ground."""
-    have = {(u["pass"], u["date"], u["frame"]) for u in pool}
+def _l0_units(slices: list[dict], l1a: list[dict], above: list[dict], cfg, brings) -> list[dict]:
+    """What BPS can give from these L0 slices: for L1A and L1B a unit per slice, for L1C one stack per pass and L0
+    frame. skip: the frames over the area that the levels above have of the same date or stack, or that bring no ground
+    on any date of the unit."""
+    have = {(u["pass"], u["date"], u["frame"]) for u in above}
 
     def ground(fp):
         return narrow(fp, KM["L1A"], KM["L1A"])
 
-    def skip(u, date):
-        return {f for f, fp in u["frames"].items() if fp.intersects(cfg.aoi) and (
-            (u["pass"], date, f) in have or brings(u | {"ground": ground(fp)}).area < least(cfg.aoi, ADDS))}
+    def skip(dates, date):
+        over = [(f, u | {"ground": ground(fp)})
+                for u in dates for f, fp in u["frames"].items() if fp.intersects(cfg.aoi)]
+        gives = {f for f, u in over if (u["pass"], date, f) not in have and brings(u).area >= least(cfg.aoi, ADDS)}
+        return {f for f, _ in over} - gives
 
     def give(u, skip):
         return unary_union([u["guess"], *(ground(fp) for f, fp in u["frames"].items() if f not in skip)])
     units = [u | _l0_ground(u, l1a) for u in slices]
     if cfg.desired_output != "L1C":
-        return [u | {"skip": (no := skip(u, u["date"])), "ground": give(u, no)} for u in units]
+        return [u | {"skip": (no := skip([u], u["date"])), "ground": give(u, no)} for u in units]
     stacks, (fewest, most) = [], cfg.date_limits
     # the newest dates of the pass, not of each L0 frame: BPS joins the dates of all its L0 frames in one stack
     newest = {g[0]["pass"]: sorted({u["date"] for u in g})[-most:] for g in _grouped(units, "pass")}
     for g in _grouped([u for u in units if u["date"] in newest[u["pass"]]], "pass", "frame"):
-        no = skip(g[-1], 0)
+        no = skip(g, 0)
         if len({u["date"] for u in g}) >= fewest and (common := intersection_all([give(u, no) for u in g])).area:
             stacks.append(g[-1] | {"date": 0, "skip": no, "ground": common,
                                    "dates": [e for u in g for e in u.get("dates", [])]})
@@ -261,15 +268,18 @@ def _l0_units(slices: list[dict], l1a: list[dict], pool: list[dict], cfg, brings
 
 def decide(cfg, search=catalogue.search) -> dict:
     """The units to use: ESA's products first, then what BPS makes from the levels below, each level only the products
-    or stacks that the pool lacks, until the pool covers the area. A level joins the pool only when it has more than
-    GAIN of the area that the pool cannot deliver, or when nothing above gives data over the area."""
+    or stacks of pass and frame that no level above has, until the choice covers the area. A level joins the pool only
+    when it has more than GAIN of the area that the levels above cannot give, or when nothing above gives data over the
+    area."""
     aoi, out, dropped, other = cfg.aoi, cfg.desired_output, set(), set()
-    pool, shares, chosen, l1a, found, records = [], [], [], [], None, []
+    pool, above, shares, chosen, l1a, found, records = [], [], [], [], [], None, []
 
     def brings(u):
-        """The ground of the area that the pool lacks. Of the unit's own pass the pool counts with the full footprints:
-        making that pass again gives no new ground."""
-        have = [a["full"] if a["pass"] == u["pass"] else a["ground"] for a in pool]
+        """The ground of the area that the levels above cannot give, whether it joined the pool or not. The unit's own
+        pass counts with the full footprints: making it again gives no new ground. Nothing counts while the choice is
+        empty."""
+        have = [a["full"] if a["pass"] == u["pass"] else a["ground"] for a in (above if chosen else [])
+                if a["full"].intersects(u["ground"])]
         return u["ground"].intersection(aoi).difference(unary_union(have))
 
     def gains(units):
@@ -293,9 +303,10 @@ def decide(cfg, search=catalogue.search) -> dict:
         records = _records(cfg, level, search, dropped, other)
         units = (_stacks(records, cfg.baseline, cfg.date_limits, KM[level]) if out == "L1C"
                  else _products(records, cfg.baseline, KM[level]))
-        have = {(u["pass"], u["frame"]) for u in pool}
+        have = {(u["pass"], u["frame"]) for u in above}
         add(f"ESA's {level}" if level == out else "stacks from ESA's L1A",
             [u for u in units if (u["pass"], u["frame"]) not in have])
+        above += units
         if covers(chosen, aoi):
             break
     else:
@@ -304,7 +315,7 @@ def decide(cfg, search=catalogue.search) -> dict:
         l1a = [r for r in _records(cfg, "L1A", search, dropped, other, margin=0.5) if r["cycle"]]
         # a look at the footprints first, because find_passes asks the catalogue about 100 times
         look = [r for r in _records(cfg, "L0", search, set(), other) if r["cycle"]] if chosen else []
-        if not chosen or gains(_l0_units(look, l1a, pool, cfg, brings)):
+        if not chosen or gains(_l0_units(look, l1a, above, cfg, brings)):
             found = l0plan.find_passes(aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search,
                                        tiff=True)
             slices = [{"pass": pid, "swath": ps["swath"], "mc": ps["major"], "track": ps["track"],
@@ -312,14 +323,15 @@ def decide(cfg, search=catalogue.search) -> dict:
                        "start": catalogue._utc(e["raw0s"]["start"]), "stop": catalogue._utc(e["raw0s"]["end"]),
                        "acquisition": e["acquisition"], "full": _whole(wkt.loads(e["footprint_wkt"])), "dates": [e]}
                       for pid, ps in found["passes"].items() for e in ps["cycles"]]
-            units = _l0_units(slices, l1a, pool, cfg, brings)
+            units = _l0_units(slices, l1a, above, cfg, brings)
             add("L0", units)
             # where a slice and the one flown just before or after it (117 s long, 95 s apart) guess the same ground,
-            # the footprints do not tell which of them gives the frame: both
+            # the footprints do not tell which of them gives the frame: both, unless ESA's products there show all of it
             l0 = [c for c in chosen if c["level"] == "L0"]
+            esas = unary_union([c["ground"] for c in chosen if c["level"] != "L0"])
             beside = [u | {"level": "L0"} for u in units if not any(u["dates"] is c["dates"] for c in l0) and any(
-                abs((u["start"] - c["start"]).total_seconds()) < 120
-                and u["guess"].intersection(c["guess"]).intersection(aoi).area >= least(aoi, ADDS) for c in l0)]
+                abs((u["start"] - c["start"]).total_seconds()) < 120 and u["guess"].intersection(c["guess"])
+                .intersection(aoi).difference(esas).area >= least(aoi, ADDS) for c in l0)]
             chosen = sorted(chosen + beside, key=itemgetter("start"))
             shares[-1] = ("L0", share(chosen, aoi))
         else:

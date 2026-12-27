@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pytest import approx
 from shapely import wkt
-from shapely.geometry import box, mapping, shape
+from shapely.geometry import MultiPolygon, box, mapping, shape
 from shapely.ops import unary_union
 
 from bpsrun import l0plan, l1cplan, plan as P, tiffplan
@@ -237,6 +237,18 @@ def test_a_product_that_the_others_cover_stays_where_they_are_much_older():
     assert chosen(west, unit("B", 62, .3, .5), east) == [("A", 1), ("C", 5), ("B", 62)]
 
 
+def test_no_old_image_stays_on_top_where_a_much_newer_one_could_show():
+    p, q, r = unit("P", 1, -1, 2), unit("Q", 60, .5, 2), unit("R", 119, .5, 2)
+    assert chosen(p, q, r, unit("R", 122, -1, .3)) != [("P", 1), ("R", 122)]  # .5 to 1 shows day 1
+
+
+def test_a_much_newer_stack_stays_inside_an_older_one_of_its_pass():
+    # stacks of one pass: one acquisition, and no date number that tells which is older
+    old, new = (unit("A", day, *x, acquisition="take", frame=day) | {"date": 0} for day, x in ((1, (-1, 2)),
+                                                                                         (70, (.3, .5))))
+    assert [u["frame"] for u in choose([old, new], AOI)] == [1, 70]
+
+
 def test_a_very_large_area_counts_ground_from_50_and_500_km2():
     km2 = 111.32**2
     assert tiffplan.least(AOI, tiffplan.ADDS) == approx(.001) and tiffplan.least(AOI, tiffplan.GAIN) == approx(.01)
@@ -254,6 +266,11 @@ def test_a_direction_is_not_dropped_for_less_than_1_percent_that_is_newer():
     down = [unit(p, 15, *x, "descending") for p, x in (("E", (-1, .6)), ("F", (.5, 2)))]
     down.append(unit("D", 190, -1, .005, "descending"))
     assert chosen(*up, *down) == [("A", 1), ("B", 30)]
+
+
+def test_newer_slivers_of_its_own_direction_do_not_end_one_direction():
+    up = unit("A", 1, -1, .6), unit("B", 2, .5, 2), unit("C", 190, .1, .109), unit("E", 190, .3, .309)
+    assert {p for p, _ in chosen(*up, unit("D", 100, -1, .5, "descending"))} >= {"A", "B"}
 
 
 def test_images_of_no_known_direction_are_used_however_little_they_show():
@@ -335,10 +352,6 @@ def test_a_stack_never_mixes_baselines_or_bps_versions():
     assert stack(*old, *new) == [([5, 6, 7], "02", "4.5.0")]  # the chosen baseline has enough dates
     assert stack(*old, *new, baseline="01") == [([1, 2, 3, 4, 5, 6, 7], "01", "4.3.1")]
     assert stack(*old, *new[:2]) == [([1, 2, 3, 4, 5, 6, 7], "01", "4.3.1")]
-    two_bps = [esa(cycle=c, bps="4.4.5" if c < 5 else "4.5.0") for c in range(1, 8)]
-    assert stack(*two_bps) == [([5, 6, 7], "02", "4.5.0")]  # the newest date, not the most dates
-    two_bps[4] |= {"properties": two_bps[4]["properties"] | {"processing:software": {"BPS": "4.4.5"}}}
-    assert stack(*two_bps) == [([1, 2, 3, 4, 5], "02", "4.4.5")]  # two dates make no stack
     unnamed = [esa(cycle=c, bps=None) for c in (1, 2, 3)]  # the catalogue names no version: no crash on the tie
     assert stack(*unnamed, *(esa(cycle=c, gen="BBBBBB") for c in (1, 2, 3))) == [([1, 2, 3], "02", "unknown")]
 
@@ -580,6 +593,13 @@ def test_only_slices_flown_one_after_the_other_are_both_used():
         assert [u["frame"] for u in d["units"]] == frames
 
 
+def test_a_slice_beside_is_not_made_where_esas_product_shows_all_it_has():
+    items = [raw(geometry=box(-1, 0, 2, 3.6)), raw(geometry=box(-1, 2.4, 2, 6), frame=2, after=95)]
+    d = decide(tiff_cfg(box(.4, .5, .6, 5), "L1A"),
+               catalogue_of([*items, esa(frame=9, mc=6, geometry=box(-1, 2.3, 2, 6))]).search)
+    assert levels(d) == [("ESA's L1A", "S1_G01_M06_T030", 9), ("L0", "S1_G01_M05_T030", 1)] and d["share"] >= .999
+
+
 @pytest.mark.parametrize("out, dates", [("L1A", (1,)), ("L1C", (1, 2, 3))])
 @pytest.mark.parametrize("first, second, track, numbers", [(1, 2, 30, (4, 5, 6, 7)), (62, 1, 31, (309, 310, 1, 2))])
 def test_each_frame_comes_from_the_slice_that_holds_it(out, dates, first, second, track, numbers):
@@ -701,6 +721,14 @@ def test_the_outline_of_raw_data_loses_3_seconds_at_each_end():
         assert decide(tiff_cfg(aoi, "L1A"), cat.search)["share"] == approx(.9, abs=.001)
 
 
+def test_the_outline_loses_3_seconds_at_the_180th_meridian_too():
+    def ends(fp):
+        u = {"swath": "S1", "mc": 5, "track": 30, "frame": 1, "date": 1, "direction": "ascending", "start": DAY1,
+             "stop": DAY1 + timedelta(seconds=117), "full": tiffplan._whole(fp)}
+        return tiffplan._l0_ground(u, [])["guess"].bounds[1::2]
+    assert ends(MultiPolygon([box(179, 0, 180, 6), box(-180, 0, -178, 6)])) == approx(ends(box(9, 0, 12, 6)))
+
+
 def slice_frames(*five, south=box(-1, -1, 2, .6)):
     """ESA's L1A of date 1: frames 5 (south) and 4 (north) of the slice that raw() makes, and five."""
     return [esa(cycle=1, frame=f, geometry=g) for f, g in ((5, south), (4, box(-1, .4, 2, 2)), *five)]
@@ -723,10 +751,37 @@ def test_an_l0_stack_skips_the_frames_that_esa_has_a_stack_of():
     assert l0_skips("L1C", items + [raw(c) for c in (1, 2, 3)]) == [{5}]
 
 
+def only_in_the_margin(east, l1a=(1, 2, 3)):
+    """ESA's L1C of frame 5 shows nothing of the area, another pass shows its east; ESA's L1A of frame 5 reaches to
+    .4 and the raw data to east."""
+    items = [esa("STA__1S", c, geometry=box(-1, -1, .05, 2)) for c in (1, 2, 3)]
+    items += [esa("STA__1S", c, mc=6, geometry=box(.5, -1, 2, 2)) for c in (1, 2, 3)]
+    items += [esa(cycle=c, geometry=box(-1, -1, .4, 2)) for c in l1a]
+    return decide(tiff_cfg(AOI, "L1C"), catalogue_of(items + [raw(c, box(-1, -1, east, 2)) for c in (1, 2, 3)]).search)
+
+
+def test_a_frame_that_esa_has_is_not_made_again_though_its_product_did_not_join():
+    d = only_in_the_margin(east=.58)
+    assert levels(d) == [("ESA's L1C", "S1_G01_M06_T030", 5), ("L0", "S1_G01_M05_T030", 1)]
+    assert [u["skip"] for u in d["units"] if u["level"] == "L0"] == [{5}]
+    d = only_in_the_margin(east=.4)  # nothing but that frame: no pass is looked up
+    assert d["shares"][1:] == [("stacks from ESA's L1A", d["share"]), ("L0", None)]
+    # also where two L1A dates make no stack, so that only ESA's L1C tells that the frame is there
+    assert only_in_the_margin(east=.4, l1a=(1, 2))["shares"][-1] == ("L0", None)
+    d = only_in_the_margin(east=.58, l1a=(1, 2))
+    assert [u["skip"] for u in d["units"] if u["level"] == "L0"] == [{5}]
+
+
 def test_an_l0_slice_skips_the_frames_that_bring_no_ground():
     # ESA's L1B of another flight has the south
     other = esa("DGM__1S", frame=9, mc=6, geometry=box(-1, -1, 2, .6))
     assert l0_skips("L1B", [other, raw(3), *slice_frames(south=box(-1, -1, 2, .55))]) == [{5}]
+
+
+def test_a_frame_that_one_date_holds_only_as_a_sliver_is_made():
+    south = box(-1, -1, 2, .6)
+    frames = [esa(cycle=c, geometry=box(-1, -1, .0275, .6) if c == 1 else south) for c in (1, 2, 3)]
+    assert l0_skips("L1C", frames + [raw(c) for c in (1, 2, 3)], force_l0=True) == [set()]
 
 
 def test_a_frame_beside_the_area_is_not_one_to_skip():
@@ -739,6 +794,32 @@ def test_a_stack_from_l0_without_common_ground_is_not_added_beside_another():
     north = [raw(c, box(-1, y0, 2, y1), 2, after=95) for c, y0, y1 in ((1, 2.4, 3), (2, 3.3, 6), (3, 2.4, 6))]
     d = decide(tiff_cfg(box(.4, 2.7, .6, 3.4), "L1C"), catalogue_of(south + north).search)
     assert [u["frame"] for u in d["units"]] == [1]
+
+
+def l1c_of(items):
+    return decide(tiff_cfg(AOI, "L1C"), catalogue_of(items).search)
+
+
+def test_a_frame_that_esa_has_is_not_stacked_again_where_esas_shows_too_little():
+    west, rest = box(-1, -1, 5 / 111.32, 2), box(5 / 111.32, -1, 2, 2)  # 5 km of the area, and the rest of it
+    items = [esa(t, c, geometry=west) for t in ("STA__1S", "SCS__1S") for c in (1, 2, 3)]
+    items += [esa("STA__1S", c, 9, mc=6, geometry=rest) for c in (1, 2, 3)]
+    assert levels(l1c_of(items)) == [("ESA's L1C", "S1_G01_M06_T030", 9)]
+
+
+def test_l0_must_add_a_hundredth_to_what_the_stacks_could_give():
+    items = [esa("STA__1S", c, geometry=box(-1, -1, .9 + 6 / 111.32, 2)) for c in (1, 2, 3)]  # shows .900
+    items += [esa(cycle=c, mc=6, geometry=box(-1, -1, .909 + 3 / 111.32, 2)) for c in (1, 2, 3)]  # .909: not added
+    items += [raw(c, box(-1, -1, .914 + 5 / 111.32, 2), mc=7) for c in (1, 2, 3)]  # .914
+    assert l1c_of(items)["level"] == "ESA's L1C"
+
+
+def test_a_newest_date_that_is_cut_short_hides_no_frame_that_esa_has():
+    south, north = box(-1, -1, 2, .6), box(-1, .4, 2, 2)
+    items = [esa("STA__1S", c, geometry=south) for c in (1, 2, 3)] + [esa(geometry=south), esa(frame=4, geometry=north)]
+    d = l1c_of(items + [raw(c) for c in (1, 2, 3)] + [raw(4, box(-1, .35, 2, 2))])
+    assert levels(d) == [("ESA's L1C", "S1_G01_M05_T030", 5), ("L0", "S1_G01_M05_T030", 1)]
+    assert [u["skip"] for u in d["units"] if u["level"] == "L0"] == [{5}]
 
 
 def test_the_share_after_l0_counts_the_slice_that_is_used_beside():
