@@ -427,9 +427,9 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
 def run_units(ctx: Context, order: list[str], fetch, make, stacks=()) -> dict[str, dict]:
     """What make gives for each unit: a pass or, in stacks, a stack from ESA's L1A.
     fetch(unit) downloads it, one unit ahead, and returns None or why it failed: then it is tried once more after the
-    others. make(unit, err, prefetch_next) runs BPS. With err, the reason not to, it gives what an earlier run
-    finished, else failed results. BPS is given up for every unit on a full disk or after two stacks of which it made
-    nothing, and for every other pass after two such passes."""
+    others. make(unit, err, prefetch_next) runs BPS. With err, the reason not to, it gives the pass or stack if an
+    earlier run finished it, else failed results. BPS is given up for every unit on a full disk or after two stacks of
+    which it made nothing, and for every other pass after two such passes."""
     todo, out, made = list(order), {}, {"stack": [], "pass": []}
     # ponytail: today's non-daemon prefetch worker (runner.run_all); each unit downloads into its own folder, so the
     # prefetch never touches what the current unit deletes

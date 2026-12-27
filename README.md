@@ -163,7 +163,7 @@ Each line is `key=value`. Lines starting with `#` are comments. Quotes, spaces a
 | `global_coverage` | yes | `2` | Whole number, 1 or more. FD needs 2 or more, because it compares with the coverage before. |
 | `plan_only` | no | `false` | `true` prints the plan and stops. Nothing is downloaded. |
 | `keep_l1c` | no | `false` | For FH, FD and AGB: `false` deletes each stack's L1C download once its L2A is done, to save disk. Rerunning with another BPS version then downloads again. `true` keeps it. With `tiff_only` it does the same for the products of ESA that the files are drawn from, but only when nothing failed. L1 and L1C without `tiff_only` do not use it. |
-| `force_l0` | no | `false` | `true` starts from L0 even where ESA has the products: every L1C stack, and with `tiff_only` also L1A and L1B. L1 and L1C without `tiff_only` then also process the passes that they would leave out as useless (see "L1 from L0"). With `FH`, `FD` or `AGB` the run refuses it. |
+| `force_l0` | no | `false` | `true` starts from L0 even where ESA has the products: every L1C stack, and with `tiff_only` also L1A and L1B. L1 and L1C without `tiff_only` then also process the passes that they would leave out as useless, but make no frame that ESA's L1A shows beside your area (see "L1 from L0"). With `FH`, `FD` or `AGB` the run refuses it. |
 | `tiff_only` | no | `false` | `true` delivers GeoTIFF files with exactly your area's borders in place of the BPS products. Only with `desired_output=L1A`, `L1B` or `L1C`. It also changes how some of the other keys work (see [The area as GeoTIFF](#the-area-as-geotiff)). |
 | `tiff_angles` | no | `false` | `true` adds a third GeoTIFF file with BPS's incidence angle and gamma nought table (see [The third file](#the-third-file)). Only with `tiff_only=true`. |
 | `max_download_gb` | no | `500` | The run refuses a plan that needs to download more than this. |
@@ -186,7 +186,7 @@ With `desired_output=L1` the run finds every pass over your area, downloads the 
 
 - The run needs the `DEM`, `GMF` and `IRI` folders (see "What you need"). It checks them, and the AUX files, at the start, before it downloads any L0.
 - The run also searches ESA's catalogue L1A, to learn where frames lie. A frame that ESA's L1A knows is judged on ESA's footprint: if that misses your area, the frame is not processed. Any other frame is first chosen on an estimated footprint. BPS then makes the date nearest your area first: if its real footprint misses your area, the frame's other dates are not processed. Otherwise every date is processed, and the real footprints decide: if every one misses your area, the products are deleted. A dropped frame is not delivered, and the report lists it, and why, under the pass's dropped frames. That is not a failure.
-- A pass whose images all lie beside your area is left out before its download. The plan then warns `Pass <pass> left out: its images lie beside the area.` `force_l0=true` processes these passes all the same.
+- A pass whose images all lie beside your area is left out before its download. The plan then warns `Pass <pass> left out: its images lie beside the area.` `force_l0=true` processes these passes all the same, but makes no frame that ESA's L1A shows beside your area.
 - A failure stays in its pass, frame or date, and the run goes on with the rest (see [If something fails](#if-something-fails)).
 - If framing finds no frame in an L0 product, the report says `framing found no frame in this L0 product` and the pass goes on.
 - If BPS L1 ends without an `<swath>_SCS__1S`, the unit fails with `BPS finished without <swath>_SCS__1S.` (for example `S3_SCS__1S`).
@@ -222,7 +222,7 @@ Pass <pass> left out: L0 has 1 date of it, and a stack needs 2 to 8.
 - A failure stays in its stack or pass, and the run goes on with the rest (see [If something fails](#if-something-fails)). In a stack made from L0, a date whose L1 run failed drops out, and the stack is made from the other dates if 2 or more remain. The date is listed as failed, so the exit code is 2. If fewer remain, the stack is `failed`.
 - A frame that L0 has on fewer than 2 dates is left out before any L1 run and listed in the report. A date of a stack made from L0 that overlaps the other dates by less than 70% (ESA's rule) drops out of the stack; if fewer than 2 are left, the stack is left out. Neither is a failure. The report names the dates that dropped out (`dropped_dates`).
 - As for L1, a pass whose images all lie beside your area is left out, unless `force_l0=true`.
-- The run is safe to stop and start again: finished stacks and passes are skipped. A stack that is made again (for example with another AUX_PPS file, after `refresh_plan=true`) removes the zips of its earlier products from `outDir/products`.
+- The run is safe to stop and start again: finished stacks and passes are skipped. A stack that is made again (for example with another AUX_PPS file, after `refresh_plan=true`) removes the zips of its earlier products from `outDir/products`. A stack made from L0 without `tiff_only` is not reused with it, nor the other way round: the job downloads the L0 and runs BPS again.
 
 ## The area as GeoTIFF
 
@@ -391,7 +391,7 @@ This is for `tiff_only`, and for `desired_output=L1` and `L1C`. What fails does 
 | BPS makes nothing of the first two stacks from ESA's L1A | Does not run BPS again |
 | BPS makes nothing of the first two passes from L0 | Does not try the other passes |
 | A stack needs more memory than there is | Leaves it out and makes the others |
-| BPS cannot run at all (too little memory, no DEM or other folder, no readable AUX file) | With `tiff_only`: delivers ESA's part, also with older images that the plan had left out. Without such a part, and with L1 and L1C, the run stops before it downloads any L1A or L0 |
+| BPS cannot run at all (too little memory, no DEM or other folder, no AUX file that it can download and read) | With `tiff_only`: delivers ESA's part, also with older images that the plan had left out. Without such a part, and with L1 and L1C, the run stops before it downloads any L1A or L0 |
 | Your MAAP account may not download L0 | Delivers what does not need L0 |
 | The disk is full | Stops BPS. With `tiff_only` it makes the files from what is ready |
 | The third file cannot be made | Delivers the first two |
@@ -484,7 +484,7 @@ my-run/outDir/
 
 Your results are the products in `L1`, `L1C`, `L2B_FH`, `L2B_FD` or `L2B_AGB`, or with `tiff_only=true` the files in `TIFF`. If BPS made products for these files, they stay in `L1` or `L1C`. On ESA MAAP Processing you get the results only: each product as one zip, each GeoTIFF file as it is (see below).
 
-The run is safe to stop and start again. Press Ctrl-C or run `docker stop`: the run stops and says "Stopped. Rerun the same command to continue." Run the same command again: the run goes on, and finished work is not redone. Only the files of `tiff_only` are drawn again, and ESA's products are downloaded again if the earlier run had no failure and `keep_l1c=false`.
+The run is safe to stop and start again. Press Ctrl-C or run `docker stop`: the run stops and says "Stopped. Rerun the same command to continue." Run the same command again: the run goes on, and finished work is not redone. Only the files of `tiff_only` are drawn again, and ESA's products are downloaded again if the earlier run had no failure and `keep_l1c=false`. Another area in the same folder is a run of its own, which uses the finished L1 frames and the stacks from ESA's L1A that it needs and makes the others.
 
 Run only one job at a time in a `my-run` folder. Two jobs at once delete each other's unfinished files, so give each its own folder.
 
@@ -546,7 +546,7 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `With tiff_only the area cannot lie on both sides of the 180th meridian. Run it as two areas.` | Draw one area on each side and run them one after the other. |
 | `aoi has no surface.` | Your area is only a line or a point. Draw it again. |
 | `No <phase> data for desired_output=... over the area of interest for global_coverage ... (looked at ...).` and then a reason | `tiff_only` only. Do what the reason says: `try desired_output=L1A` (L1C needs 3 dates), `try mission_phase=...`, or check the coordinates. After `Not usable:` come dates whose raw data lacks a file that BPS needs: try again some days later. `... product names were not understood`: tell the maintainer. |
-| `Could not download ... If ESA has replaced this product, run again with refresh_plan=true.` | `tiff_only` only. The files are partial. Run the same command again: products on your disk are not downloaded twice. If it fails again, set `refresh_plan=true`. On ESA MAAP Processing just start a new job. |
+| `Could not download ...` | `tiff_only` only. The files are partial. Run the same command again: products on your disk are not downloaded twice. After `HTTP 404` ESA may have replaced the product: set `refresh_plan=true`. On ESA MAAP Processing just start a new job. |
 | `Download failed: ...` | L1, L1C, and what BPS makes with `tiff_only`. The pass or stack is left out. Run the same command again. |
 | `It cannot be placed on the map: ...` or `No product can be placed on the map.` | `tiff_only` only. The product is incomplete or damaged, and the message says how. If ESA made it, `force_l0=true` makes it again from raw data. |
 | `No pixel of the area has data.`, `BPS made no product over the area of interest.` or `No product could be downloaded or made.` | `tiff_only` only. If the report lists failures, fix those first. Else the images end before your area, although their outlines in the catalogue reach it: choose a larger area or another `global_coverage`. For L1C `run.log` says if too few dates were left for a stack; then a larger area does not help. |
@@ -580,7 +580,7 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `MAAP refused the download of ... ask ESA MAAP support for L0 access.` | Your MAAP account may not download raw data. Ask ESA MAAP support for it. What does not need L0 is delivered. |
 | `<key> is set twice, on lines <n> and <n> of the input file. Keep one of them.` | Delete one of the two lines. |
 | `tiff_angles needs tiff_only=true.` | Add `tiff_only=true`, or set `tiff_angles=false`. |
-| `... they all lie beside it. With force_l0=true they are processed anyway.` | L1 and L1C. No pass gives an image of your area. Check the area, or set `force_l0=true`. |
+| `... they all lie beside it. Check the area, or try another global_coverage.` | `L1` only. No pass gives an image of your area. |
 | `Only <x>% of the area has data, but the plan said <y>%.` | A warning, `tiff_only` only. Very steep mountains can leave holes. |
 | `Without BPS's correction of radio interference: ...` | A note, `tiff_only` only. BPS did not correct radio interference in these products. |
 | `BPS ran out of memory (limit X GB, needs about Y GB); raise Docker's memory.` or `The TIFF step ran out of memory ...` | Raise Docker's memory and run again. Finished work is kept. |

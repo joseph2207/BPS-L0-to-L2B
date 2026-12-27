@@ -307,7 +307,8 @@ def make(req: dict) -> dict:
         for kind, path in req["files"].items():
             shares[kind] = draw(path, kind, products, [*TABLES] if kind == "angles" else bands, req)
             if not shares[kind]:
-                raise ValueError("No pixel of the area has data.")
+                raise ValueError("BPS wrote no usable tables of the incidence angle and gamma nought into these "
+                                 "products." if kind == "angles" else "No pixel of the area has data.")
     except BaseException as e:
         for path in req["files"].values():
             Path(path).unlink(missing_ok=True)

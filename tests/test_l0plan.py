@@ -627,7 +627,13 @@ def test_only_passes_beside_the_area():
     with pytest.raises(PlanError) as e:
         area_plan(outline(17), [scs(geometry=BESIDE)])
     assert str(e.value) == ("No TOMOGRAPHIC L0 pass gives an image of the area of interest for global_coverage 1: "
-                            "they all lie beside it. With force_l0=true they are processed anyway.")
+                            "they all lie beside it. Check the area, or try another global_coverage.")
+
+
+def test_dates_left_out_for_newer_ones_are_no_reason_why_nothing_was_found():
+    rows = [{"pass": PID, "cycle": 1, "reason": l0plan.TOO_OLD}]
+    found = {"left_out": rows, "other": set(), "dropped_ids": []}
+    assert l0plan.reasons(found) == l0plan.reasons(found | {"left_out": []})
 
 
 def test_why_no_l0_was_found():

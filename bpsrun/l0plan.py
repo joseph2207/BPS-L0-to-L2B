@@ -24,6 +24,7 @@ PHASE_LETTER = {"TOMOGRAPHIC": "T", "INTERFEROMETRIC": "I"}
 NOMINAL_CYCLES = {"TOMOGRAPHIC": 7, "INTERFEROMETRIC": 3}
 DONE_AFTER_DAYS = {"TOMOGRAPHIC": 24, "INTERFEROMETRIC": 12}
 MAX_CYCLES = 8
+TOO_OLD = f"more than {MAX_CYCLES} cycles: the latest {MAX_CYCLES} are used"
 RAW0M_MARGIN_S = 20
 NEAR_KM, FAR_KM = 5, 18  # what the L0 footprints have too much on the near and the far side of the swath
 AUX_MARGIN_S = 10
@@ -175,9 +176,7 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
             incomplete.append({"pass": pid, "l0_frame": fr, "cycles": [r["cycle"] for r in raws],
                                "newest": catalogue._product(newest["item"], L0)["start"]})
             continue
-        left_out += [{"pass": pid, "l0_frame": fr, "cycle": r["cycle"],
-                      "reason": f"more than {MAX_CYCLES} cycles: the latest {MAX_CYCLES} are used"}
-                     for r in raws[:-MAX_CYCLES]]
+        left_out += [{"pass": pid, "l0_frame": fr, "cycle": r["cycle"], "reason": TOO_OLD} for r in raws[:-MAX_CYCLES]]
         kept.setdefault((sw, gc, mc, tr), []).extend(raws[-MAX_CYCLES:])
 
     passes = {}
@@ -307,8 +306,9 @@ def drop_useless(passes: dict, groups: dict, aoi) -> list[str]:
 def reasons(found: dict, more: list[str] = []) -> str:
     """Why nothing was found: more, then what found (find_passes) says; a hint when there is neither."""
     out = list(more)
-    if found["left_out"]:
-        rows = dict.fromkeys(f"{x['pass']} C{x['cycle']:02d} ({x['reason']})" for x in found["left_out"])
+    # a date left out for newer ones is no reason why nothing was found
+    if rows := dict.fromkeys(f"{x['pass']} C{x['cycle']:02d} ({x['reason']})" for x in found["left_out"]
+                             if x["reason"] != TOO_OLD):
         out.append(f"Not usable: {', '.join(rows)}.")
     if names := sorted(name for name, letter in PHASE_LETTER.items() if letter in found["other"]):
         out.append(f"There is {names[0]} data there: try mission_phase={names[0]}.")
@@ -372,7 +372,8 @@ def build_l1_plan(cfg, search=catalogue.search) -> dict:
         found["warnings"] += drop_useless(found["passes"], groups, cfg.aoi)
     if not found["passes"]:
         raise PlanError(f"No {cfg.mission_phase} L0 pass gives an image of the area of interest for global_coverage "
-                        f"{cfg.global_coverage}: they all lie beside it. With force_l0=true they are processed anyway.")
+                        f"{cfg.global_coverage}: they all lie beside it. Check the area, or try another "
+                        "global_coverage.")
     for ps in found["passes"].values():
         ps["known"] = known_footprints(groups, ps)
         for e in ps["cycles"]:

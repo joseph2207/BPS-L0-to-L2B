@@ -868,6 +868,12 @@ def test_the_plan_keeps_what_esas_products_alone_would_show():
     assert [(u["level"], u["product"]["id"]) for u in t["spare"]] == [("ESA's L1A", items[0]["id"])]
     for p in (plan_of(items[:1], AOI, "L1A"), plan_of(items, AOI, "L1A", force_l0=True)):
         assert p["tiff"]["spare"] == []
+    # L1C: only ESA's own stack, not what BPS stacks from a newer one of ESA's L1A
+    items = [esa("STA__1S", c, geometry=nearly) for c in (1, 2, 3)]
+    items += [esa(cycle=c, swath="S2", mc=6) for c in (31, 32, 33)]
+    t = plan_of(items, AOI, "L1C")["tiff"]
+    assert "stacks from ESA's L1A" in [u["level"] for u in t["units"]]
+    assert [u["level"] for u in t["spare"]] == ["ESA's L1C"]
 
 
 def test_the_plan_of_esas_stacks_and_bpss():

@@ -513,7 +513,8 @@ def check_angles_without_tables(folder):
     assert a["ok"] and not a["skipped"] and (out["VV"] == 1).any() and (out["VV"] == 2).any()
     assert all(((v != -9999) == (out["VV"] == 1)).all() for v in got["angles"].values())
     a = run(folder, "L1A", [new], AROUND, 15, wanted=("angles",))[0]
-    assert a["ok"] is False and a["error"] == "No pixel of the area has data."
+    assert a["ok"] is False and a["error"] == ("BPS wrote no usable tables of the incidence angle and gamma nought "
+                                               "into these products.")
 
 
 def check_angles_of_a_damaged_product(folder):

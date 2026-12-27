@@ -244,7 +244,7 @@ def test_a_pass_runs_framing_then_l1_for_frames_over_the_aoi(l1ctx, count):
     m = json.loads((l1 / f".pass_{P1}.complete").read_text())
     assert m == {"inputs": sorted(l0plan._l0_products(entries)), "aux": sorted([INS_NEW["id"], PP1_NEW["id"]]),
                  "version": "4.4.5", "tag": "04.45", "results": r["results"], "info": r["info"], "over": AOI.wkt}
-    assert l0plan._done(l1ctx.out_dir, "4.4.5", P1, entries, {"over": AOI.wkt})  # what plan_only's remaining download reads
+    assert l0plan._done(l1ctx.out_dir, "4.4.5", P1, entries, {"over": AOI.wkt})  # what plan_only's download count reads
     assert not (l1ctx.in_dir / "L0" / P1).exists() and (l1ctx.in_dir / "L0" / P2).is_dir()
 
 
@@ -622,7 +622,7 @@ def test_a_pass_with_cycles_dropped_for_tec_is_done_for_the_plan(l1ctx, monkeypa
     assert [(x["pass"], x["cycle"]) for x in rep["left_out"]] == [(P1, 2)] and rep["exit_code"] == 0
     assert all(l0plan._done(l1ctx.out_dir, "4.4.5", pid, ps["cycles"], {"over": AOI.wkt})
                for pid, ps in full["passes"].items())
-    assert l0plan.remaining_l1_gb(full, l1ctx.out_dir, "4.4.5") == 0
+    assert l0plan.remaining_l1_gb(full | {"inputs": {"aoi": AOI.wkt}}, l1ctx.out_dir, "4.4.5") == 0
     n = len(count())
     run_l1(l1ctx)
     assert len(count()) == n

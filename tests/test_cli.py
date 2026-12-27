@@ -738,7 +738,7 @@ def test_esas_part_is_delivered_where_bps_cannot_run(env, monkeypatch, srv, caps
     assert failed["id"] == "BPS" and failed["message"].startswith(memory)
 
 
-def test_esas_other_images_are_delivered_where_bps_cannot_run(env, monkeypatch, srv):
+def test_esas_other_images_are_delivered_where_bps_cannot_run(env, monkeypatch, srv, capsys):
     area = box(0, 0, 1, 1)  # ESA's L1A shows 97% of it, a newer L0 pass, which needs BPS, all of it
     plan = plan_of([esa(geometry=box(-1, -1, .97 + 3 / 111.32, 2)), raw(31, mc=6)], area, "L1A")
     (u,) = plan["tiff"]["spare"]
@@ -750,7 +750,7 @@ def test_esas_other_images_are_delivered_where_bps_cannot_run(env, monkeypatch, 
     assert go(env, props=L1A_TIFF.replace(L1A_TIFF.splitlines()[0], PROPS.splitlines()[0])) == 2
     t, failed = l1_report(env)["targets"]
     assert t["id"].endswith("_ESA_partial") and len(t["products"]) == 2 and failed["id"] == "BPS"
-    assert srv.hits == [u["product"]["id"]]
+    assert srv.hits == [u["product"]["id"]] and "BPS did not make everything" not in capsys.readouterr().out
 
 
 # --- tiff_only: the whole job, with the real geotiff.py ---

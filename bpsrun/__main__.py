@@ -217,7 +217,8 @@ def _run(cmd: str, env, log_holder: list) -> int:
             if not units:
                 raise
             log.warning("BPS cannot run here, so only what ESA made is delivered: %s", e)
-            plan = plan | {"passes": {}, "l1a": {}, "no_bps": str(e), "tiff": plan["tiff"] | {"units": units, "spare": []}}
+            tiff = plan["tiff"] | {"units": units, "spare": []}
+            plan = plan | {"passes": {}, "l1a": {}, "no_bps": str(e), "tiff": tiff}
     plan_mod.check_limits(plan, cfg, in_dir, out_dir)
     if cmd == "plan" or cfg.plan_only:
         log.info("Plan written to %s. Nothing was downloaded.", out_dir / "plan.json")

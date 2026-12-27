@@ -724,6 +724,18 @@ def test_a_stack_takes_the_spare_only_when_it_is_not_made(make_l1cctx, stub_bin,
     assert esas == ([u["product"]["id"] for u in tf["units"]] if missing else [])
 
 
+@pytest.mark.parametrize("why, hint", [("HTTP 404", f" {REPLACED}"), ("the access token has expired", ""),
+                                       ("HTTP 500", "")])
+def test_only_a_404_says_that_esa_may_have_replaced_the_product(esactx, step, monkeypatch, why, hint):
+    def fetch(p, dest, token):
+        raise download.DownloadError(f"{p['id']}: {why}")
+    monkeypatch.setattr(download, "fetch", fetch)
+    ctx = esactx()
+    old, new = ids(ctx)
+    assert [t["message"] for t in run_all(ctx)["targets"][1:]] == [
+        f"Could not download {i}: {why}.{hint}" for i in (old, new)]
+
+
 @pytest.mark.parametrize("error", [*STOPS, "no_bps"])
 def test_esas_part_is_delivered_when_bps_cannot_start(mixedctx, step, monkeypatch, error):
     ctx = mixedctx()
@@ -764,7 +776,7 @@ def test_a_full_disk_during_a_download_leaves_bps_out(mixedctx, step, count, mon
         return real(p, dest, token)
     monkeypatch.setattr(download, "fetch", fetch)
     rep = run_all(ctx)
-    full = f"Could not download {old if first else new}: The disk is full. {REPLACED}"
+    full = f"Could not download {old if first else new}: The disk is full."
     want = {"BPS": NO_ROOM, old: full, new: NO_ROOM} if first else {"BPS": NO_ROOM, new: full}
     assert {t["id"]: t["message"] for t in rep["targets"][1 - first:] if t["status"] == "failed" and t["kind"] != "TIFF"
             } == want
@@ -845,7 +857,7 @@ def test_every_planned_stack_that_is_not_in_the_file_is_listed_once(make_l1cctx,
     rep = run_all(ctx)
     failed = [(t["id"], t["message"]) for t in rep["targets"] if t["status"] == "failed"]
     assert sorted(failed) == [(P1, "Download failed: x"), (few, "L0 has 2 dates of it and a stack needs 3 to 7"),
-                              (none, "No date of the raw data holds this frame.")]
+                              (none, "BPS found this frame on no date of the raw data.")]
     assert rep["tiff"]["partial"] and rep["exit_code"] == 2
     assert not [x for x in step.asked[0]["left_out"] if x.startswith(made)]
 
@@ -982,7 +994,7 @@ def test_a_download_that_is_not_tried_again_keeps_its_first_reason(esactx, step,
     monkeypatch.setattr(download, "fetch", fetch)
     rep = run_all(ctx)
     assert tried == [old, new, old]
-    assert told(rep["targets"][1:]) == {old: f"Could not download {old}: The disk is full. {REPLACED}",
+    assert told(rep["targets"][1:]) == {old: f"Could not download {old}: The disk is full.",
                                         new: f"Could not download {new}: HTTP 404. {REPLACED}"}
 
 

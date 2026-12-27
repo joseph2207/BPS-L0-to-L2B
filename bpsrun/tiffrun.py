@@ -112,8 +112,8 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
     # a planned stack that is not in the file is a failure; the others are only named in the files
     planned, known = plan.get("starts", {}), {t["id"] for t in rep["targets"]}
     left = {x["stack"]: x["reason"] for i in rep.get("passes", {}).values() for x in i.get("left_out", [])}
-    rep["targets"] += [_failed(sid, out, left.get(sid, "No date of the raw data holds this frame.")) for sid in planned
-                       if not known & {"BPS", sid, sid.rsplit("_F", 1)[0]}]
+    rep["targets"] += [_failed(sid, out, left.get(sid, "BPS found this frame on no date of the raw data."))
+                       for sid in planned if not known & {"BPS", sid, sid.rsplit("_F", 1)[0]}]
     # a stack is made or not; a date that dropped out of a made one does not count
     done = {t["id"] for t in rep["targets"] if t["status"] == "done"}
     short = set(planned) - done if out == "L1C" else any(t["status"] == "failed" for t in rep["targets"])
@@ -129,8 +129,9 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
         seconds += time.monotonic() - t
     rep["targets"] += [
         _failed(u["product"]["id"], out, u["why"] if u["why"] == l1run.NOT_TRIED["disk"] else
-                f"Could not download {u['why'].rstrip('.')}. If ESA has replaced this product, run again with "
-                "refresh_plan=true.") for u in failed]
+                f"Could not download {u['why'].rstrip('.')}."
+                + " If ESA has replaced this product, run again with refresh_plan=true." * ("HTTP 404" in u["why"]))
+        for u in failed]
     if esas or not bps_fingerprint:  # with one maker alone, as that maker's run has it
         ids = [*([bps_fingerprint] if bps_fingerprint else []), *sorted(esas)]
         rep["inputs_fingerprint"] = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
@@ -200,8 +201,9 @@ def run_tiff(ctx: Context) -> dict:
     rep = report({"ok": False, "skipped": [], "error": "The files were not finished."})
     _write(ctx.out_dir / "run_report.json", rep)
     parts = {c: folder / f"{rep['targets'][0]['id']}_{c}.part" for c in contents}
-    a = {"ok": False, "skipped": [], "error": "No product could be downloaded or made."
-         if any(u["product"] for u in tf["units"] + tf.get("spare", [])) else "BPS made no product over the area of interest."}
+    esas_planned = any(u["product"] for u in tf["units"] + tf.get("spare", []))
+    a = {"ok": False, "skipped": [], "error": "No product could be downloaded or made." if esas_planned else
+         "BPS made no product over the area of interest."}
     if products:
         by_esa = [p["made_by"] == "ESA" for p in products.values()]
         request = {
