@@ -76,14 +76,16 @@ def product(folder, name, number=1, east=0.0, bands=FOUR, scale=1.0, hole=None):
     return p
 
 
-def run(folder, level, paths, area, size=None, threads=2):
-    """geotiff.make on these products (oldest first): its answer and the arrays of its files, by content and band."""
+def run(folder, level, paths, area, size=None, threads=2, wanted=None):
+    """geotiff.make on these products (oldest first): its answer and the arrays of its files, by content and band.
+    wanted: the contents to ask for, else those of the first two files."""
     shape = ogr.CreateGeometryFromWkt(area)
     w, e, s, n = shape.GetEnvelope()
     size = size or (18 if level == "L1B" else 6)
     width, height = (int(side * 111700 / size) + 1 for side in (e - w, n - s))
     grid = {"west": w, "south": s, "east": e, "north": n, "width": width, "height": height}
-    files = {k: str(Path(folder) / f"{k}.tiff") for k in (("abs",) if level == "L1B" else ("abs", "phase"))}
+    wanted = wanted or (("abs",) if level == "L1B" else ("abs", "phase"))
+    files = {k: str(Path(folder) / f"{k}.tiff") for k in wanted}
     for f in files.values():
         Path(f).unlink(missing_ok=True)
     products = [{"path": str(p), "made_by": "ESA"} for p in paths]
@@ -101,7 +103,10 @@ def run(folder, level, paths, area, size=None, threads=2):
             assert abs(g[0] + g[1] * width - e) < 1e-12 and abs(g[3] + g[5] * height - s) < 1e-12
             assert d.GetSpatialRef().GetAuthorityCode(None) == "4326" and d.GetRasterBand(1).GetNoDataValue() == -9999
             tags = d.GetMetadata()
-            content = {"abs": ("absolute values", "square root of beta nought (linear)"), "phase": ("phase", "radians")}
+            content = {"abs": ("absolute values", "square root of beta nought (linear)"), "phase": ("phase", "radians"),
+                       "angles": ("BPS's incidence angle and gamma nought table", "degrees; factor")}
+            values = "BPS's tables, linear between their points, at the BPS sample that the other files show"
+            assert tags["VALUES"] == (values if k == "angles" else "nearest BPS sample, no filter or correction")
             assert (tags["CONTENT"], tags["UNITS"]) == content[k] and tags["LEFT_OUT"].startswith("an old date")
             assert tags["AREA_WITH_DATA"] == f"{a['share']:.2%}"
             out["dataset"] = d
@@ -121,24 +126,20 @@ INSIDE = rectangle(113.787, 1.208, 113.797, 1.222)  # well inside the crop
 AROUND = rectangle(113.774, 1.198, 113.826, 1.236)  # more than the crop and its copy 0.012 degrees east
 
 
-def off_by(path, bands, grid):
-    """How far each pixel's centre is from the sample it holds, in lines and in samples, by Newton steps through the
-    product's own tables (read here again, not with geotiff.read); and which pixels have data."""
+def lut(path, names):
+    """A product's tables of these names, read here and not with geotiff.read, and where image line r and sample c lie
+    among their nodes: the node before (a, b) and the part of the way to the next one (i, j)."""
     folder = next(path.glob("annotation*"))
     xml = next(folder.glob("*.xml")).read_text(encoding="utf-8")
     get = lambda tag: re.search(rf"<{tag}[^>]*>([^<]*)<", xml)[1]  # noqa: E731
     with netCDF4.Dataset(next(folder.glob("*.nc"))) as d:
         azimuth, slant = (np.asarray(d[n][:]) for n in d["geometry/latitude"].dimensions)
-        tables = [np.asarray(d[f"geometry/{k}"][:], float) for k in ("latitude", "longitude")]
+        tables = [np.asarray(d[n][:], float) for n in names]
         times = get("firstLineAzimuthTime"), d.referenceAzimuthTime.rstrip("Z")
         first, reference = map(datetime.fromisoformat, times)
         zero = (first - reference).total_seconds()
-    has = bands["HH"] != -9999
-    y, x = np.nonzero(has)
-    lon = grid["west"] + (x + .5) * (grid["east"] - grid["west"]) / grid["width"]
-    lat = grid["north"] - (y + .5) * (grid["north"] - grid["south"]) / grid["height"]
 
-    def at(r, c):  # latitude and longitude at image line r and sample c
+    def place(r, c):
         if "_DGM_" in path.name:
             ground = c * 25 - float(get("gr0"))
             t = sum(float(k) * ground ** n for n, k in enumerate(get("groundToSlantCoefficients").split()))
@@ -147,9 +148,27 @@ def off_by(path, bands, grid):
         i = (zero + r * float(get("azimuthTimeInterval")) - azimuth[0]) / (azimuth[1] - azimuth[0])
         j = (t - slant[0]) / (slant[1] - slant[0])
         a, b = np.clip(i.astype(int), 0, azimuth.size - 2), np.clip(j.astype(int), 0, slant.size - 2)
-        i, j = i - a, j - b
-        return [t[a, b] * (1 - i) * (1 - j) + t[a + 1, b] * i * (1 - j)
-                + t[a, b + 1] * (1 - i) * j + t[a + 1, b + 1] * i * j for t in tables]
+        return a, b, i - a, j - b
+    return tables, place
+
+
+def linear(t, a, b, i, j):
+    """Table t between its four nodes around."""
+    return (t[a, b] * (1 - i) * (1 - j) + t[a + 1, b] * i * (1 - j)
+            + t[a, b + 1] * (1 - i) * j + t[a + 1, b + 1] * i * j)
+
+
+def off_by(path, bands, grid):
+    """How far each pixel's centre is from the sample it holds, in lines and in samples, by Newton steps through the
+    product's own tables; and which pixels have data."""
+    tables, place = lut(path, ("geometry/latitude", "geometry/longitude"))
+    has = bands["HH"] != -9999
+    y, x = np.nonzero(has)
+    lon = grid["west"] + (x + .5) * (grid["east"] - grid["west"]) / grid["width"]
+    lat = grid["north"] - (y + .5) * (grid["north"] - grid["south"]) / grid["height"]
+
+    def at(r, c):  # latitude and longitude at image line r and sample c
+        return [linear(t, *place(r, c)) for t in tables]
     r0, c0 = bands["HH"][has].astype(float), bands["HV"][has].astype(float)
     r, c, e = r0.copy(), c0.copy(), .01
     for _ in range(20):
@@ -393,6 +412,141 @@ def check_full_disk(folder):
         print(part, a)
         assert a["ok"] is False and a["error"].startswith("GDAL could not write the files (")
         assert a["error"].endswith("). Is the disk or the memory full?")
+
+
+TABLES = ("geometry/incidenceAngle", "radiometry/gammaNought")
+
+
+def table_values(path, abs_, angles, where):
+    """At the pixels `where`, each table's value is the product's own, linear at the line and sample that abs shows."""
+    tables, place = lut(path, TABLES)
+    a, b, i, j = place(abs_["HH"][where].astype(float), abs_["HV"][where].astype(float))
+    for t, v in zip(tables, angles.values()):
+        assert np.abs(v[where] - linear(t, a, b, i, j)).max() < 1e-4
+
+
+def check_angles(folder):
+    """The third file has data where abs has, each table linear between its points at the sample that abs shows."""
+    for level, kind in (("L1A", "SCS__1S"), ("L1B", "DGM__1S"), ("L1C", "STA__1S")):
+        p = product(folder, NAME.format(kind, 15, 15, 1))
+        if level == "L1B":  # BPS writes no phase image for it
+            next(p.glob("measurement/*_i_phase.tiff")).unlink()
+        a, out, _ = run(folder, level, [p], AROUND)
+        b, got, _ = run(folder, level, [p], AROUND, wanted=("angles",))
+        angles, has = got["angles"], out["abs"]["HH"] != -9999
+        assert b["ok"] and b["share"] == a["share"] and b["bands"] == list(angles) == ["incidenceAngle", "gammaNought"]
+        assert 0 < has.sum() < has.size and all(((v != -9999) == has).all() for v in angles.values())
+        table_values(p, out["abs"], angles, has)
+        tables, place = lut(p, TABLES)
+        line, sample, i, j = place(out["abs"]["HH"][has].astype(float), out["abs"]["HV"][has].astype(float))
+        for t, v in zip(tables, angles.values()):  # not the value of a point on either side
+            mid = np.abs(j - .5) < .25
+            for column in (sample, sample + 1):
+                node = t[line, column] * (1 - i) + t[line + 1, column] * i
+                assert mid.sum() > 1000 and (np.abs(v[has] - node)[mid] > 1e-4).mean() > .9
+        t, v = tables[1], angles["gammaNought"]  # along the lines the angle changes too little to tell
+        mid = np.abs(i - .5) < .25
+        for row in (line, line + 1):
+            node = t[row, sample] * (1 - j) + t[row, sample + 1] * j
+            assert (np.abs(v[has] - node)[mid] > 1e-4).mean() > .9
+
+
+def check_angles_of_the_product_on_top(folder):
+    """Where products overlap, a pixel has the tables of the one that abs shows: also at the faded borders of L1C, and
+    where the newer one has no image."""
+    for level, kind in (("L1A", "SCS__1S"), ("L1C", "STA__1S")):
+        old, new = (product(folder, NAME.format(kind, d, d, c), c, east) for d, c, east in ((15, 1, 0), (18, 2, .012)))
+        with netCDF4.Dataset(next(new.glob("annotation*/*_lut.nc")), "a") as d:
+            d[TABLES[0]][:] = d[TABLES[0]][:] + 10
+        for tiff in new.glob("measurement/*.tiff"):  # a strip of the newer image without data
+            d = gdal.Open(str(tiff), gdal.GA_Update)
+            for n in range(1, d.RasterCount + 1):
+                d.GetRasterBand(n).WriteArray(np.full((60, d.RasterXSize), -9999, "f4"), 0, d.RasterYSize // 2)
+            d = None
+        out = run(folder, level, [old, new], AROUND, 15)[1]["abs"]
+        angles = run(folder, level, [old, new], AROUND, 15, wanted=("angles",))[1]["angles"]
+        has = out["VV"] != -9999
+        assert all(((v != -9999) == has).all() for v in angles.values())
+        assert ((angles["incidenceAngle"] > 30) == (out["VV"] == 2)).all()
+        for n, p in ((1, old), (2, new)):
+            assert (out["VV"] == n).sum() > 1000
+            table_values(p, out, angles, out["VV"] == n)
+        under = run(folder, level, [new], AROUND, 15)[1]["abs"]["VV"] == 2
+        assert ((out["VV"] == 1) & under).sum() > (100 if level == "L1C" else -1)
+
+
+def check_angles_with_empty_nodes(folder):
+    """Points without value in one table leave that band empty there, and nothing else."""
+    whole = product(folder, NAME.format("SCS__1S", 15, 15, 1))
+    full = run(folder, "L1A", [whole], INSIDE)[1]["abs"]
+    good = run(folder, "L1A", [whole], INSIDE, wanted=("angles",))[1]["angles"]
+    for n, (table, band) in enumerate(zip(TABLES, good)):
+        p = product(folder, NAME.format("SCS__1S", 18 + n, 18 + n, 2 + n))
+        with netCDF4.Dataset(next(p.glob("annotation/*_lut.nc")), "a") as d:
+            if n:  # -9999 is no value also where the table does not declare it
+                d[table].delncattr("_FillValue")
+            d[table][18:21, 10:13] = -9999.0
+        out = run(folder, "L1A", [p], INSIDE)[1]["abs"]
+        angles = run(folder, "L1A", [p], INSIDE, wanted=("angles",))[1]["angles"]
+        assert all((out[k] == full[k]).all() for k in ("HH", "HV"))
+        for other, v in angles.items():
+            empty = v == -9999
+            if other != band:
+                assert (v == good[other]).all()
+                continue
+            _, place = lut(p, ())
+            a, b, _, _ = place(out["HH"].astype(float), out["HV"].astype(float))
+            inside = (a >= 18) & (a < 20) & (b >= 10) & (b < 12)  # all four points around are empty
+            near = (a >= 17) & (a <= 20) & (b >= 9) & (b <= 12)  # one of them is
+            assert inside.sum() > 100 and empty[inside].all() and near[empty].all()
+            assert (v[~empty] == good[other][~empty]).all()
+
+
+def check_angles_without_tables(folder):
+    """A product without the two tables is empty in the third file, and hides what lies below it."""
+    old, new = (product(folder, NAME.format("SCS__1S", d, d, c), c, east) for d, c, east in ((15, 1, 0), (18, 2, .012)))
+    with netCDF4.Dataset(next(new.glob("annotation/*_lut.nc")), "a") as d:
+        d["geometry"].renameVariable("incidenceAngle", "other")
+        d.renameGroup("radiometry", "other")
+    out = run(folder, "L1A", [old, new], AROUND, 15)[1]["abs"]
+    a, got, _ = run(folder, "L1A", [old, new], AROUND, 15, wanted=("angles",))
+    assert a["ok"] and not a["skipped"] and (out["VV"] == 1).any() and (out["VV"] == 2).any()
+    assert all(((v != -9999) == (out["VV"] == 1)).all() for v in got["angles"].values())
+    a = run(folder, "L1A", [new], AROUND, 15, wanted=("angles",))[0]
+    assert a["ok"] is False and a["error"] == ("BPS wrote no usable tables of the incidence angle and gamma nought "
+                                               "into these products.")
+
+
+def check_angles_of_a_damaged_product(folder):
+    """The other files show the product, so the third one cannot leave it out: no file, and why."""
+    good = product(folder, NAME.format("SCS__1S", 15, 15, 1))
+    for n, (pattern, why) in enumerate((("annotation/*_annot.xml", ""), ("measurement/*_i_abs.tiff",
+                                                                          "it has no abs image")), 2):
+        bad = product(folder, NAME.format("SCS__1S", 16 + n, 16 + n, n))
+        f = next(bad.glob(pattern))
+        if why:
+            f.unlink()
+        else:  # cut within the part about the image: all that is read lies in the first few per cent of the file
+            data = f.read_bytes()
+            f.write_bytes(data[:data.index(b"</sarImage>") // 2])
+        a = run(folder, "L1A", [good, bad], INSIDE, wanted=("angles",))[0]
+        print(a)
+        assert a["ok"] is False and a["error"].startswith(f"{bad.name}: ") and a["error"].endswith(why)
+        assert a["skipped"] == [{"id": bad.name, "why": a["error"].partition(": ")[2]}]
+
+
+def check_interference(folder):
+    """The answer says whether BPS corrected radio interference in each product."""
+    ps = [product(folder, NAME.format("SCS__1S", 15 + n, 15 + n, n), n) for n in (1, 2, 3)]
+    for p, (old, new) in zip(ps[1:], ((r"(<rfiCorrectionFlag>)true", r"\g<1>false"),
+                                      (r"<rfiCorrectionFlag>true</rfiCorrectionFlag>", ""))):
+        xml = next(p.glob("annotation/*_annot.xml"))
+        text, count = re.subn(old, new, xml.read_text(encoding="utf-8"))
+        assert count == 1
+        xml.write_text(text, encoding="utf-8")
+    for wanted in (("abs",), ("angles",)):
+        a = run(folder, "L1A", ps, INSIDE, wanted=wanted)[0]
+        assert [q["rfi_corrected"] for q in a["products"]] == [True, False, None]
 
 
 if __name__ == "__main__":

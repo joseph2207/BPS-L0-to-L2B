@@ -1,6 +1,7 @@
-"""L1C: the start checks (AUX_PPS, FNF, memory), the STA_P run that stacks the SCS__1S of every date of a frame,
-and the run: unit by unit, an ESA L1A stack is downloaded and stacked, a pass runs delivery 1's run_pass and then one
-STA per frame. Every finished stack and pass leaves a marker, so a rerun skips it."""
+"""L1C: the start checks (AUX_PPS, FNF), the STA_P run that stacks the SCS__1S of every date of a frame, and the run:
+unit by unit (l1run.run_units), if its stacks fit into the memory, an ESA L1A stack is downloaded and stacked, a pass
+runs delivery 1's run_pass and then one STA per frame. Every finished stack and pass leaves a marker, so a rerun skips
+it."""
 from __future__ import annotations
 
 import hashlib
@@ -8,19 +9,19 @@ import json
 import math
 import shutil
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
-from bpsrun import auxread, catalogue, download, frames, intellect, l0plan, versions
+from bpsrun import auxread, catalogue, download, frames, l0plan, versions
 from bpsrun.config import MAX_DATES, MIN_DATES
 from bpsrun.l1cplan import stack_dates, stack_needs
-from bpsrun.l1run import (_aux_ids, _download_failed, _marker, _pass_key, _stamp, check_l1_resources, choose_aux,
-                          drop_cycles_without_tec, first_readable, not_valid, run_pass)
+from bpsrun.l1run import (_aux_ids, _download_failed, _failed, _marker, _pass_key, _stamp, check_l1_resources,
+                          choose_aux, drop_cycles_without_tec, export, first_readable, guarded, not_valid, run_pass,
+                          run_units, write_report)
 from bpsrun.l1run import _download as _download_l0
 from bpsrun.plan import _write
 from bpsrun.preflight import PreflightError
-from bpsrun.runner import RAM_SHARE, Context, RunError, _fresh, _now, _run, exit_code, ver_dir
+from bpsrun.runner import RAM_SHARE, Context, _fresh, _now, _run, exit_code, ver_dir
 
 OVERLAP_MIN = 0.7
 NO_FNF = "Could not retrieve any FNF mask"
@@ -54,17 +55,14 @@ def check_fnf(ctx: Context) -> None:
                              "(BIO_AUX_FNF_<start>_<end>_...) inside it.")
 
 
-def check_stack_memory(ctx: Context, pps: dict[str, dict]) -> None:
-    """Refuses when the heaviest stack needs more memory than BPS gets."""
-    needs = []
-    for uid, c in pps.items():
-        n, duration = stack_dates(ctx.plan, uid)
-        needs.append((stack_needs(n, duration, **{k: c[k] for k in ("azf", "azf32", "skp", "skp32")})[0], uid, n))
-    need, uid, n = max(needs)
-    if need > ctx.ram_mb:
-        raise RunError(f"Stacking {uid} ({n} dates) needs {need} MB of memory, but BPS gets {ctx.ram_mb} MB here "
-                       f"(90% of the container's memory). Give the container at least "
-                       f"{math.ceil(need / RAM_SHARE / 1024)} GB.")
+def stack_memory(ctx: Context, uid: str, c: dict) -> str | None:
+    """Why the heaviest stack of the unit with the AUX_PPS choice c needs more memory than BPS gets, else None."""
+    n, duration = stack_dates(ctx.plan, uid)
+    need = stack_needs(n, duration, **{k: c[k] for k in ("azf", "azf32", "skp", "skp32")})[0]
+    if need <= ctx.ram_mb:
+        return None
+    return (f"Stacking {uid} ({n} dates) needs {need} MB of memory, but BPS gets {ctx.ram_mb} MB here "
+            f"(90% of the container's memory). Give the container at least {math.ceil(need / RAM_SHARE / 1024)} GB.")
 
 
 def _stack_want(ctx: Context, scs_names: list[str], aux: str) -> dict:
@@ -96,21 +94,25 @@ def sta(ctx: Context, sid: str, swath: str, scs: list[Path], pps: dict, inputs: 
             (("SCS1S", "SCS__1S"), ("STA__1S", "STA__1S"), ("STA__1M", "STA__1M"))}}
     _fresh(out)
     log = ver_dir(ctx) / "logs" / f"STA_{sid}.log"
-    err = _run(ctx, "STA", f"STA_{sid}", v)
-    dates = list(out.glob(f"BIO_{swath}_STA__1S_*"))
-    masks = list(out.glob(f"BIO_{swath}_STA__1M_*"))
-    if not err:
-        if len(dates) != len(scs):
-            err = f"BPS wrote {len(dates)} {swath}_STA__1S for {len(scs)} dates."
-        elif not masks:
-            err = f"BPS finished without {swath}_STA__1M."
-        elif NO_FNF in log.read_text(errors="replace"):
-            err = f"BPS stacked without the FNF mask; see {log}."
-    if err:
-        u.update(status="failed", message=err)
-    else:
-        u["products"] = sorted(str(p) for p in dates + masks)
-        _write(out / ".complete", want | {"products": u["products"]})
+    try:
+        err = _run(ctx, "STA", f"STA_{sid}", v)
+        dates = list(out.glob(f"BIO_{swath}_STA__1S_*"))
+        masks = list(out.glob(f"BIO_{swath}_STA__1M_*"))
+        if not err:
+            if len(dates) != len(scs):
+                err = f"BPS wrote {len(dates)} {swath}_STA__1S for {len(scs)} dates."
+            elif not masks:
+                err = f"BPS finished without {swath}_STA__1M."
+            elif NO_FNF in log.read_text(errors="replace"):
+                err = f"BPS stacked without the FNF mask; see {log}."
+        if err:
+            u.update(status="failed", message=err)
+        else:
+            u["products"] = sorted(str(p) for p in dates + masks)
+            _write(out / ".complete", want | {"products": u["products"]})
+    finally:
+        if not (out / ".complete").exists():  # what BPS half wrote takes room, and a rerun makes it anew
+            shutil.rmtree(out, ignore_errors=True)
     ctx.log.info("STA %s: %s %s", sid, u["status"], u["message"])
     return u
 
@@ -128,10 +130,19 @@ def _sid(pid: str, unit: dict) -> str:
     return f"{pid}_F{unit['inputs']['frame']['id']:03d}"
 
 
+def overlapping(dates: list, footprint) -> list:
+    """The dates that overlap one of them by OVERLAP_MIN: the one that most of them do, the first of equals. A date
+    without a footprint overlaps, and says nothing about the others."""
+    fps = [footprint(d) for d in dates]
+    return max(([d for d, b in zip(dates, fps)
+                 if b is None or a.intersection(b).area >= OVERLAP_MIN * min(a.area, b.area)]
+                for a in fps if a is not None), key=len, default=dates)
+
+
 def stacks_of_pass(pid: str, results: list[dict],
                    limits: tuple[int, int] = (MIN_DATES, MAX_DATES)) -> tuple[dict[str, list[dict]], list[dict]]:
-    """run_pass's done L1 results grouped by frame into {stack id: units in cycle order}, and the frames left
-    out (also one none of whose dates was made) with why."""
+    """run_pass's done L1 results grouped by frame into {stack id: units in cycle order}, without the dates that
+    overlap the others too little, and the frames left out (also one none of whose dates was made) with why."""
     by_frame: dict[str, list[dict]] = {}
     for u in results:
         if u["kind"] == "L1" and "inputs" in u:  # download and framing failures have no frame
@@ -140,48 +151,27 @@ def stacks_of_pass(pid: str, results: list[dict],
                 units.append(u)
     stacks, left = {}, []
     for sid, units in sorted(by_frame.items()):
-        units.sort(key=lambda u: u["id"])
-        why = None
-        if len(units) < limits[0]:
-            why = f"a stack needs {limits[0]} to {limits[1]} dates: {len(units)} could be made"
-        else:
-            first = _scs_footprint(units[0])
-            for u in units[1:]:
-                fp = _scs_footprint(u)
-                if first is None or fp is None:  # an unreadable footprint counts as overlapping
-                    continue
-                overlap = first.intersection(fp).area / min(first.area, fp.area)
-                if overlap < OVERLAP_MIN:
-                    why = (f"date {u['id'].rsplit('_', 1)[1]} overlaps the first date by {overlap:.2f}, "
-                           f"less than {OVERLAP_MIN} (ESA's rule)")
-                    break
-        if why:
-            left.append({"stack": sid, "reason": why})
-        else:
-            stacks[sid] = units
+        units.sort(key=lambda u: u["id"], reverse=True)  # of two halves the newer one stays
+        fits = overlapping(units, _scs_footprint)
+        if len(fits) >= limits[0]:
+            stacks[sid] = fits[::-1]
+            continue
+        why = f"a stack needs {limits[0]} to {limits[1]} dates: {len(units)} could be made"
+        if len(fits) < len(units):
+            why += f", and no more than {len(fits)} of them overlap enough"
+        left.append({"stack": sid, "reason": why})
     return stacks, left
 
 
-def _export(ctx: Context, t: dict) -> None:
-    if ctx.export and t["status"] == "done":
-        for prod in map(Path, t["products"]):
-            if prod.is_dir():  # an earlier run may have exported it
-                intellect.export_product(prod, ctx.out_dir)
+def _done_stack(ctx: Context, sid: str, pps: dict) -> dict | None:
+    """The marker of a stack from ESA's L1A, if it counts."""
+    ids = [p["id"] for p in ctx.plan["l1a"][sid]["products"]]
+    return _marker(ver_dir(ctx) / "L1C" / sid / ".complete", _stack_want(ctx, ids, pps[sid]["AUX_PPS___"]["id"]))
 
 
-def _gate(ctx: Context, what: str, uid: str, results: list[dict]) -> None:
-    """The first stack and the first pass stop the run on any failure."""
-    if bad := [r for r in results if r["status"] == "failed"]:
-        raise RunError(f"BPS {ctx.cfg.bps_version} could not process the first {what} {uid}, so the run stops. "
-                       f"{bad[0]['message']}")
-
-
-def _download_l1a(ctx: Context, sid: str, pps: dict) -> str | None:
-    """Fetch an L1A stack's products; None when ready (or already stacked), else why it failed."""
+def _download_l1a(ctx: Context, sid: str) -> str | None:
+    """Fetch an L1A stack's products; None when ready, else why it failed."""
     products, dest = ctx.plan["l1a"][sid]["products"], ctx.in_dir / "L1A" / sid
-    want = _stack_want(ctx, [p["id"] for p in products], pps[sid]["AUX_PPS___"]["id"])
-    if _marker(ver_dir(ctx) / "L1C" / sid / ".complete", want):
-        return None
     download.cleanup_partial(dest)
     ctx.log.info("Downloading stack %s (%d products)", sid, len(products))
     try:
@@ -193,24 +183,23 @@ def _download_l1a(ctx: Context, sid: str, pps: dict) -> str | None:
     return None
 
 
-def _l1a_stack(ctx: Context, sid: str, pps: dict, err: str | None, prefetch_next, first: bool) -> dict:
+def _l1a_stack(ctx: Context, sid: str, pps: dict, err: str | None, prefetch_next) -> dict:
+    """run_units' make for a stack from ESA's L1A: {"results": [the stack]}."""
     s, dest = ctx.plan["l1a"][sid], ctx.in_dir / "L1A" / sid
     ids = [p["id"] for p in s["products"]]
     inputs = {"SCS__1S": ids, "from": "ESA's L1A"}
-    if err:
-        t = {"id": sid, "kind": "L1C", "status": "failed", "products": [], "message": err,
-             "inputs": inputs | {"AUX_PPS": pps[sid]["AUX_PPS___"]["id"]}}
-    else:
+    t = {"id": sid, "kind": "L1C", "status": "failed", "products": [], "message": err,
+         "inputs": inputs | {"AUX_PPS": pps[sid]["AUX_PPS___"]["id"]}}
+    if (m := _done_stack(ctx, sid, pps)):
+        t |= {"status": "done", "products": m["products"], "message": ""}
+    elif not err:
         ctx.log.info("Stack %s starts from catalogue L1A (baseline %s), made by ESA's processing; stacking uses BPS %s.",
                      sid, s["baseline"], ctx.cfg.bps_version)
         prefetch_next()
-        t = sta(ctx, sid, s["swath"], [dest / i for i in ids], pps[sid], inputs)
-    if first:
-        _gate(ctx, "stack", sid, [t])
+        t = guarded(ctx, t, sta, ctx, sid, s["swath"], [dest / i for i in ids], pps[sid], inputs)
     if t["status"] == "done":
         shutil.rmtree(dest, ignore_errors=True)
-        _export(ctx, t)
-    return t | {"start": "L1A", "baseline": s["baseline"]}
+    return {"results": [t | {"start": "L1A", "baseline": s["baseline"]}]}
 
 
 def _pass_marker(ctx: Context, pid: str, choices: dict, pps: dict) -> tuple[Path, dict]:
@@ -229,11 +218,10 @@ def _done_pass(ctx: Context, pid: str, choices: dict, pps: dict) -> dict | None:
     return None
 
 
-def _pass(ctx: Context, pid: str, choices: dict, pps: dict, err: str | None, prefetch_next, first: bool) -> dict:
-    """run_pass, then one STA per frame: {"results": the stacks and the pass failures, "info"}."""
+def _pass(ctx: Context, pid: str, choices: dict, pps: dict, err: str | None, prefetch_next) -> dict:
+    """run_units' make for a pass, run_pass and then one STA per frame: {"results": what failed before the stacks, then
+    the stacks, "info"}."""
     if (m := _done_pass(ctx, pid, choices, pps)):
-        for t in m["results"]:
-            _export(ctx, t)
         return {"results": m["results"], "info": m["info"]}
     l1 = ver_dir(ctx) / "L1"
     r = _download_failed(pid, err) if err else run_pass(ctx, pid, choices, on_l1=prefetch_next)
@@ -244,51 +232,47 @@ def _pass(ctx: Context, pid: str, choices: dict, pps: dict, err: str | None, pre
         for u in r["results"]:
             shutil.rmtree(l1 / u["id"], ignore_errors=True)
         r = run_pass(ctx, pid, choices, on_l1=prefetch_next)
-    if first:
-        _gate(ctx, "pass", pid, r["results"])
 
-    failed = [u for u in r["results"] if u["status"] == "failed"]
-    bad_dates: dict[str, list[dict]] = {}
-    for u in failed:
+    dates: dict[str, list[dict]] = {}
+    for u in r["results"]:
         if "inputs" in u:  # download and framing failures are not L1 dates
-            bad_dates.setdefault(_sid(pid, u), []).append(u)
+            dates.setdefault(_sid(pid, u), []).append(u)
     stacks, left = stacks_of_pass(pid, r["results"], ctx.cfg.date_limits)
-    lost = {x["stack"]: x["reason"] for x in left if x["stack"] in bad_dates}
+    lost = {x["stack"]: x["reason"] for x in left if any(u["status"] == "failed" for u in dates[x["stack"]])}
     not_made = [x for x in left if x["stack"] not in lost]
     for x in not_made:
         ctx.log.info("Frame %s of %s: left out, %s.", x["stack"].rsplit("_F", 1)[1], pid, x["reason"])
     info = r["info"] | {"left_out": r["info"].get("left_out", []) + not_made}
-    targets = [u for u in failed if "inputs" not in u]
+    targets = [u for u in r["results"] if u["status"] == "failed"]
     for sid in sorted([*stacks, *lost]):
-        units = stacks.get(sid) or sorted((u for u in r["results"] if u["status"] == "done" and "inputs" in u
-                                           and _sid(pid, u) == sid), key=lambda u: u["id"])
+        units = stacks.get(sid) or [u for u in dates[sid] if u["status"] == "done"]
         inputs = {"SCS__1S": [u["id"] for u in units], "from": "made from L0"}
+        t = {"id": sid, "kind": "L1C", "status": "failed", "products": [], "message": lost.get(sid), "inputs": inputs}
         if sid in lost:
-            t = {"id": sid, "kind": "L1C", "status": "failed", "products": [], "message": lost[sid], "inputs": inputs}
             ctx.log.info("STA %s: failed %s", sid, lost[sid])
         else:
             s = ctx.plan["starts"].get(sid, {})
             why = s["why"] if s.get("start") == "L0" else "force_l0" if ctx.cfg.force_l0 else "no L1A in the catalogue"
             ctx.log.info("Stack %s is made from L0 with BPS %s (%s).", sid, ctx.cfg.bps_version, why)
             prefetch_next()
-            t = sta(ctx, sid, ctx.plan["passes"][pid]["swath"], [_scs(u) for u in units], pps[pid], inputs)
-        t |= {"start": "L0", "dropped_dates": [{"date": u["id"], "why": u["message"]} for u in bad_dates.get(sid, [])]}
-        if first:
-            _gate(ctx, "pass", pid, [t])
-        _export(ctx, t)
-        targets.append(t)
-    if not any(t["status"] == "failed" for t in [*failed, *targets]):
+            t = guarded(ctx, t, sta, ctx, sid, ctx.plan["passes"][pid]["swath"], [_scs(u) for u in units], pps[pid],
+                        inputs)
+        too_little = f"It overlaps the other dates by less than {OVERLAP_MIN} (ESA's rule)."
+        targets.append(t | {"start": "L0", "dropped_dates": [{"date": u["id"], "why": u["message"] or too_little}
+                                                             for u in dates[sid] if u not in units]})
+    again = any(t["status"] == "failed" for t in targets)  # the next run goes on from the L1 products
+    if not again:
         path, want = _pass_marker(ctx, pid, choices, pps)
-        _write(path, want | {"results": targets, "info": info})
+        again = guarded(ctx, _failed(pid, ""), _write, path, want | {"results": targets, "info": info})
+    if ctx.export or not again:  # the service has no next run
         _pass_key(ctx, pid, choices)[0].unlink(missing_ok=True)  # it would tell an L1 run the products are there
-        for u in r["results"]:
-            shutil.rmtree(l1 / u["id"], ignore_errors=True)
+        for d in l1.glob(f"{pid}_F*") if ctx.export else [l1 / u["id"] for u in r["results"]]:
+            shutil.rmtree(d, ignore_errors=True)
     return {"results": targets, "info": info}
 
 
 def run_l1c(ctx: Context) -> dict:
-    """The start checks; then the first L1A stack and the first pass as gates, the other stacks and the other passes,
-    while the next unit downloads; writes and returns the report."""
+    """The start checks, then the L1A stacks and the passes (run_units); writes and returns the report."""
     cfg, plan = ctx.cfg, ctx.plan
     manifest = versions.load_manifest()
     start, secs, t = _now(), {}, time.monotonic()
@@ -309,43 +293,27 @@ def run_l1c(ctx: Context) -> dict:
                 del plan["passes"][pid]
     pps = choose_pps(ctx)
     check_fnf(ctx)
-    if pps:
-        check_stack_memory(ctx, pps)
     left_out = plan["left_out"] + dropped
     secs["aux"], t = round(time.monotonic() - t, 1), time.monotonic()
 
-    stacks, passes = sorted(plan["l1a"]), sorted(plan["passes"])
-    gates = {*stacks[:1], *passes[:1]}
-    order = [*stacks[:1], *passes[:1], *stacks[1:], *passes[1:]]
-
     def fetch(uid: str) -> str | None:
-        if uid in plan["l1a"]:
-            return _download_l1a(ctx, uid, pps)
-        return None if _done_pass(ctx, uid, choices, pps) else _download_l0(ctx, uid, choices)
+        l1a = uid in plan["l1a"]
+        if (_done_stack(ctx, uid, pps) if l1a else _done_pass(ctx, uid, choices, pps)):
+            return None
+        if (why := stack_memory(ctx, uid, pps[uid])):
+            return why
+        return _download_l1a(ctx, uid) if l1a else _download_l0(ctx, uid, choices)
 
-    results, infos = [], {}
-    # ponytail: non-daemon prefetch worker, as run_l1's; each unit downloads into its own folder
-    ex, futs = ThreadPoolExecutor(max_workers=1), {}
-
-    def prefetch(i: int) -> None:  # starts the download of order[i], once
-        if i < len(order) and i not in futs:
-            futs[i] = ex.submit(fetch, order[i])
-    try:
-        for i, uid in enumerate(order):
-            prefetch(i)
-            err, first = futs[i].result(), uid in gates
-            nxt = lambda: prefetch(i + 1)  # noqa: E731
-            if first and err:
-                what = "stack" if uid in plan["l1a"] else "pass"
-                raise RunError(f"Could not download the first {what} {uid}, so the run stops. {err}")
-            if uid in plan["l1a"]:
-                results.append(_l1a_stack(ctx, uid, pps, err, nxt, first))
-            else:
-                r = _pass(ctx, uid, choices, pps, err, nxt, first)
-                results += r["results"]
-                infos[uid] = r["info"]
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
+    def make(uid: str, err: str | None, prefetch_next) -> dict:
+        u = (_l1a_stack(ctx, uid, pps, err, prefetch_next) if uid in plan["l1a"]
+             else _pass(ctx, uid, choices, pps, err, prefetch_next))
+        if not cfg.tiff_only:  # its files are drawn from the folders
+            export(ctx, [p for t in u["results"] for p in t["products"]])
+        return u
+    # the stacks first: each shows within minutes whether BPS can stack here, a pass takes hours
+    units = run_units(ctx, [*sorted(plan["l1a"]), *sorted(plan["passes"])], fetch, make, stacks=plan["l1a"])
+    results = [t for u in units.values() for t in u["results"]]
+    infos = {uid: u["info"] for uid, u in units.items() if "info" in u}
     secs["units"] = round(time.monotonic() - t, 1)
 
     entries = [e for ps in plan["passes"].values() for e in ps["cycles"]]
@@ -362,5 +330,5 @@ def run_l1c(ctx: Context) -> dict:
            "starts": plan["starts"], "skipped": plan["skipped"], "left_out": left_out, "passes": infos,
            "targets": results, "timings": {"start": start, "end": _now(), "seconds": secs}}
     rep["exit_code"] = exit_code(rep)
-    (ctx.out_dir / "run_report.json").write_text(json.dumps(rep, indent=2))
+    write_report(ctx, rep)
     return rep

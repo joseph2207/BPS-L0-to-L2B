@@ -1,10 +1,12 @@
 import dataclasses
 import json
 import logging
-import shutil
+import re
 import threading
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 
 import pytest
@@ -12,13 +14,13 @@ from shapely.geometry import box
 
 from bpsrun import download, intellect, l0plan, l1crun, l1run, runner
 from bpsrun.config import Config
-from bpsrun.l1crun import check_fnf, check_stack_memory, choose_pps, pps_dates, run_l1c, sta, stacks_of_pass
+from bpsrun.l1crun import check_fnf, choose_pps, pps_dates, run_l1c, sta, stacks_of_pass
 from bpsrun.preflight import PreflightError
 from bpsrun.runner import Context, RunError, exit_code, ver_dir
 from bpsrun.versions import tag_for
 from tests.catitems import level_id
 from tests.test_l1run import (INS_NEW, given_choices, P1, P2, PASSES, PP1_NEW, SECRET, VALID, aux_p, count, l1_entry,  # noqa: F401
-                              make_l1ctx, prepare_l0, product, raw_id)
+                              make_l1ctx, prepare_l0, product, raw_id, FULL, NO_ROOM, told, units_raise)
 
 SID = f"{P1}_F017"
 PPS = {"AUX_PPS___": {"id": "BIO_AUX_PPS___20260101T000000_20270101T000000_01_E00A"}}
@@ -89,6 +91,11 @@ def test_fewer_outputs_than_dates_fail_the_stack(stactx, scs, monkeypatch):
     assert not (ver_dir(stactx) / "L1C" / SID / ".complete").exists()
 
 
+def test_what_a_failed_stack_wrote_does_not_stay(stactx, scs, monkeypatch):
+    monkeypatch.setenv("STUB_STA_SHORT", "1")
+    assert run(stactx, scs)["status"] == "failed" and not (ver_dir(stactx) / "L1C" / SID).exists()
+
+
 def test_stacking_without_fnf_fails(stactx, scs, monkeypatch):
     monkeypatch.setenv("STUB_NO_FNF", "1")
     r = run(stactx, scs)
@@ -115,17 +122,28 @@ def test_stacks_of_pass_groups_by_frame_and_applies_esas_overlap(tmp_path):
         return {"id": f"{P1}_F{frame:03d}_C{cycle:02d}", "kind": "L1", "status": status,
                 "products": [str(d)] if status == "done" else [], "inputs": {"frame": {"id": frame}}}
     good = [unit(17, c) for c in (1, 2, 3)]
+    beside = [unit(19, 1), unit(19, 2), unit(19, 3, lon=-79.65)]
     unreadable = [unit(20, 1), unit(20, 2, lon=float("nan"))]
-    results = [good[2], good[0], good[1], unit(18, 1),
-               unit(19, 1), unit(19, 2), unit(19, 3, lon=-79.65), *unreadable,
-               unit(21, 1, "failed"),
+    halves = [unit(22, 1), unit(22, 2), unit(22, 3, lon=-79.65), unit(22, 4, lon=-79.65)]
+    results = [good[2], good[0], good[1], unit(18, 1), *beside, *unreadable,
+               unit(21, 1, "failed"), *halves,
                {"id": f"{P1}_L0F004_C01", "kind": "L1", "status": "failed", "products": [], "message": "framing"}]
     stacks, left = stacks_of_pass(P1, results)
-    assert stacks == {SID: good, f"{P1}_F020": unreadable}
+    assert stacks == {SID: good, f"{P1}_F019": beside[:2], f"{P1}_F020": unreadable, f"{P1}_F022": halves[2:]}
     assert left == [
         {"stack": f"{P1}_F018", "reason": "a stack needs 2 to 8 dates: 1 could be made"},
-        {"stack": f"{P1}_F019", "reason": "date C03 overlaps the first date by 0.50, less than 0.7 (ESA's rule)"},
         {"stack": f"{P1}_F021", "reason": "a stack needs 2 to 8 dates: 0 could be made"}]
+
+
+@pytest.mark.parametrize("footprints, kept", [
+    ([(0, 10), (4, 14), (2, 12)], [0, 1, 2]),  # the first two overlap by 0.6, and both overlap the third by 0.8
+    ([(0, 10), (4, 14)], [0]), ([(0, 10), (3, 13)], [0, 1]),  # 0.6 and 0.7
+    ([(0, 10), (0, 2)], [0, 1]),  # the whole of the smaller one
+    ([(0, 10), (5, 15), (5, 15)], [1, 2]),
+    ([None, (0, 10), (4, 14)], [0, 1]), ([None, None], [0, 1]), ([], [])])  # None: no readable footprint
+def test_the_dates_that_overlap_one_of_them_stay(footprints, kept):
+    dates = list(enumerate(x and box(x[0], 0, x[1], 1) for x in footprints))
+    assert [i for i, _ in l1crun.overlapping(dates, itemgetter(1))] == kept
 
 
 # --- start checks ---
@@ -163,20 +181,17 @@ def pctx(tmp_path):
 @pytest.mark.parametrize("ram_mb, refused", [(44837, False), (44836, True)])
 def test_memory_below_the_largest_forecast_is_refused(pctx, ram_mb, refused):
     pctx.ram_mb = ram_mb
-    if refused:
-        with pytest.raises(RunError, match=r"needs 44837 MB .* at least 49 GB"):
-            check_stack_memory(pctx, {STACK: FLAGS})
-    else:
-        check_stack_memory(pctx, {STACK: FLAGS})
+    why = l1crun.stack_memory(pctx, STACK, FLAGS)
+    assert re.search(r"needs 44837 MB .* at least 49 GB", why) if refused else why is None
 
 
 def test_a_pass_counts_33_s_frames(pctx):
     pctx.plan["passes"][PASS] = l0_pass()
     pctx.ram_mb = 60000
-    with pytest.raises(RunError) as e:
-        check_stack_memory(pctx, {STACK: FLAGS, PASS: FLAGS})
-    assert str(e.value) == (f"Stacking {PASS} (7 dates) needs 69600 MB of memory, but BPS gets 60000 MB here (90% of "
-                            "the container's memory). Give the container at least 76 GB.")
+    assert l1crun.stack_memory(pctx, STACK, FLAGS) is None
+    assert l1crun.stack_memory(pctx, PASS, FLAGS) == (
+        f"Stacking {PASS} (7 dates) needs 69600 MB of memory, but BPS gets 60000 MB here (90% of the container's "
+        "memory). Give the container at least 76 GB.")
 
 
 def test_pps_dates_are_product_starts_and_raw0s_starts(pctx):
@@ -224,16 +239,17 @@ def test_missing_fnf_product_stops_at_the_start(pctx, answers):
 # --- the L1C run (in-image: the BPS stub) ---
 
 S1, S2 = "S2_G01_M05_T040_F010", "S2_G01_M05_T041_F010"  # L1A stacks
+NO_STACK = "Not tried, because BPS made nothing of the first two stacks from ESA's L1A."
 PASS_STACKS = [f"{p}_F{f:03d}" for p in (P1, P2) for f in (17, 18)]
 L1A_RUN = ["STA"]
 PASS_RUN = ["L1F", "L1F", "L1", "L1", "L1", "L1", "STA", "STA"]
 
 
-def esa_stack(track):
+def esa_stack(track, dates=3):
     s = lambda d: d.strftime("%Y%m%dT%H%M%S")  # noqa: E731
     products = [product(level_id(swath="S2", ptype="SCS__1S", start=s(day(c)), stop=s(day(c) + timedelta(seconds=21)),
                                  cycle=c, track=track, frame=10), day(c).isoformat()) | {"cycle": c, "baseline": "01"}
-                for c in (1, 2, 3)]
+                for c in range(1, dates + 1)]
     return {"swath": "S2", "coverage": 1, "major": 5, "track": track, "frame": 10, "baseline": "01",
             "products": products}
 
@@ -287,62 +303,183 @@ def zips(ctx):
     return sorted(p.name for p in (ctx.out_dir / "products").glob("*.zip"))
 
 
-def test_units_run_in_gate_order(l1cctx, count, caplog):
+def only(ctx, *units):
+    """The plan's units are these alone."""
+    for kind in ("l1a", "passes"):
+        ctx.plan[kind] = {uid: u for uid, u in ctx.plan[kind].items() if uid in units}
+    return ctx
+
+
+def failed_run(ctx, name):
+    """The first line of the reason when BPS fails in this run."""
+    return f"BPS reported a failure; see {ver_dir(ctx) / 'logs' / name}.log"
+
+
+def test_the_stacks_run_before_the_passes(l1cctx, count, caplog):
     caplog.set_level("INFO")
     rep = run_l1c(l1cctx)
-    assert count() == L1A_RUN + PASS_RUN + L1A_RUN + PASS_RUN
+    assert count() == L1A_RUN * 2 + PASS_RUN * 2
     assert done(rep) == dict.fromkeys([S1, S2, *PASS_STACKS], "done")
     assert (f"Stack {S1} starts from catalogue L1A (baseline 01), made by ESA's processing; stacking uses BPS 4.4.5."
             in caplog.text)
     assert f"Stack {PASS_STACKS[0]} is made from L0 with BPS 4.4.5 (no L1A in the catalogue)." in caplog.text
 
 
-def test_a_failed_first_l1a_stack_stops_the_run(l1cctx, count, monkeypatch):
-    monkeypatch.setenv("STUB_FAIL", S1)
-    l1cctx.export = True
-    with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first stack {S1}, so the run stops. "
-                                       "BPS reported a failure; see "):
-        run_l1c(l1cctx)
-    assert count() == ["STA"] and not zips(l1cctx)
-
-
-@pytest.mark.parametrize("fail, ran", [(f"{P1}_F017_C01", PASS_RUN[:-2]), (f"L1C/{P1}_F017<", PASS_RUN[:-1])])
-def test_a_failed_first_pass_stops_the_run(l1cctx, count, monkeypatch, fail, ran):
+@pytest.mark.parametrize("fail, log, lost", [
+    (S1, f"STA_{S1}", {}), (f"L1C/{P1}_F017<", f"STA_{P1}_F017", {}),
+    (f"{P1}_F017_C01", f"L1_{P1}_F017_C01", {f"{P1}_F017": "a stack needs 2 to 8 dates: 1 could be made"})])
+def test_stacks_come_first_and_a_failure_leaves_the_others(l1cctx, monkeypatch, caplog, fail, log, lost):
+    caplog.set_level("INFO")
     monkeypatch.setenv("STUB_FAIL", fail)
     l1cctx.export = True
-    with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first pass {P1}, so the run stops. "):
-        run_l1c(l1cctx)
-    assert count() == ["STA", *ran]
-    assert zips(l1cctx) and all("_T040_" in z for z in zips(l1cctx))  # the L1A stack before it, nothing of the pass
+    rep = run_l1c(l1cctx)
+    tracks = [t for r in caplog.records if (t := re.match(r"Running \S+_T(\d{3})_", r.getMessage()))]
+    assert [t for t, _ in groupby(t[1] for t in tracks)] == ["040", "041", "030", "031"]
+    assert told(rep["targets"]) == dict.fromkeys([S1, S2, *PASS_STACKS], "done") | lost | {
+        log.partition("_")[2]: failed_run(l1cctx, log)}
+    assert zips(l1cctx) == sorted(f"{Path(p).name}.zip" for t in rep["targets"] for p in t["products"])
+    assert len(zips(l1cctx)) == 2 * 4 + 4 * 3 - (4 if fail == S1 else 3) and rep["exit_code"] == 2
 
 
-def test_a_failed_download_of_a_first_unit_stops_the_run(l1cctx, count, monkeypatch):
-    shutil.rmtree(l1cctx.in_dir / "L1A" / S1)
+def test_two_stacks_without_a_result_end_bps(l1cctx, count, monkeypatch):
+    monkeypatch.setenv("STUB_FAIL", "_T04")  # both stacks from ESA's L1A
+    rep = run_l1c(l1cctx)
+    assert count() == ["STA", "STA"] and rep["exit_code"] == 1
+    assert told(rep["targets"]) == {s: failed_run(l1cctx, f"STA_{s}") for s in (S1, S2)} | {P1: NO_STACK, P2: NO_STACK}
+    assert sorted(d.name for d in (l1cctx.in_dir / "L1A").iterdir()) == [S1, S2]  # for a second run
+
+
+def test_units_of_an_earlier_run_count_though_bps_is_given_up(l1cctx, count, monkeypatch):
+    plan, third = dict(l1cctx.plan), "S2_G01_M05_T045_F010"
+    plan["l1a"] = plan["l1a"] | {third: esa_stack(45)}
+    l1cctx.plan = dict(plan)
+    earlier = run_l1c(only(l1cctx, third, P1))
+    n = len(count())
+    l1cctx.plan = plan
+    monkeypatch.setenv("STUB_FAIL", "_T04")
+    rep = run_l1c(l1cctx)
+    assert [t for t in rep["targets"] if t["status"] == "done"] == earlier["targets"] and len(earlier["targets"]) == 3
+    assert rep["passes"][P1] == earlier["passes"][P1] and told(rep["targets"])[P2] == NO_STACK
+    assert count()[n:] == ["STA", "STA"] and rep["exit_code"] == 2
+
+
+@pytest.mark.parametrize("short", [1, 0])
+@pytest.mark.parametrize("big, dates, need, gb, made", [(S1, 5, 34228, 38, [S1]), (P1, 3, 36259, 40, PASS_STACKS[:2])])
+def test_a_stack_that_needs_too_much_memory_is_left_out(
+        make_l1cctx, stub_bin, monkeypatch, big, dates, need, gb, made, short):
+    ctx = only(make_l1cctx(stub_bin(), 3), big, S2)
+    if big == S1:
+        ctx.plan["l1a"][S1] = esa_stack(40, dates)
+    ctx.ram_mb = need - short
+    asked, fetch = set(), download.fetch
+    monkeypatch.setattr(download, "fetch", lambda p, dest, token: asked.add(dest.name) or fetch(p, dest, token))
+    rep = run_l1c(ctx)
+    why = (f"Stacking {big} ({dates} dates) needs {need} MB of memory, but BPS gets {need - 1} MB here (90% of the "
+           f"container's memory). Give the container at least {gb} GB.")
+    assert told(rep["targets"]) == ({big: why} if short else dict.fromkeys(made, "done")) | {S2: "done"}
+    assert (big in asked) == (not short) and rep["exit_code"] == 2 * short
+
+
+def test_a_network_that_is_down_fails_every_unit(l1cctx, count, monkeypatch):
+    asked = []
 
     def fetch(p, dest, token):
+        asked.append(dest.name)
         raise download.DownloadError("no network")
     monkeypatch.setattr(download, "fetch", fetch)
     monkeypatch.setattr(l1crun, "choose_aux", lambda ctx: given_choices(ctx))
     monkeypatch.setattr(l1crun, "choose_pps", lambda ctx: {u: PPS | FLAGS | {"warnings": []} for u in pps_dates(ctx.plan)})
-    with pytest.raises(RunError, match=f"^Could not download the first stack {S1}, so the run stops. "
-                                       "Download failed: no network"):
-        run_l1c(l1cctx)
-    assert count() == []
+    rep = run_l1c(l1cctx)
+    assert told(rep["targets"]) == dict.fromkeys([S1, S2, P1, P2], "Download failed: no network")
+    assert asked == [S1, S2, P1, P2] * 2 and count() == [] and rep["exit_code"] == 1
 
 
-@pytest.mark.parametrize("cycles, status, code", [(3, "done", 0), (2, "failed", 2)])
-def test_a_failed_l1_date_drops_out_of_its_stack(make_l1cctx, stub_bin, monkeypatch, cycles, status, code):
-    monkeypatch.setenv("STUB_FAIL", f"{P2}_F017_C02")
+@pytest.mark.parametrize("by_bps, cycles, status", [
+    (True, 3, "done"), *((by_bps, 2, "a stack needs 2 to 8 dates: 1 could be made") for by_bps in (True, False))])
+def test_a_failed_l1_date_drops_out_of_its_stack(make_l1cctx, stub_bin, monkeypatch, by_bps, cycles, status):
+    bad = f"{P2}_F017_C02"
     ctx = make_l1cctx(stub_bin(), cycles)
+    if by_bps:
+        monkeypatch.setenv("STUB_FAIL", bad)
+        why, more = failed_run(ctx, f"L1_{bad}"), "\nstub: failing on request"
+    else:
+        units_raise(monkeypatch, ValueError("odd"), bad)
+        why, more = "ValueError: odd", ""
     rep = run_l1c(ctx)
-    assert done(rep) == dict.fromkeys([S1, S2, *PASS_STACKS], "done") | {f"{P2}_F017": status}
-    assert rep["exit_code"] == exit_code(rep) == code
+    assert told(rep["targets"]) == dict.fromkeys([S1, S2, *PASS_STACKS], "done") | {f"{P2}_F017": status, bad: why}
+    assert rep["exit_code"] == exit_code(rep) == 2
     t = next(t for t in rep["targets"] if t["id"] == f"{P2}_F017")
-    assert [d["date"] for d in t["dropped_dates"]] == [f"{P2}_F017_C02"]
-    assert t["dropped_dates"][0]["why"].startswith("BPS reported a failure")
+    assert t["dropped_dates"] == [{"date": bad, "why": why + more}]
     assert t["inputs"]["SCS__1S"] == [f"{P2}_F017_C{c:02d}" for c in range(1, cycles + 1) if c != 2]
-    if status == "failed":
-        assert t["message"] == "a stack needs 2 to 8 dates: 1 could be made"
+
+
+def test_a_date_that_overlaps_too_little_drops_out(make_l1cctx, stub_bin, monkeypatch):
+    bad, real = f"{P2}_F017_C02", l1crun._scs_footprint
+    monkeypatch.setattr(l1crun, "_scs_footprint",  # the stand-in's, moved by half of it
+                        lambda u: box(-79.65, 9.1, -79.55, 9.2) if u["id"] == bad else real(u))
+    ctx = only(make_l1cctx(stub_bin(), 3), P2)
+    rep = run_l1c(ctx)
+    assert told(rep["targets"]) == dict.fromkeys(PASS_STACKS[2:], "done") and rep["exit_code"] == 0
+    t, other = rep["targets"]
+    assert t["inputs"]["SCS__1S"] == [f"{P2}_F017_C01", f"{P2}_F017_C03"] and len(t["products"]) == 3
+    assert t["dropped_dates"] == [
+        {"date": bad, "why": "It overlaps the other dates by less than 0.7 (ESA's rule)."}]
+    assert other["dropped_dates"] == [] and rep["passes"][P2]["left_out"] == []
+    assert (ver_dir(ctx) / "L1C" / f".pass_{P2}.complete").is_file()
+
+
+@pytest.mark.parametrize("bad, error, after", [
+    (PASS_STACKS[0], ValueError("odd"), {PASS_STACKS[0]: "ValueError: odd"}),
+    (PASS_STACKS[0], FULL, {PASS_STACKS[0]: "The disk is full.", PASS_STACKS[1]: NO_ROOM, P2: NO_ROOM}),
+    (S1, FULL, {S1: "The disk is full.", S2: NO_ROOM, P1: NO_ROOM, P2: NO_ROOM}),
+    (S1, "BPS: No space left on device", {S1: "BPS: No space left on device", S2: NO_ROOM, P1: NO_ROOM, P2: NO_ROOM})])
+def test_an_error_in_a_stack_stays_there(l1cctx, monkeypatch, bad, error, after):
+    real = l1crun.sta
+
+    def broken(ctx, sid, *a):
+        if sid != bad:
+            return real(ctx, sid, *a)
+        if isinstance(error, str):  # BPS tells it, no exception
+            return {"id": sid, "kind": "L1C", "status": "failed", "products": [], "message": error, "inputs": {}}
+        raise error
+    monkeypatch.setattr(l1crun, "sta", broken)
+    rep = run_l1c(l1cctx)
+    ready = {S1: [], PASS_STACKS[0]: [S1, S2] if error is FULL else [S1, S2, *PASS_STACKS[1:]]}[bad]
+    assert told(rep["targets"]) == dict.fromkeys(ready, "done") | after
+    assert l1cctx.full == (NO_ROOM in after.values()) and rep["exit_code"] == (2 if ready else 1)
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_a_failed_pass_leaves_no_l1_products_on_the_service(l1cctx, monkeypatch, outside):
+    if outside:  # of any run of BPS: the pass has no result at all
+        def broken(u):
+            raise ValueError("odd")
+        monkeypatch.setattr(l1crun, "_scs_footprint", broken)
+    else:
+        monkeypatch.setenv("STUB_FAIL", f"L1C/{P1}_F017<")
+    l1cctx.export = True
+    rep = run_l1c(only(l1cctx, P1))
+    assert told(rep["targets"]) == ({P1: "ValueError: odd"} if outside else {
+        f"{P1}_F017": failed_run(l1cctx, f"STA_{P1}_F017"), f"{P1}_F018": "done"})
+    assert not [p.name for p in (ver_dir(l1cctx) / "L1").iterdir() if P1 in p.name]  # folders and marker
+    assert len(zips(l1cctx)) == (0 if outside else 3)
+
+
+def test_a_full_disk_at_the_end_of_a_pass_keeps_its_stacks(l1cctx, monkeypatch, count):
+    write, l1 = l1crun._write, ver_dir(l1cctx) / "L1"
+
+    def full(path, marker):
+        if path.name == f".pass_{P1}.complete":
+            raise FULL
+        write(path, marker)
+    with monkeypatch.context() as m:
+        m.setattr(l1crun, "_write", full)
+        rep = run_l1c(only(l1cctx, P1, P2))
+    assert told(rep["targets"]) == dict.fromkeys(PASS_STACKS[:2], "done") | {P2: NO_ROOM} and rep["exit_code"] == 2
+    assert len(list(l1.glob(f"{P1}_*/BIO_*"))) == 4 * 3  # the next run needs them to go on without BPS
+    n, l1cctx.full = len(count()), False
+    assert told(run_l1c(only(l1cctx, P1))["targets"]) == dict.fromkeys(PASS_STACKS[:2], "done")
+    assert len(count()) == n and not list(l1.glob(f"{P1}_*"))
 
 
 def test_a_framing_failure_is_a_target_and_the_other_dates_stack(make_l1cctx, stub_bin, monkeypatch):
@@ -354,9 +491,11 @@ def test_a_framing_failure_is_a_target_and_the_other_dates_stack(make_l1cctx, st
 
 def test_l1_and_l1a_inputs_are_deleted_once_stacked(l1cctx, monkeypatch):
     monkeypatch.setenv("STUB_FAIL", f"{P2}_F017_C02")
-    run_l1c(l1cctx)
     l1 = ver_dir(l1cctx) / "L1"
-    assert not list(l1.glob(f"{P1}_*")) and not (l1cctx.in_dir / "L1A" / S1).exists()
+    other = l1 / f"{P1}_F019_C01"  # delivered by an L1 run of another area into this outDir
+    other.mkdir(parents=True)
+    run_l1c(l1cctx)
+    assert list(l1.glob(f"{P1}_*")) == [other] and not (l1cctx.in_dir / "L1A" / S1).exists()
     assert not (l1cctx.in_dir / "L1A" / S2).exists()
     assert list(l1.glob(f"{P2}_*/BIO_*")) and (l1cctx.in_dir / "L0" / P2).is_dir()
     assert not (ver_dir(l1cctx) / "L1C" / f".pass_{P2}.complete").exists()
@@ -371,20 +510,34 @@ def test_the_l1_pass_marker_goes_with_the_l1_it_lists(l1cctx, monkeypatch):
 
     def l1_done(pid):
         marker = ver_dir(l1cctx) / "L1" / f".pass_{pid}.complete"
-        done = l0plan._done(l1cctx.out_dir, "4.4.5", pid, l1cctx.plan["passes"][pid]["cycles"])
+        done = l0plan._done(l1cctx.out_dir, "4.4.5", pid, l1cctx.plan["passes"][pid]["cycles"],
+                            {"over": l1cctx.cfg.aoi.wkt})
         assert marker.exists() == done
         return done
     assert not l1_done(P1)
     assert l1_done(P2) and list((ver_dir(l1cctx) / "L1").glob(f"{P2}_*/BIO_*"))
 
 
-def test_a_rerun_skips_stacked_units(l1cctx, count):
+def test_a_rerun_skips_stacked_units(l1cctx, count, monkeypatch):
     l1cctx.export = True
     first = run_l1c(l1cctx)
     n, z = len(count()), zips(l1cctx)
+    asked, fetch = set(), download.fetch
+    monkeypatch.setattr(download, "fetch", lambda p, dest, token: asked.add(dest.name) or fetch(p, dest, token))
     again = run_l1c(l1cctx)
-    assert len(count()) == n and zips(l1cctx) == z
+    assert len(count()) == n and zips(l1cctx) == z and asked == {"AUX"}
     assert again["targets"] == first["targets"] and again["passes"] == first["passes"]
+
+
+@pytest.mark.parametrize("fail, again", [
+    (S1, ["STA"]), (f"L1C/{P1}_F017<", ["STA"]), (f"{P1}_F017_C01", ["L1", "STA"])])
+def test_a_second_run_makes_only_what_failed(l1cctx, count, monkeypatch, fail, again):
+    ctx = only(l1cctx, S1, P1)
+    with monkeypatch.context() as m:
+        m.setenv("STUB_FAIL", fail)
+        assert run_l1c(ctx)["exit_code"] == 2
+    n = len(count())
+    assert run_l1c(ctx)["exit_code"] == 0 and count()[n:] == again
 
 
 def test_a_rerun_with_another_aux_pps_remakes_deleted_l1(l1cctx, count):
@@ -393,7 +546,7 @@ def test_a_rerun_with_another_aux_pps_remakes_deleted_l1(l1cctx, count):
     l1cctx.plan["aux_candidates"]["AUX_PPS___"] = [PPS_B]
     rep = run_l1c(l1cctx)
     again = [k for k in PASS_RUN if k != "L1F"]  # framing does not depend on AUX_PPS
-    assert count()[n:] == L1A_RUN + again + L1A_RUN + again
+    assert count()[n:] == L1A_RUN * 2 + again * 2
     assert done(rep) == dict.fromkeys([S1, S2, *PASS_STACKS], "done")
     assert {t["inputs"]["AUX_PPS"] for t in rep["targets"]} == {PPS_B["id"]}
 
@@ -421,18 +574,18 @@ def test_a_new_version_restacks(l1cctx, stub_bin, count):
 
 def test_the_next_unit_downloads_while_bps_stacks(l1cctx, monkeypatch):
     started, seen = threading.Event(), []
-    real, run = l1run._download, runner.run_processor
+    real, run = l1crun._download_l1a, runner.run_processor
 
-    def spy_download(ctx, pid, choices):  # the second unit is P1
-        if pid == P1:
+    def spy_download(ctx, sid, *a):  # the second unit is S2
+        if sid == S2:
             started.set()
-        return real(ctx, pid, choices)
+        return real(ctx, sid, *a)
 
     def spy_run(exe, jo, work, log):
         if not seen:  # the first run is the first L1A stack's STA
             seen.append(started.wait(5))
         return run(exe, jo, work, log)
-    monkeypatch.setattr(l1crun, "_download_l0", spy_download)
+    monkeypatch.setattr(l1crun, "_download_l1a", spy_download)
     monkeypatch.setattr(runner, "run_processor", spy_run)
     run_l1c(l1cctx)
     assert seen == [True]
@@ -441,12 +594,12 @@ def test_the_next_unit_downloads_while_bps_stacks(l1cctx, monkeypatch):
 def test_l1c_report_lists_starts_inputs_and_no_token(l1cctx):
     rep = run_l1c(l1cctx)
     assert rep["exit_code"] == 0 and json.loads((l1cctx.out_dir / "run_report.json").read_text()) == rep
-    assert [t["id"] for t in rep["targets"]] == [S1, PASS_STACKS[0], PASS_STACKS[1], S2, *PASS_STACKS[2:]]
-    for sid, t in zip((S1, S2), (rep["targets"][0], rep["targets"][3])):
+    assert [t["id"] for t in rep["targets"]] == [S1, S2, *PASS_STACKS]
+    for sid, t in zip((S1, S2), rep["targets"]):
         assert (t["start"], t["baseline"]) == ("L1A", "01")
         assert t["inputs"] == {"SCS__1S": [p["id"] for p in l1cctx.plan["l1a"][sid]["products"]],
                                "from": "ESA's L1A", "AUX_PPS": PPS_A["id"]}
-    t = rep["targets"][1]
+    t = rep["targets"][2]
     assert t["start"] == "L0" and t["dropped_dates"] == [] and "baseline" not in t
     assert rep["starts"] == l1cctx.plan["starts"] and rep["skipped"] == [] and rep["left_out"] == []
     assert rep["aux_pps"] == {u: {"AUX_PPS": PPS_A["id"], "warnings": []} for u in (S1, S2, P1, P2)}
@@ -531,7 +684,7 @@ def test_an_l1_run_after_an_l1c_run_makes_the_frame_it_left_out(make_l1cctx, stu
     shorten_cycle2(ctx, P2)
     run_l1c(ctx)
     ctx.cfg = dataclasses.replace(ctx.cfg, desired_output="L1")
-    assert not l0plan._done(ctx.out_dir, "4.4.5", P2, ctx.plan["passes"][P2]["cycles"])
+    assert not l0plan._done(ctx.out_dir, "4.4.5", P2, ctx.plan["passes"][P2]["cycles"], {"over": ctx.cfg.aoi.wkt})
     assert done(l1run.run_l1(ctx))[f"{P2}_F019_C01"] == "done"
 
 
@@ -541,7 +694,7 @@ def test_a_frame_left_out_after_l1_is_logged(make_l1cctx, stub_bin, monkeypatch,
     monkeypatch.setattr(l1crun, "_scs_footprint",
                         lambda u: box(0, 0, 1, 1) if u["id"] == f"{P2}_F017_C02" else real(u))
     rep = run_l1c(make_l1cctx(stub_bin(), 2))
-    why = "date C02 overlaps the first date by 0.00, less than 0.7 (ESA's rule)"
+    why = "a stack needs 2 to 8 dates: 2 could be made, and no more than 1 of them overlap enough"
     assert rep["passes"][P2]["left_out"] == [{"stack": f"{P2}_F017", "reason": why}]
     assert f"Frame 017 of {P2}: left out, {why}." in caplog.text
 

@@ -1,9 +1,11 @@
 import io
 import zipfile
+import zlib
 
 import pytest
 
 from bpsrun import download
+from bpsrun.auth import AuthError, NoAnswer
 from bpsrun.download import DownloadError, cleanup_partial, done_dir, fetch, remove
 from tests.fakeserver import serve
 
@@ -181,3 +183,61 @@ def test_cleanup_partial(tmp_path):
     cleanup_partial(tmp_path)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["D", "D.complete"]
     cleanup_partial(tmp_path / "missing")
+
+
+class FailingToken(FakeToken):
+    """bearer() raises the errors in turn, then answers."""
+
+    def __init__(self, *errors):
+        super().__init__()
+        self.errors, self.calls = list(errors), 0
+
+    def bearer(self):
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
+        return SECRET
+
+
+def test_a_login_that_does_not_answer_is_tried_like_a_network_error(tmp_path):
+    data = make_zip({"x": "1"})
+    busy = NoAnswer("MAAP IAM returned HTTP 503. Try again later.")
+    with serve({("GET", "/f.zip"): lambda r: send(r, body=data)}) as base:
+        assert (fetch(prod(base, data), tmp_path / "a", FailingToken(busy, busy)) / "x").read_text() == "1"
+        with pytest.raises(DownloadError) as e:
+            fetch(prod(base, data), tmp_path / "b", FailingToken(*[busy] * 5))
+    assert str(e.value) == "P1: download failed after 5 attempts: MAAP IAM returned HTTP 503. Try again later."
+    assert not isinstance(e.value, download.Refused) and list((tmp_path / "b").iterdir()) == []
+
+
+def test_an_expired_token_fails_at_once(tmp_path):
+    token = FailingToken(AuthError("Your MAAP token is invalid or expired (HTTP 400). Get a new token."))
+    with pytest.raises(DownloadError) as e:
+        fetch(prod("http://127.0.0.1:9", b"x"), tmp_path, token)
+    assert str(e.value) == "P1: Your MAAP token is invalid or expired (HTTP 400). Get a new token."
+    assert token.calls == 1
+
+
+@pytest.mark.parametrize("error", [zlib.error, EOFError])
+def test_a_damaged_zip_is_downloaded_again(tmp_path, monkeypatch, error):
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("x", "hello world " * 50)
+    data = b.getvalue()
+    first = data
+    if error is zlib.error:
+        first = data[:31] + b"\xff" + data[32:]  # the first deflated byte: an invalid block type
+        with pytest.raises(zlib.error):
+            zipfile.ZipFile(io.BytesIO(first)).testzip()
+    else:
+        test, errors = zipfile.ZipFile.testzip, [EOFError()]
+
+        def cut(z):
+            if errors:
+                raise errors.pop()
+            return test(z)
+        monkeypatch.setattr(zipfile.ZipFile, "testzip", cut)
+    replies = [first, data]
+    with serve({("GET", "/f.zip"): lambda r: send(r, body=replies.pop(0))}) as base:
+        out = fetch(prod(base, data), tmp_path, FakeToken())
+    assert (out / "x").read_text() == "hello world " * 50 and not replies

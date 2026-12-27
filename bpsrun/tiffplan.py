@@ -1,10 +1,12 @@
-"""tiff_only: the products that cover the area, newest first, and the level they come from: ESA's products of the chosen
-output, else what BPS can make from the level below (design 2026-12-22, sections 5.2 to 5.4). Then the plan: what the
-runs read of that choice, its limits and its text."""
+"""tiff_only: the images of the area, newest on top: ESA's products of the chosen output and what BPS makes from the
+levels below where ESA lacks ground (design 2026-12-26, 4.1 and 4.2; else 2026-12-22, 5.2 to 5.4). Then the plan: what
+the runs read of that choice, its limits and its text."""
 from __future__ import annotations
 
+import logging
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from functools import partial
 from operator import itemgetter
 from pathlib import Path
 
@@ -15,14 +17,19 @@ from shapely.ops import unary_union
 
 from bpsrun import catalogue, download, l0plan, l1cplan
 from bpsrun.frames import estimate_frames, slice_footprint
-from bpsrun.l1crun import OVERLAP_MIN
+from bpsrun.l0plan import FAR_KM, NEAR_KM
+from bpsrun.l1crun import overlapping
 from bpsrun.plan import SCHEMA, PlanError, inputs_hash
 
-COVERED = 0.999  # the area counts as covered from this share
-ADDS = 0.001  # a product is used when it adds this share of the area
-GAIN = 0.01  # a second direction, or the level below, must add more than this
+log = logging.getLogger(__name__)
+
+COVERED = 0.999  # the plan says so when less than this share of the area is covered
+# what counts, as a share of the area and at most as many km2: a product must add ADDS, and the area counts as covered
+# when no more than that is missing; a second direction or the level below must add more than GAIN
+ADDS, GAIN = (0.001, 50), (0.01, 500)
+# how much older than the newest image of its ground an image may be, and where this keeps one direction
+OLD, ONE_WAY = timedelta(days=60), timedelta(days=180)
 KM = {"L1A": 3, "L1B": 3, "L1C": 6}  # what ESA's products lack inside their catalogue footprint, per side
-NEAR_KM, FAR_KM = 5, 18  # what the L0 footprints have too much on the near and the far side of the swath
 SOURCE = {"L0": ("BiomassLevel0", "RAW__0S"), "L1A": ("BiomassLevel1a", "SCS__1S"),
           "L1B": ("BiomassLevel1b", "DGM__1S"), "L1C": ("BiomassLevel1c", "STA__1S")}
 DEGREE_M = 111_700  # no degree is longer on the ground
@@ -43,6 +50,16 @@ def narrow(fp, west_km: float, east_km: float):
     return fp.intersection(translate(fp, west_km / k)).intersection(translate(fp, -east_km / k))
 
 
+def least(aoi, limit: tuple[float, float]) -> float:
+    """ADDS or GAIN of this area, in square degrees."""
+    part, km2 = limit
+    return min(part * aoi.area, km2 / (111.32**2 * math.cos(math.radians(aoi.centroid.y))))
+
+
+def covers(units: list[dict], aoi) -> bool:
+    return share(units, aoi) >= 1 - least(aoi, ADDS) / aoi.area
+
+
 def share(units: list[dict], aoi) -> float:
     """The part of the area on the units' ground."""
     return unary_union([u["ground"] for u in units]).intersection(aoi).area / aoi.area if units else 0.0
@@ -56,55 +73,80 @@ def _grouped(units: list[dict], *keys) -> list[list[dict]]:
     return sorted(out.values(), key=lambda g: g[-1]["start"], reverse=True)
 
 
-def _without_needless(units: list[dict], aoi) -> list[dict]:
+def _adds(u: dict, units: list[dict], aoi):
+    """The part of the area where these units show nothing, or only images more than OLD older than u."""
+    young = unary_union([x["ground"] for x in units if x["start"] >= u["start"] - OLD
+                         and x["ground"].intersects(u["ground"])])
+    return u["ground"].intersection(aoi).difference(young)
+
+
+def _late(chosen: list[dict], units: list[dict], aoi, limit: timedelta) -> float:
+    """The part of the area, in square degrees, where chosen shows an image more than limit older than one of units."""
+    late, seen = [], unary_union([])
+    for u in sorted(chosen, key=itemgetter("start"), reverse=True):
+        newer = unary_union([x["ground"] for x in units if x["start"] > u["start"] + limit
+                             and x["ground"].intersects(u["ground"])])
+        late.append(u["ground"].intersection(aoi).difference(seen).intersection(newer))
+        seen = seen.union(u["ground"])
+    return unary_union(late).area
+
+
+def _without_needless(units: list[dict], aoi, offer: list[dict]) -> list[dict]:
     """The units, oldest first, without those whose ground the others cover, the oldest dropped first. One stays while
-    an older date of its pass does."""
-    units, all_of_it = sorted(units, key=itemgetter("start")), share(units, aoi)
-    least = COVERED if all_of_it >= COVERED else all_of_it - ADDS
+    an older date of its pass does, or when without it more than GAIN of the area, and more than with all of them, would
+    show an image more than OLD older than one of offer."""
+    units, slack = sorted(units, key=itemgetter("start")), least(aoi, ADDS) / aoi.area
+    enough = 1 - slack if covers(units, aoi) else share(units, aoi) - slack
+    late = max(least(aoi, GAIN), _late(units, offer, aoi, OLD) + least(aoi, ADDS))
     for u in list(units):
         rest = [x for x in units if x is not u]
         older = any(x["pass"] == u["pass"] and x["date"] < u["date"] for x in rest)  # it would show in place of u
-        if rest and not older and share(rest, aoi) >= least:
+        if rest and not older and share(rest, aoi) >= enough and _late(rest, offer, aoi, OLD) <= late:
             units = rest
     return units
 
 
 def _join(units: list[dict], aoi) -> list[dict]:
-    """The newest date of each pass, newest pass first, then the older dates that fill most of what is missing."""
+    """The newest date of each pass, newest pass first, then the older dates that fill most of what is missing, then
+    those that show most ground on which the others are much older."""
     newest, older, seen, used, left = [], [], set(), [], aoi
     for date in _grouped(units, "pass", "date"):
         (older if date[0]["pass"] in seen else newest).extend(date)
         seen.add(date[0]["pass"])
     for u in newest:
-        if left.intersection(u["ground"]).area >= ADDS * aoi.area:
+        if left.intersection(u["ground"]).area >= least(aoi, ADDS):
             used.append(u)
             left = left.difference(u["ground"])
-    while older and left.area > (1 - COVERED) * aoi.area:
-        u = max(older, key=lambda u: left.intersection(u["ground"]).area)
-        if left.intersection(u["ground"]).area < ADDS * aoi.area:
-            break
+
+    def worth(u):
+        fills, renews = left.intersection(u["ground"]).area, _adds(u, used, aoi).area
+        return fills if fills >= least(aoi, ADDS) else 0, renews if renews > least(aoi, GAIN) else 0
+    while older and any(worth(u := max(older, key=worth))):
         used.append(u)
         left = left.difference(u["ground"])
         older = [x for x in older if x is not u]
-    return _without_needless(used, aoi)
+    return _without_needless(used, aoi, units)
 
 
 def choose(units: list[dict], aoi) -> list[dict]:
     """The units to use, oldest first: the newest acquisition that covers the area alone, else passes joined, of one
-    direction when it covers the area or when both together add less than GAIN."""
+    direction when it covers the area or when both together add less than GAIN. One acquisition is not used alone
+    where another image is more than OLD newer, nor one direction where one is more than ONE_WAY newer."""
     units = [u for u in units if u["ground"].intersects(aoi)]  # one beside the area is not its pass's newest date
-    for one in _grouped(units, "acquisition"):
-        if share(one, aoi) >= COVERED:
-            return _without_needless(one, aoi)
+    alone = next((g for g in _grouped(units, "acquisition") if covers(g, aoi)), None)
+    if alone and _late(alone, units, aoi, OLD) <= least(aoi, GAIN):
+        return _without_needless(alone, aoi, alone)
     ways = [_join([u for u in units if u["direction"] == d], aoi) for d in ("ascending", "descending")]
-    if full := [w for w in ways if share(w, aoi) >= COVERED]:
+    ways = [w for w in ways if _late(w, units, aoi, ONE_WAY) <= least(aoi, GAIN)]
+    if full := [w for w in ways if covers(w, aoi)]:
         return max(full, key=lambda w: w[-1]["start"])
-    best, both = max(ways, key=lambda w: share(w, aoi)), _join(units, aoi)
-    return both if share(both, aoi) >= share(best, aoi) + GAIN else best
+    best, both = max(ways, key=lambda w: share(w, aoi), default=[]), _join(units, aoi)
+    return both if not best or share(both, aoi) >= share(best, aoi) + least(aoi, GAIN) / aoi.area else best
 
 
-def _records(cfg, level: str, search, dropped: set, margin: float = 0.1) -> list[dict]:
-    """The level's products in the area's box widened by margin degrees: parse_id dicts with what the choice needs."""
+def _records(cfg, level: str, search, dropped: set, other: set, margin: float = 0.1) -> list[dict]:
+    """The level's products in the area's box widened by margin degrees: parse_id dicts with what the choice needs.
+    other gets the phases of the other products over the area."""
     (collection, ptype), (x0, y0, x1, y1) = SOURCE[level], cfg.aoi.bounds
     # MAAP refuses a box beyond these limits
     box = max(x0 - margin, -180), max(y0 - margin, -90), min(x1 + margin, 180), min(y1 + margin, 90)
@@ -119,7 +161,11 @@ def _records(cfg, level: str, search, dropped: set, margin: float = 0.1) -> list
             if r["frame"] is None:  # "F___": listed, as find_l1a does
                 dropped.add(it["id"])
                 continue
-            if r["phase"] != l0plan.PHASE_LETTER[cfg.mission_phase] or not it.get("geometry"):
+            if not it.get("geometry"):
+                continue
+            if r["phase"] != l0plan.PHASE_LETTER[cfg.mission_phase]:
+                if shape(it["geometry"]).intersects(cfg.aoi):
+                    other.add(r["phase"])
                 continue
             p = it["properties"]
             pid = l0plan.pass_id(r["swath"], r["gc"], r["mc"], r["track"])
@@ -151,8 +197,8 @@ def _one_acquisition_per_pass(stacks: list[dict]) -> list[dict]:
 
 def _stacks(records: list[dict], baseline: str, limits: tuple[int, int], km: float) -> list[dict]:
     """One stack per pass and frame, of one baseline and one BPS version: the chosen baseline if it has enough dates,
-    else the most dates. First each set loses the dates that overlap one of them by less than OVERLAP_MIN: the one that
-    most others overlap, the newest of equals."""
+    else the set with the newest date. First each set loses the dates that overlap the others too little (overlapping,
+    the newest of equals)."""
     frames, out = {}, []
     for r in sorted(records, key=itemgetter("gen")):
         sets = frames.setdefault((r["pass"], r["frame"]), {})
@@ -160,10 +206,8 @@ def _stacks(records: list[dict], baseline: str, limits: tuple[int, int], km: flo
     for sets in frames.values():
         for k, by_cycle in sets.items():
             dates = sorted(by_cycle.values(), key=itemgetter("start"), reverse=True)
-            fits = [[r for r in dates if r["full"].intersection(ref["full"]).area
-                     >= OVERLAP_MIN * min(r["full"].area, ref["full"].area)] for ref in dates]
-            sets[k] = max(fits, key=len)
-        k = max(sets, key=lambda k: (k[0] == baseline and len(sets[k]) >= limits[0], len(sets[k]), k))
+            sets[k] = overlapping(dates, itemgetter("full"))
+        k = max(sets, key=lambda k: (len(sets[k]) >= limits[0], k[0] == baseline, sets[k][0]["start"], len(sets[k]), k))
         dates = sets[k][:limits[1]][::-1]
         if len(dates) >= limits[0] and (common := intersection_all([r["full"] for r in dates])).area:
             out.append(dates[-1] | {"date": 0, "full": common, "ground": narrow(common, km, km), "dates": dates})
@@ -173,8 +217,7 @@ def _stacks(records: list[dict], baseline: str, limits: tuple[int, int], km: flo
 def _l0_ground(u: dict, l1a: list[dict]) -> dict:
     """What BPS gives from the L0 slice u. frames: number -> footprint, of the date nearest to u's, of ESA's L1A frames
     that u makes (slice n makes frames 5n - 4 to 5n) and holds at least a third of. guess: where no L1A of this flight
-    touches the slice, its footprint without its too wide sides (Biomass looks left: far is west when ascending).
-    ground: both."""
+    touches the slice, its footprint without its too wide sides (Biomass looks left: far is west when ascending)."""
     frames = {}
     for r in sorted(l1a, key=lambda r: -abs(r["cycle"] - u["date"])):
         if (r["swath"], r["mc"], r["track"], (r["frame"] + 4) // 5) == (u["swath"], u["mc"], u["track"], u["frame"]):
@@ -185,72 +228,125 @@ def _l0_ground(u: dict, l1a: list[dict]) -> dict:
             if (r["swath"], r["mc"], r["direction"]) == (u["swath"], u["mc"], u["direction"])
             and r["full"].intersects(u["full"])]
     sides = (FAR_KM, NEAR_KM) if u["direction"] == "ascending" else (NEAR_KM, FAR_KM)
-    guess = narrow(u["full"], *sides).difference(unary_union(seen))
-    known = [narrow(fp, KM["L1A"], KM["L1A"]) for fp in frames.values()]
-    return {"frames": frames, "guess": guess, "ground": unary_union([guess, *known])}
+    # the outline of the raw data reaches up to 15 km beyond the first and the last frame
+    end = 3 / (u["stop"] - u["start"]).total_seconds()
+    outline = [slice_footprint(p, end, 1 - end, "south") for p in getattr(u["full"], "geoms", [u["full"]])]
+    guess = narrow(unary_union(outline), *sides).difference(unary_union(seen))
+    return {"frames": frames, "guess": guess}
+
+
+def _l0_units(slices: list[dict], l1a: list[dict], above: list[dict], cfg, brings) -> list[dict]:
+    """What BPS can give from these L0 slices: for L1A and L1B a unit per slice, for L1C one stack per pass and L0
+    frame. skip: the frames over the area that the levels above have of the same date or stack, or that bring no ground
+    on any date of the unit."""
+    have = {(u["pass"], u["date"], u["frame"]) for u in above}
+
+    def ground(fp):
+        return narrow(fp, KM["L1A"], KM["L1A"])
+
+    def skip(dates, date):
+        over = [(f, u | {"ground": ground(fp)})
+                for u in dates for f, fp in u["frames"].items() if fp.intersects(cfg.aoi)]
+        gives = {f for f, u in over if (u["pass"], date, f) not in have and brings(u).area >= least(cfg.aoi, ADDS)}
+        return {f for f, _ in over} - gives
+
+    def give(u, skip):
+        return unary_union([u["guess"], *(ground(fp) for f, fp in u["frames"].items() if f not in skip)])
+    units = [u | _l0_ground(u, l1a) for u in slices]
+    if cfg.desired_output != "L1C":
+        return [u | {"skip": (no := skip([u], u["date"])), "ground": give(u, no)} for u in units]
+    stacks, (fewest, most) = [], cfg.date_limits
+    # the newest dates of the pass, not of each L0 frame: BPS joins the dates of all its L0 frames in one stack
+    newest = {g[0]["pass"]: sorted({u["date"] for u in g})[-most:] for g in _grouped(units, "pass")}
+    for g in _grouped([u for u in units if u["date"] in newest[u["pass"]]], "pass", "frame"):
+        no = skip(g, 0)
+        if len({u["date"] for u in g}) >= fewest and (common := intersection_all([give(u, no) for u in g])).area:
+            stacks.append(g[-1] | {"date": 0, "skip": no, "ground": common,
+                                   "dates": [e for u in g for e in u.get("dates", [])]})
+    return stacks
 
 
 def decide(cfg, search=catalogue.search) -> dict:
-    """The level to use and its units: the first level that covers the area, else the one that covers most. A level
-    below counts only when it has more than GAIN of the area that the units above (ESA's products, or stacks of enough
-    dates) cannot deliver, or when nothing above gives data over the area."""
-    aoi, out, dropped = cfg.aoi, cfg.desired_output, set()
-    best, shares, above = {"level": "L0", "units": [], "share": 0.0, "found": None}, [], []
+    """The units to use: ESA's products first, then what BPS makes from the levels below, each level only the products
+    or stacks of pass and frame that no level above has, until the choice covers the area. A level joins the pool only
+    when it has more than GAIN of the area that the levels above cannot give, or when nothing above gives data over the
+    area."""
+    aoi, out, dropped, other = cfg.aoi, cfg.desired_output, set(), set()
+    pool, above, shares, chosen, own, l1a, found, records = [], [], [], [], [], [], None, []
+
+    def brings(u):
+        """The ground of the area that the levels above cannot give, whether it joined the pool or not. The unit's own
+        pass counts with the full footprints: making it again gives no new ground. Nothing counts while the choice is
+        empty."""
+        have = [a["full"] if a["pass"] == u["pass"] else a["ground"] for a in (above if chosen else [])
+                if a["full"].intersects(u["ground"])]
+        return u["ground"].intersection(aoi).difference(unary_union(have))
 
     def gains(units):
-        # of the same pass what is above counts with its full footprint: making that pass again gives no new ground
-        new = unary_union([u["ground"].difference(unary_union([a["full"] for a in above if a["pass"] == u["pass"]]))
-                           for u in units])
-        return new.intersection(aoi).difference(unary_union([a["ground"] for a in above])).area > GAIN * aoi.area
+        return unary_union([brings(u) for u in units]).area > least(aoi, GAIN)
 
+    def add(level, units):
+        """Joins the units of this level that bring ground, and chooses again."""
+        nonlocal pool, chosen
+        units = [u for u in units if brings(u).area >= least(aoi, ADDS)]
+        if not chosen or gains(units):
+            pool = pool + [u | {"level": level} for u in units]
+            if out == "L1C":
+                _one_acquisition_per_pass(pool)
+            chosen = choose(pool, aoi)
+        shares.append((level, share(chosen, aoi)))
+
+    searching = partial(log.info, "Searching the catalogue for %s products over the area")
+    level = None
     for level in [] if cfg.force_l0 else ["L1C", "L1A"] if out == "L1C" else [out]:
-        records = _records(cfg, level, search, dropped)
-        name = f"ESA's {level}" if level == out else "stacks from ESA's L1A"
+        searching(level)
+        records = _records(cfg, level, search, dropped, other)
         units = (_stacks(records, cfg.baseline, cfg.date_limits, KM[level]) if out == "L1C"
                  else _products(records, cfg.baseline, KM[level]))
-        chosen = choose(units, aoi)
-        shares.append((name, share(chosen, aoi)))
-        if not best["units"] or (shares[-1][1] > best["share"] and gains(units)):
-            best = {"level": name, "units": chosen, "share": shares[-1][1], "all": units, "found": None}
-        if best["share"] >= COVERED:
-            return best | {"shares": shares, "dropped_ids": sorted(dropped)}
+        have = {(u["pass"], u["frame"]) for u in above}
+        units = [u for u in units if (u["pass"], u["frame"]) not in have]
+        add(f"ESA's {level}" if level == out else "stacks from ESA's L1A", units)
+        if level == out:
+            own = chosen  # what ESA's products alone show, for a run in which BPS does not make all
         above += units
-    # orbit drifts fly other orbits: their L1A says nothing about a slice, and find_passes reads no drift slice
-    l1a = [r for r in _records(cfg, "L1A", search, dropped, margin=0.5) if r["cycle"]]
-    if best["units"]:  # L0: a look at the footprints first, because find_passes asks the catalogue about 100 times
-        look = [r | _l0_ground(r, l1a)
-                for r in _records(cfg, "L0", search, set()) if r["cycle"]]
-        if not gains(look):
-            return best | {"shares": shares + [("L0", None)], "dropped_ids": sorted(dropped)}
-    found = l0plan.find_passes(aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search, tiff=True)
-    units = []
-    for pid, ps in found["passes"].items():
-        for e in ps["cycles"]:
-            fp = _whole(wkt.loads(e["footprint_wkt"]))
-            u = {"pass": pid, "swath": ps["swath"], "mc": ps["major"], "track": ps["track"], "frame": e["l0_frame"],
-                 "date": e["cycle"], "direction": e["direction"], "start": catalogue._utc(e["raw0s"]["start"]),
-                 "acquisition": e["acquisition"], "full": fp, "dates": [e]}
-            units.append(u | _l0_ground(u, l1a))
-    if out == "L1C":
-        (least, most), singles, units = cfg.date_limits, units, []
-        # the newest dates of the pass, not of each L0 frame: BPS joins the dates of all its L0 frames in one stack
-        newest = {g[0]["pass"]: sorted({u["date"] for u in g})[-most:] for g in _grouped(singles, "pass")}
-        for g in _grouped([u for u in singles if u["date"] in newest[u["pass"]]], "pass", "frame"):
-            if len(g) >= least and (ground := intersection_all([u["ground"] for u in g])).area:
-                units.append(g[-1] | {"date": 0, "ground": ground, "dates": [e for u in g for e in u["dates"]]})
-        _one_acquisition_per_pass(units)
-    chosen = choose(units, aoi)
-    # where a slice and the one flown just before or after it (117 s long, 95 s apart) guess the same ground, the
-    # footprints do not tell which of them gives the frame: both
-    chosen = sorted(chosen + [u for u in units if u not in chosen and any(
-        abs((u["start"] - c["start"]).total_seconds()) < 120
-        and u["guess"].intersection(c["guess"]).intersection(aoi).area >= ADDS * aoi.area for c in chosen)],
-        key=itemgetter("start"))
-    shares.append(("L0", share(chosen, aoi)))
-    if not best["units"] or (shares[-1][1] > best["share"] and gains(units)):
-        best = {"level": "L0", "units": chosen, "share": shares[-1][1], "all": units, "found": found, "l1a": l1a}
-    return best | {"shares": shares, "left_out": found["left_out"],
-                   "dropped_ids": sorted({*dropped, *found["dropped_ids"]})}
+        if covers(chosen, aoi):
+            break
+    else:
+        searching("L0")
+        # orbit drifts fly other orbits: their L1A says nothing about a slice, and find_passes reads no drift slice
+        l1a = [r for r in _records(cfg, "L1A", search, dropped, other, margin=0.5) if r["cycle"]]
+        # a look at the footprints first, because find_passes asks the catalogue about 100 times
+        look = [r for r in _records(cfg, "L0", search, set(), other) if r["cycle"]] if chosen else []
+        if not chosen or gains(_l0_units(look, l1a, above, cfg, brings)):
+            found = l0plan.find_passes(aoi, cfg.mission_phase, cfg.global_coverage, cfg.baseline, search=search,
+                                       tiff=True)
+            slices = [{"pass": pid, "swath": ps["swath"], "mc": ps["major"], "track": ps["track"],
+                       "frame": e["l0_frame"], "date": e["cycle"], "direction": e["direction"],
+                       "start": catalogue._utc(e["raw0s"]["start"]), "stop": catalogue._utc(e["raw0s"]["end"]),
+                       "acquisition": e["acquisition"], "full": _whole(wkt.loads(e["footprint_wkt"])), "dates": [e]}
+                      for pid, ps in found["passes"].items() for e in ps["cycles"]]
+            units = _l0_units(slices, l1a, above, cfg, brings)
+            add("L0", units)
+            # where a slice and the one flown just before or after it (117 s long, 95 s apart) guess the same ground,
+            # the footprints do not tell which of them gives the frame: both, unless ESA's products there show all of it
+            l0 = [c for c in chosen if c["level"] == "L0"]
+            esas = unary_union([c["ground"] for c in chosen if c["level"] != "L0"])
+            beside = [u | {"level": "L0"} for u in units if not any(u["dates"] is c["dates"] for c in l0) and any(
+                abs((u["start"] - c["start"]).total_seconds()) < 120 and u["guess"].intersection(c["guess"])
+                .intersection(aoi).difference(esas).area >= least(aoi, ADDS) for c in l0)]
+            chosen = sorted(chosen + beside, key=itemgetter("start"))
+            shares[-1] = ("L0", share(chosen, aoi))
+        else:
+            shares.append(("L0", None))
+    if out == "L1C" and level != "L1A":  # to tell of images that ESA has only as L1A yet
+        searching("L1A")
+        records = _records(cfg, "L1A", search, dropped, other)
+    used = {u["level"] for u in chosen}
+    return {"level": " and ".join(n for n, _ in shares if n in used) or "L0", "units": chosen,
+            "share": share(chosen, aoi), "shares": shares, "all": pool, "found": found if "L0" in used else None,
+            "own": own, "l1a": l1a, "records": records, "other": other | (found["other"] if found else set()),
+            "left_out": found["left_out"] if found else [],
+            "dropped_ids": sorted({*dropped, *(found["dropped_ids"] if found else [])})}
 
 
 def grid(aoi, out: str) -> dict:
@@ -263,9 +359,10 @@ def grid(aoi, out: str) -> dict:
             "height": math.ceil((north - south) * per_degree)}
 
 
-def _mpixels(area: dict, out: str) -> float:
-    """The million pixels of all the files on this grid."""
-    return area["width"] * area["height"] * FILES[out][1] / 1e6
+def _files(plan) -> tuple[int, float]:
+    """The number of files that this run makes and their million pixels: the third has half as many bands."""
+    area, files, third = plan["tiff"]["grid"], FILES[plan["inputs"]["desired_output"]][1], plan["inputs"]["tiff_angles"]
+    return files + third, area["width"] * area["height"] * (files + third / 2) / 1e6
 
 
 def _product(r: dict, level: str) -> dict:
@@ -279,7 +376,7 @@ def _unit(u: dict, level: str | None) -> dict:
     dates = u.get("dates", [u])
     days = [f"{l0plan._t(r.get('raw0s', r)['start']):%Y-%m-%d}" for r in dates]
     return {"pass": u["pass"], "frame": u["frame"], "direction": u["direction"], "date": days[-1], "dates": days,
-            "baseline": dates[-1]["baseline"], "version": dates[-1].get("version"),
+            "level": u["level"], "baseline": dates[-1]["baseline"], "version": dates[-1].get("version"),
             "product": _product(u, level) if level else None, "l0": [r["raw0s"]["id"] for r in dates if "raw0s" in r]}
 
 
@@ -293,7 +390,7 @@ def _from_l1a(units: list[dict]) -> tuple[dict, dict]:
                     "baseline": u["baseline"],
                     "products": [_product(r, "L1A") | {"cycle": r["cycle"], "baseline": r["baseline"]}
                                  for r in u["dates"]]}
-        starts[sid] = {"start": "L1A", "baseline": u["baseline"], "why": "ESA's L1C does not cover the area"}
+        starts[sid] = {"start": "L1A", "baseline": u["baseline"], "why": "ESA has no L1C of it"}
     return l1a, starts
 
 
@@ -310,66 +407,130 @@ def _l0_frames(e: dict) -> list:
 
 def _from_l0(d: dict, cfg) -> tuple[dict, dict]:
     """The plan's passes, those of find_passes with the chosen entries alone, and for L1C its starts. The L1 runs of an
-    entry are the frames of ESA's L1A over the area, and estimated ones where ESA has none."""
-    unit = {e["raw0s"]["id"]: u for u in d["units"] for e in u["dates"]}
-    passes, starts = {}, {}
+    entry are the frames of ESA's L1A over the area, and estimated ones where ESA has none. skip: the frames that it
+    must not make (_l0_units), for L1C those of the whole pass, with what has them."""
+    unit = {e["raw0s"]["id"]: u for u in d["units"] if u["level"] == "L0" for e in u["dates"]}
+    above = {(u["pass"], u["frame"]): u["level"] for u in d["units"] if u["level"] != "L0"}
+    stacks, passes, starts = cfg.desired_output == "L1C", {}, {}
     for pid, ps in d["found"]["passes"].items():
         entries = [e for e in ps["cycles"] if e["raw0s"]["id"] in unit]
         if not entries:
             continue
-        for e in entries:
-            u, estimated = unit[e["raw0s"]["id"]], _l0_frames(e)
-            guess = u["guess"].intersection(cfg.aoi)
-            e["est_frames"] = len(estimated)
-            e["est_runs"] = (sum(fp.intersects(cfg.aoi) for fp in u["frames"].values())
-                             + sum(fp.intersects(guess) for fp in estimated))
         l1a = [r for r in d["l1a"] if r["pass"] == pid]
         known = {f: unary_union([r["full"] for r in l1a if r["frame"] == f]) for f in sorted({r["frame"] for r in l1a})}
         over = [f for f, fp in known.items() if fp.intersects(cfg.aoi)]
+
+        def skip(units, dates):
+            """What these units must not make: also a frame that reaches the area on none of these dates, but on others,
+            because run_pass makes every frame that reaches it on any date of the pass."""
+            no = {f for u in units for f in u["skip"]}
+            for f in over:
+                held = [u["frames"][f] for u in units if f in u["frames"]]
+                # a stack has the footprints of its newest date alone: ESA's L1A tells those of the others
+                own = [r["full"] for r in l1a if r["frame"] == f and r["cycle"] in dates] or held
+                if held and not any(fp.intersects(cfg.aoi) for fp in own):
+                    no.add(f)
+            return no
+        no_stack = skip([unit[e["raw0s"]["id"]] for e in entries], {e["cycle"] for e in entries}) if stacks else set()
+        for e in entries:
+            u, estimated = unit[e["raw0s"]["id"]], _l0_frames(e)
+            no = no_stack if stacks else skip([u], {e["cycle"]})
+            guess = u["guess"].intersection(cfg.aoi)
+            e["est_frames"] = len(estimated)
+            e["est_runs"] = (sum(f in over and f not in no for f in u["frames"])
+                             + sum(fp.intersects(guess) for fp in estimated))
+            if no and not stacks:
+                e["skip"] = sorted(no)
         # run_pass judges a known frame on ESA's footprint alone. Of one beside the area that ESA has cut short on every
         # date (the next frame starts 19 s later), BPS may make more: run_pass estimates it itself
         whole = {r["frame"] for r in l1a if (r["stop"] - r["start"]).total_seconds() >= 19}
         known = {f: fp for f, fp in known.items() if f in over or f in whole}
         passes[pid] = ps | {"cycles": entries, "known": {str(f): fp.wkt for f, fp in known.items()}}
-        if cfg.desired_output == "L1C":
-            passes[pid]["skip"] = {}
-            why = "force_l0" if cfg.force_l0 else "stacks from ESA's L1A do not cover the area"
+        if stacks:
+            passes[pid]["skip"] = {str(f): above.get((pid, f)) for f in sorted(no_stack)}
+            why = "force_l0" if cfg.force_l0 else "ESA has neither an L1C nor enough L1A dates of it"
             made = {e["l0_frame"] for e in entries}  # slice n makes frames 5n - 4 to 5n
             starts |= {f"{pid}_F{f:03d}": {"start": "L0", "baseline": None, "why": why}
-                       for f in over if (f + 4) // 5 in made}
+                       for f in over if (f + 4) // 5 in made and f not in no_stack}
     return passes, starts
 
 
 def _newer(d: dict, aoi) -> dict | None:
     """The newest pass over more than GAIN of the area, if it is newer than the chosen units, and why it is not used:
     any other acquisition when one covers the area alone, else one of a direction they do not have."""
-    alone = d["share"] >= COVERED and len({u["acquisition"] for u in d["units"]}) == 1
+    alone = covers(d["units"], aoi) and len({u["acquisition"] for u in d["units"]}) == 1
     key, last = "acquisition" if alone else "direction", d["units"][-1]["start"]
     have = {u[key] for u in d["units"]}
-    u = max((u for u in d["all"] if u[key] not in have and u["start"] > last and share([u], aoi) > GAIN),
-            key=itemgetter("start"), default=None)
+    u = max((u for u in d["all"] if u[key] not in have and u["start"] > last
+             and u["ground"].intersection(aoi).area > least(aoi, GAIN)), key=itemgetter("start"), default=None)
     return u and {"pass": u["pass"], "date": f"{u['start']:%Y-%m-%d}", "direction": u["direction"],
                   "share": share([x for x in d["all"] if x["acquisition"] == u["acquisition"]], aoi),
                   "why": "covers only part of the area" if alone else "flies in the other direction"}
 
 
+def _seen(d: dict, cfg) -> list[dict]:
+    """ESA's L1A that desired_output=L1A chooses from: what shows at least ADDS of the area."""
+    return [u for u in _products(d["records"], cfg.baseline, KM["L1A"])
+            if u["ground"].intersection(cfg.aoi).area >= least(cfg.aoi, ADDS)]
+
+
+def _as_l1a(d: dict, cfg) -> list[str] | None:
+    """The first and the last date that desired_output=L1A shows, where ESA's L1A lacks at most GAIN of the area: then
+    L1A adds nothing from L0, so it needs no BPS and covers the area as well as this L1C."""
+    if cfg.desired_output != "L1C" or cfg.force_l0:
+        return None
+    units = choose(_seen(d, cfg), cfg.aoi)
+    if share(units, cfg.aoi) < 1 - least(cfg.aoi, GAIN) / cfg.aoi.area:
+        return None
+    return [f"{u['start']:%Y-%m-%d}" for u in (units[0], units[-1])]
+
+
+def _why_nothing(d: dict, cfg) -> list[str]:
+    """Why ESA's L1A gives no stack, for the message of an L1C plan without any unit."""
+    if cfg.desired_output != "L1C" or cfg.force_l0 or not (here := _seen(d, cfg)):
+        return []
+    dates, (fewest, most) = {}, cfg.date_limits
+    for r in here:
+        if r["cycle"]:
+            dates.setdefault((r["pass"], r["frame"]), set()).add(r["cycle"])
+    n = max(map(len, dates.values()), default=0)
+    why = (f"ESA's L1A gives no stack of {fewest} to {most} dates there" if n >= fewest else
+           f"ESA's L1A has at most {n} date{'s' * (n > 1)} of a frame there, and a stack needs {fewest} to {most}"
+           if n else "ESA's L1A there was taken in an orbit drift, and such dates make no stack")
+    return [why + ": try desired_output=L1A."]
+
+
+def _shown(units: list[dict], aoi) -> dict[str, float]:
+    """The part of the area that each direction shows, the newest on top."""
+    left, out = aoi, {}
+    for u in sorted(units, key=itemgetter("start"), reverse=True):
+        out[u["direction"]] = out.get(u["direction"], 0) + left.intersection(u["ground"]).area / aoi.area
+        left = left.difference(u["ground"])
+    return out
+
+
 def _esa_gb(products: list[dict], out: str) -> tuple[float, float]:
     """(GB to download, GB of disk) of these products of ESA: the disk also holds the largest one's zip."""
     gb = [l0plan._gb(p, SOURCE[out][1]) for p in products]
-    return sum(gb), sum(gb) + max(gb, default=0) + 5
+    return sum(gb), sum(gb) + max(gb, default=0)
 
 
-def _estimates(units: list[dict], passes: dict, l1a: dict, mpixels: float, out: str) -> dict:
-    """What the runs of BPS or the downloads of ESA's products take, and the files."""
+def _estimates(units: list[dict], passes: dict, l1a: dict, out: str) -> dict:
+    """What the downloads of ESA's products and the runs of BPS take; estimates() adds the files."""
+    est = {"download_gb": 0, "disk_gb": 5, "hours": [0, 0]}
     if passes or l1a:
         est = l1cplan.l1c_estimates(passes, l1a) if out == "L1C" else l0plan.l1_estimates(passes)
-    else:
-        gb, disk = _esa_gb([u["product"] for u in units], out)
-        est = {"download_gb": gb, "disk_gb": disk, "hours": [gb * 1000 / v / 3600 for v in l0plan.MBPS]}
-    # the files: 10 to 20 s per unit, 1 to 3 s per million pixels
-    return est | {"disk_gb": est["disk_gb"] + mpixels * UNPACKED_GB, "file_gb": mpixels * FILES[out][2] / 1000,
-                  "hours": [h + (a * len(units) + b * mpixels) / 3600
-                            for h, a, b in zip(est["hours"], (10, 20), (1, 3))]}
+    gb, disk = _esa_gb([u["product"] for u in units if u["product"]], out)
+    return est | {"download_gb": est["download_gb"] + gb, "disk_gb": est["disk_gb"] + disk,
+                  "hours": [h + gb * 1000 / v / 3600 for h, v in zip(est["hours"], l0plan.MBPS)]}
+
+
+def estimates(plan) -> dict:
+    """The plan's estimates and what the files take: 10 to 20 s per unit and 1 to 3 s per million pixels."""
+    est, (_, mpixels), units = plan["estimates"], _files(plan), len(plan["tiff"]["units"])
+    return est | {"disk_gb": est["disk_gb"] + mpixels * UNPACKED_GB,
+                  "file_gb": mpixels * FILES[plan["inputs"]["desired_output"]][2] / 1000,
+                  "hours": [h + (a * units + b * mpixels) / 3600 for h, a, b in zip(est["hours"], (10, 20), (1, 3))]}
 
 
 def build_tiff_plan(cfg, search=catalogue.search) -> dict:
@@ -379,30 +540,26 @@ def build_tiff_plan(cfg, search=catalogue.search) -> dict:
     if not d["units"]:
         msg = (f"No {cfg.mission_phase} data for desired_output={out} over the area of interest for global_coverage "
                f"{cfg.global_coverage} (looked at {', '.join(level for level, _ in d['shares'])}).")
-        if left_out:
-            msg += " Not usable: " + ", ".join(dict.fromkeys(
-                f"{x['pass']} C{x['cycle']:02d} ({x['reason']})" for x in left_out)) + "."
-        else:
-            msg += " Try another mission_phase or global_coverage, and check that the coordinates are lon lat."
-        raise PlanError(msg)
-    esa = d["level"] == f"ESA's {out}"
-    passes, l1a, starts, aux = {}, {}, {}, ["AUX_PPS___"] if out == "L1C" and not esa else []
-    if d["found"]:
-        passes, starts = _from_l0(d, cfg)
-        aux += ["AUX_INS___", "AUX_PP1___"]
-    elif not esa:
-        l1a, starts = _from_l1a(d["units"])
-    units, area = [_unit(u, out if esa else None) for u in d["units"]], grid(cfg.aoi, out)
+        raise PlanError(f"{msg} {l0plan.reasons(d, _why_nothing(d, cfg))}")
+    units, area = [_unit(u, out if u["level"] == f"ESA's {out}" else None) for u in d["units"]], grid(cfg.aoi, out)
+    have = {u["product"]["id"] for u in units if u["product"]}
+    spare = [u for u in (_unit(u, out) for u in d["own"]) if u["product"]["id"] not in have]
+    l1a, starts = _from_l1a([u for u in d["units"] if u["level"] == "stacks from ESA's L1A"])
+    passes, from_l0 = _from_l0(d, cfg) if d["found"] else ({}, {})
+    aux = ["AUX_PPS___"] if out == "L1C" and (l1a or passes) else []
+    aux += ["AUX_INS___", "AUX_PP1___"] if passes else []
     # find_passes warns about every pass it finds
-    used = tuple(f"{u['pass']} L0 frame {u['frame']}:" for u in units)
+    used = tuple(f"{u['pass']} L0 frame {u['frame']}:" for u in units if u["l0"])
     return {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
-            "searched_at": datetime.now(timezone.utc).isoformat(), "passes": passes, "l1a": l1a, "starts": starts,
+            "searched_at": datetime.now(timezone.utc).isoformat(), "passes": passes, "l1a": l1a,
+            "starts": starts | from_l0,
             "skipped": [], "left_out": left_out, "incomplete": [], "dropped_ids": d["dropped_ids"],
             "warnings": [w for w in warnings if w.startswith(used) or " L0 frame " not in w],
             "aux_candidates": l0plan.aux_candidates(aux, search),
-            "estimates": _estimates(units, passes, l1a, _mpixels(area, out), out),
+            "estimates": _estimates(units, passes, l1a, out),
             "tiff": {"level": d["level"], "shares": [list(x) for x in d["shares"]], "share": d["share"], "grid": area,
-                     "units": units, "newer": _newer(d, cfg.aoi)}}
+                     "units": units, "spare": spare, "shown": _shown(d["units"], cfg.aoi), "newer": _newer(d, cfg.aoi),
+                     "as_l1a": _as_l1a(d, cfg)}}
 
 
 def needs_bps(plan) -> bool:
@@ -411,14 +568,13 @@ def needs_bps(plan) -> bool:
 
 def check_tiff_limits(plan, cfg, in_dir: Path, out_dir: Path) -> None:
     out, version = cfg.desired_output, cfg.bps_version
-    if not needs_bps(plan):
-        products = [u["product"] for u in plan["tiff"]["units"]]
-        rem, need = _esa_gb([p for p in products if not download.done_dir(Path(in_dir) / "ESA", p["id"])], out)
-    elif out == "L1C":
-        rem, need = l1cplan.l1c_remaining(plan, out_dir, version)
-    else:
-        rem, need = l0plan.remaining_l1_gb(plan, out_dir, version), l0plan.remaining_disk_gb(plan, out_dir, version)
-    l0plan.refuse_over_limits(rem, need + _mpixels(plan["tiff"]["grid"], out) * UNPACKED_GB, cfg, in_dir)
+    products = [u["product"] for u in plan["tiff"]["units"] if u["product"]]
+    gb, disk = _esa_gb([p for p in products if not download.done_dir(Path(in_dir) / "ESA", p["id"])], out)
+    rem, need = 0, 5
+    if needs_bps(plan):
+        rem, need = (l1cplan.l1c_remaining(plan, out_dir, version) if out == "L1C" else
+                     (l0plan.remaining_l1_gb(plan, out_dir, version), l0plan.remaining_disk_gb(plan, out_dir, version)))
+    l0plan.refuse_over_limits(rem + gb, need + disk + _files(plan)[1] * UNPACKED_GB, cfg, in_dir)
 
 
 def _time(hours: list[float]) -> str:
@@ -429,24 +585,43 @@ def _time(hours: list[float]) -> str:
     return f"{fast} to {slow} minutes" if fast < slow else f"{slow} minute{'' if slow == 1 else 's'}"
 
 
+def _and(words) -> str:
+    """"a", "a and b" or "a, b and c"."""
+    *first, last = words
+    return f"{', '.join(first)} and {last}" if first else last
+
+
 def format_tiff_plan(plan) -> str:
-    t, est, out, v = plan["tiff"], plan["estimates"], plan["inputs"]["desired_output"], plan["inputs"]["bps_version"]
-    units, one_pass = t["units"], len({u["pass"] for u in t["units"]}) == 1
+    t, est, out, v = plan["tiff"], estimates(plan), plan["inputs"]["desired_output"], plan["inputs"]["bps_version"]
+    units, used = t["units"], {u["level"] for u in t["units"]}
     made = {"stacks from ESA's L1A": f"stacks that BPS {v} makes from ESA's L1A", "L0": f"what BPS {v} makes from L0"}
-    L = [f"GeoTIFF of the area, {out}: {t['share']:.1%} covered by {made.get(t['level'], t['level'])}"]
+    L = [f"GeoTIFF of the area, {out}: {t['share']:.1%} covered by "
+         + _and([made.get(level, level) for level, _ in t["shares"] if level in used])]
+    # the baseline of raw data says nothing about the images that are made from it
+    days, bases = sorted({u["date"] for u in units}), sorted({u["baseline"] for u in units if not u["l0"]})
+    when = f"{days[0]}" if len(days) == 1 else f"from {days[0]} to {days[-1]}"
+    L.append(("Image of " if len(units) == 1 else "Images of " if len(days) == 1 else "Images ") + when)
+    if bases:
+        L[-1] += f", baseline{'s' * (len(bases) > 1)} {_and(bases)}"
+    L[-1] += ", made with BPS " + _and(sorted({u["version"] if u["product"] else v for u in units}))
+    if {"ascending", "descending"} <= t["shown"].keys():
+        up, down = t["shown"]["ascending"], t["shown"]["descending"]
+        L.append(f"Ascending images show {up:.0%} of the area, descending ones {down:.0%}: on forested hills they can "
+                 "lie about 100 m apart")
     if len(t["shares"]) > 1:
         L.append("Looked at, in this order: " + ", ".join(
-            f"{level} adds no ground" if s is None else f"{level} {s:.1%}" for level, s in t["shares"]))
-    L.append("Pass used:" if one_pass else "Passes, the newest on top:")
+            f"{level} would add at most 1%" if s is None else f"{'with ' * bool(i)}{level} {s:.1%}"
+            for i, (level, s) in enumerate(t["shares"])))
+    L.append("Pass used:" if len({u["pass"] for u in units}) == 1 else "Passes, the newest on top:")
     for u in reversed(units):
-        what = f"{len(u['dates'])} dates since {u['dates'][0]}"
-        if u["product"]:
-            what = f"{u['product']['id']} (BPS {u['version']})"
-        elif not u["l0"]:
-            what += f", baseline {u['baseline']} (BPS {u['version']})"
-        elif out != "L1C":
-            what = u["l0"][0]
         frame = f"L0 frame {u['frame']}" if u["l0"] else f"F{u['frame']:03d}"
+        dates = f"{len(u['dates'])} dates since {u['dates'][0]}"
+        if u["product"]:
+            what = f"{u['product']['id']} (ESA, BPS {u['version']})"
+        elif not u["l0"]:
+            what = f"BPS {v} makes it from {dates} (ESA's L1A, baseline {u['baseline']})"
+        else:
+            what = f"BPS {v} makes it from " + (f"{dates} (L0)" if out == "L1C" else u["l0"][0])
         L.append(f"  {u['date']} {u['pass']} {frame}, {u['direction']}: {what}")
     if not needs_bps(plan):
         these = "this product" if len(units) == 1 else "these products"
@@ -455,9 +630,11 @@ def format_tiff_plan(plan) -> str:
     for what, n in (("L1 run", est.get("l1_runs")), ("stack", est.get("l1a_stacks", 0) + est.get("l0_stacks", 0))):
         if n:
             L.append(f"About {n} {what}{'' if n == 1 else 's'}")
+    if plan["l1a"]:  # the last line is that of the stacks
+        L[-1] += ". ESA's own stacks usually follow one to three weeks after their last date"
     if "ram_gb" in est:
         L.append(f"Memory for stacking: up to {est['ram_gb']} GB")
-    files, size = FILES[out][1], f"{t['grid']['width']} x {t['grid']['height']} pixels"
+    files, size = _files(plan)[0], f"{t['grid']['width']} x {t['grid']['height']} pixels"
     L += [("File: " if files == 1 else f"Files: {files} of ") + size + ", "
           + (f"about {est['file_gb']:.1f} GB" if est["file_gb"] >= .05 else "less than 0.1 GB"),
           f"To download: {est['download_gb']:.1f} GB", f"Disk needed: {est['disk_gb']:.1f} GB",
@@ -467,6 +644,11 @@ def format_tiff_plan(plan) -> str:
     if n := t["newer"]:
         L.append(f"Not used, because it {n['why']}: {n['pass']} of {n['date']}, {n['direction']}, over "
                  f"{int(100 * n['share'])}% of the area.")
+    if (l1a := t["as_l1a"]) and (needs_bps(plan) or l1a[-1] > days[-1]):
+        L.append("desired_output=L1A needs no BPS here and shows images "
+                 + (f"of {l1a[0]}." if l1a[0] == l1a[1] else f"from {l1a[0]} to {l1a[1]}."))
     L.append(f"Catalogue searched at {datetime.fromisoformat(plan['searched_at']):%Y-%m-%d %H:%M} UTC; "
              "refresh_plan=true searches again.")
+    if "01" in bases:
+        L.append("Warning: some images are of baseline 01, which has more faults than 02")
     return "\n".join(L + l0plan.plan_notes(plan))

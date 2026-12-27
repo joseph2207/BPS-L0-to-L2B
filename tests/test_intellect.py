@@ -1,7 +1,11 @@
+import errno
 import json
 import re
 import zipfile
 
+import pytest
+
+from bpsrun import intellect
 from bpsrun.intellect import export_outputs, export_product
 
 REPORT_ZIP = re.compile(r"BPS_report_\d{8}T\d{6}Z\.zip")
@@ -137,6 +141,20 @@ def test_export_product_zips_then_deletes(tmp_path):
     with zipfile.ZipFile(z) as zf:
         assert zf.namelist() == ["BIO_S3_SCS__1S_X/annotation/a.xml"]
         assert zf.infolist()[0].compress_type == zipfile.ZIP_STORED
+
+
+def test_a_half_deleted_product_is_not_zipped_over_its_zip(tmp_path, monkeypatch):
+    out, good = fake_run(tmp_path)
+
+    def half(folder):
+        (folder / "a.tif").unlink()
+        raise OSError(errno.EIO, "Input/output error")
+    monkeypatch.setattr(intellect.shutil, "rmtree", half)
+    with pytest.raises(OSError):
+        export_product(good, out)
+    assert export_outputs(out)[0] == 1
+    with zipfile.ZipFile(out / "products" / f"{good.name}.zip") as z:
+        assert sorted(z.namelist()) == [f"{good.name}/a.tif", f"{good.name}/sub/b.xml"]
 
 
 def test_export_outputs_counts_zips_made_during_the_run(tmp_path):

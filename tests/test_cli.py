@@ -14,10 +14,11 @@ from shapely.geometry import box
 
 from bpsrun import __main__ as cli
 from bpsrun import download, plan as plan_mod, preflight, runner, tiffrun
-from bpsrun.auth import Token
+from bpsrun.auth import AuthError, Token
 from tests.test_intellect import all_bytes, report_text
+from tests.test_l1run import FULL, told, units_raise
 from tests.test_runner import make_plan, srv  # noqa: F401  (srv is a fixture)
-from tests.test_tiffplan import esa
+from tests.test_tiffplan import esa, plan_of, raw
 from tests.test_tiffrun import Step
 
 PROPS = """aoi=POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))
@@ -95,6 +96,30 @@ def test_bad_input_exit1_fast(env, monkeypatch, capsys):
 def test_check_stops_after_preflight(env, monkeypatch):
     with_plan(env, monkeypatch, {})
     assert go(env, "check") == 0 and not env["plan_calls"]
+
+
+def test_the_area_is_named_before_the_inputs(env, capsys):
+    aoi = "POLYGON((-48.6 -3.4, -48.5 -3.4, -48.5 -3.3, -48.6 -3.3, -48.6 -3.4))"
+    assert go(env, "check", props=PROPS.replace(PROPS.splitlines()[0], f"aoi={aoi}")) == 0
+    said = capsys.readouterr().out
+    assert said.index("Area: centre 3.350 S, 48.550 W, 11.11 x 11.13 km\n") < said.index("Inputs: ")
+    assert cli._where(box(112.28, -0.15, 113.18, 0.74)) == "centre 0.295 N, 112.730 E, 100.19 x 99.07 km"
+    assert cli._where(box(-179.9, 0, 179.9, 1)) == "on both sides of the 180th meridian"
+
+
+def test_a_run_removes_the_report_of_an_earlier_run(env, monkeypatch, srv):
+    with_plan(env, monkeypatch, make_plan(srv))
+    report = env["work"] / "outDir" / "run_report.json"
+    report.parent.mkdir()
+    report.write_text("old")
+    assert go(env, "check") == 0 and go(env, "plan") == 0 and go(env, props=PROPS + "plan_only=true\n") == 0
+    assert go(env, props=PROPS.replace("4.4.5", "4.9.9")) == 1
+    assert report.read_text() == "old"
+
+    def refused(self):
+        raise AuthError("Your MAAP token is invalid or expired (HTTP 400).")
+    monkeypatch.setattr(Token, "bearer", refused)
+    assert go(env) == 1 and not report.exists()
 
 
 def test_check_logs_the_bps_fixes(env, monkeypatch, capsys):
@@ -321,7 +346,7 @@ def test_intellect_disk_full_saves_report(env, monkeypatch):
     (l1c / "x.zip").write_text("x")
     out = env["work"] / "outDir"
     seen = {}
-    others = [env["work"] / "inDir" / "L0", env["work"] / "work"]
+    others = [env["work"] / "inDir" / "L0", env["work"] / "inDir" / "L1A", env["work"] / "work"]
     for d in others:
         d.mkdir(parents=True)
         (d / "x").write_text("x")
@@ -397,7 +422,7 @@ def l1_catalogue(env, monkeypatch):
         later = served(dict(t0.LATER))
         cat = FakeCatalogue({"BiomassLevel0": l0 + [later], "BiomassAux": list(aux.values())})
         routes[("GET", "/search")] = cat.route()
-        env["served"], env["catalogue"] = served, cat
+        env["served"], env["catalogue"], env["routes"] = served, cat, routes
         monkeypatch.setenv("BPSRUN_STAC_URL", base)
 
         dem = env["work"] / "resources" / "DEM"
@@ -424,6 +449,16 @@ def test_l1_plan_only_prints_the_summary(l1_catalogue, capsys):
     assert "L1 from L0: 2 passes, 4 L0 products, about " in capsys.readouterr().out
     assert "L1 from L0: 2 passes" in (env["work"] / "outDir" / "run.log").read_text()
     assert not env["hits"] and not (env["work"] / "inDir" / "L0").exists()
+
+
+def test_l1_twice_in_one_folder_over_two_areas(l1_catalogue, monkeypatch):
+    env = l1_catalogue
+    assert l1(env) == 0
+    monkeypatch.setenv("STUB_FOOTPRINT", "6.7 -79.9 6.7 -79.4 8 -79.4 8 -79.9")
+    south = L1_PROPS.replace("-79.8 9.0, -79.5 9.0, -79.5 9.3, -79.8 9.3, -79.8 9.0",
+                             "-79.8 7.0, -79.5 7.0, -79.5 7.3, -79.8 7.3, -79.8 7.0")
+    assert south != L1_PROPS and go(env, props=south) == 0
+    assert {t["id"][-8:-4] for t in l1_report(env)["targets"]} == {"F016"}
 
 
 def test_l1_with_every_cycle_left_out_names_the_reason(l1_catalogue, monkeypatch):
@@ -458,6 +493,7 @@ def test_l1_full_run_delivers_every_product(l1_catalogue):
     out = env["work"] / "outDir" / "v4.4.5" / "L1"
     assert all(len(t["products"]) == 3 and all(Path(p).parent.parent == out for p in t["products"])
                for t in rep["targets"])
+    assert "The disk is full" not in (env["work"] / "outDir" / "run.log").read_text()
 
 
 def test_l1_run_resumes_after_an_interruption(l1_catalogue, monkeypatch, tmp_path):
@@ -473,6 +509,30 @@ def test_l1_run_resumes_after_an_interruption(l1_catalogue, monkeypatch, tmp_pat
     assert {t["status"] for t in l1_report(env)["targets"]} == {"done"}
     # the first pass is done: only the second pass's framing and L1 ran again
     assert count.read_text().split().count("L1") <= 4 and count.read_text().split().count("L1F") <= 2
+
+
+@pytest.mark.parametrize("service", [True, False])
+def test_a_full_disk_in_a_run_ends_with_the_results(l1_catalogue, monkeypatch, service):
+    env, first = l1_catalogue, "S3_G01_M05_T030"
+    if service:
+        env["INTELLECT_OUTPUTS"] = "1"
+    units_raise(monkeypatch, FULL, f"{first}_F018_C02")
+    monkeypatch.setattr(cli, "_hard_exit", lambda code: pytest.fail("the job was cut short"))
+    assert l1(env) == 2
+    out, l0 = env["work"] / "outDir", env["work"] / "inDir" / "L0"
+    assert told(l1_report(env)["targets"]) == dict.fromkeys(
+        [f"{first}_F017_C01", f"{first}_F017_C02", f"{first}_F018_C01"], "done") | {
+        f"{first}_F018_C02": "The disk is full.", "S3_G01_M05_T031": "Not tried, because the disk is full."}
+    log = (out / "run.log").read_text()
+    room = "The disk is full. Choose a smaller area, or ask the owner of the service to raise its Storage.\n"
+    again = ("The disk is full. Free space or move my-run to a bigger disk, then run the same command again; finished "
+             "work is kept.\n")
+    assert (room in log, again in log) == (service, not service)
+    if service:  # frame 17 was zipped at once, the date of frame 18 at the end
+        assert len(list((out / "products").glob("*.zip"))) == 9 and room in report_text(out)
+        assert not l0.exists() and not (env["work"] / "work").exists()
+    else:
+        assert not (out / "products").exists() and (l0 / first).is_dir()
 
 
 def test_l1_intellect_job_exports_each_product_and_the_report(l1_catalogue):
@@ -518,8 +578,10 @@ def l1c_catalogue(l1_catalogue, monkeypatch):
     from tests.catitems import aux_id, item
 
     env = l1_catalogue
-    env["catalogue"].items["BiomassLevel1a"] = [env["served"](t0.scs(frame=10, cycle=c, track=track))
-                                                for track in (40, 41) for c in (1, 2)]
+    l1a = [t0.scs(frame=10, cycle=c, track=track) for track in (40, 41) for c in (1, 2)]
+    for it in l1a:
+        it["properties"]["sat:orbit_state"] = "ascending"  # unlike the passes, which so stay
+    env["catalogue"].items["BiomassLevel1a"] = [env["served"](it) for it in l1a]
     env["catalogue"].items["BiomassAux"].append(
         env["served"](item(aux_id("AUX_PPS___", "20260101T000000", "20270101T000000"))))
     read = auxread.read_aux
@@ -637,46 +699,168 @@ def test_a_download_of_esas_products_that_was_cut_short_is_removed(tmp_path):
 
 
 def test_a_full_disk_drops_esas_products_to_save_the_report(l1_catalogue, monkeypatch):
-    env, seen = l1_catalogue, {}
+    env = l1_catalogue
     esas_dates(env, "STA__1S")
 
     def full(p, dest, token):
         dest.mkdir(parents=True)
         raise OSError(errno.ENOSPC, "No space left on device", str(dest / "x.zip.part"))
-
-    def hard(code):
-        seen["esa"] = (env["work"] / "inDir" / "ESA").exists()
-        raise SystemExit(code)
     monkeypatch.setattr(download, "fetch", full)
-    monkeypatch.setattr(cli, "_hard_exit", hard)
     env["INTELLECT_OUTPUTS"] = "1"
-    with pytest.raises(SystemExit):
-        go(env, props=L1C_TIFF)
-    assert seen == {"esa": False} and "The disk is full" in report_text(env["work"] / "outDir")
+    assert go(env, props=L1C_TIFF) == 1
+    assert not (env["work"] / "inDir" / "ESA").exists()
+    assert "The disk is full." in report_text(env["work"] / "outDir", "run_report.json")
+
+
+@pytest.mark.parametrize("extra", ["", "plan_only=true\n"])
+def test_esas_part_is_delivered_where_bps_cannot_run(env, monkeypatch, srv, capsys, extra):
+    area = box(-60.5, 5.2, -60.2, 5.4)
+    plan = plan_of([esa(geometry=area.buffer(1))], area, "L1A")
+    for u in plan["tiff"]["units"]:
+        p = srv.product(u["product"]["id"])
+        u["product"] |= {"href": p["href"], "size": p["size"]}
+    plan["passes"] = {"S1_G01_M06_T001": {}}  # nothing may read it where BPS cannot run
+    plan["tiff"]["units"].append(plan["tiff"]["units"][0] | {"product": None})
+    with_plan(env, monkeypatch, plan)
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 4.0)
+    monkeypatch.setattr(tiffrun, "step", Step())
+    code = go(env, props=L1A_TIFF.replace(L1A_TIFF.splitlines()[0], PROPS.splitlines()[0]) + extra)
+    said = capsys.readouterr().out
+    memory = "Docker has only 4.0 GB of memory; BPS needs at least 20 GB."
+    warning = f"BPS cannot run here, so only what ESA made is delivered: {memory}"
+    assert said.index("GeoTIFF of the area, L1A: ") < said.index(warning)
+    if extra:
+        assert code == 0 and not srv.hits
+        return
+    rep = l1_report(env)
+    t, failed = rep["targets"]
+    assert code == 2 and t["id"].endswith("_ESA_partial") and len(t["products"]) == 2
+    assert failed["id"] == "BPS" and failed["message"].startswith(memory)
+
+
+def test_esas_other_images_are_delivered_where_bps_cannot_run(env, monkeypatch, srv, capsys):
+    area = box(0, 0, 1, 1)  # ESA's L1A shows 97% of it, a newer L0 pass, which needs BPS, all of it
+    plan = plan_of([esa(geometry=box(-1, -1, .97 + 3 / 111.32, 2)), raw(31, mc=6)], area, "L1A")
+    (u,) = plan["tiff"]["spare"]
+    p = srv.product(u["product"]["id"])
+    u["product"] |= {"href": p["href"], "size": p["size"]}
+    with_plan(env, monkeypatch, plan)
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 4.0)
+    monkeypatch.setattr(tiffrun, "step", Step())
+    assert go(env, props=L1A_TIFF.replace(L1A_TIFF.splitlines()[0], PROPS.splitlines()[0])) == 2
+    t, failed = l1_report(env)["targets"]
+    assert t["id"].endswith("_ESA_partial") and len(t["products"]) == 2 and failed["id"] == "BPS"
+    assert srv.hits == [u["product"]["id"]] and "BPS did not make everything" not in capsys.readouterr().out
 
 
 # --- tiff_only: the whole job, with the real geotiff.py ---
 
-def test_tiff_only_from_the_catalogue_to_the_files(l1_catalogue, stub_bin, tmp_path):
-    env, made = l1_catalogue, tmp_path / "made"
-    env["INTELLECT_OUTPUTS"] = "1"
-    # both products hold the whole area, but the catalogue gives each of them one side of it, so both are used
-    old, new = items = [esa(mc=4, day=-49, geometry=box(113, 1, 113.82, 2)),
-                        esa(mc=5, day=-38, geometry=box(113.765, 1, 115, 2))]
-    subprocess.run([stub_bin() / "python", "-I", Path(__file__).with_name("tiffcheck.py"), "make", made,
-                    *(i["id"] for i in items)], check=True)
+def make_products(stub_bin, folder, *names):
+    """Small products that geotiff.py can draw, with these names (tiffcheck.py make)."""
+    subprocess.run([stub_bin() / "python", "-I", Path(__file__).with_name("tiffcheck.py"), "make", folder, *names],
+                   check=True)
+
+
+def serve_products(env, stub_bin, made, *items):
+    """These catalogue items as ESA's L1A, their downloads holding such products."""
+    make_products(stub_bin, made, *(i["id"] for i in items))
     for i in items:
         folder = made / i["id"]
         env["served"](i, {str(f.relative_to(folder)): f.read_bytes() for f in folder.rglob("*") if f.is_file()})
-    env["catalogue"].items["BiomassLevel1a"] = items
-    area = "aoi=POLYGON((113.788 1.208, 113.796 1.208, 113.796 1.22, 113.788 1.22, 113.788 1.208))\n"
-    assert go(env, props=L1A_TIFF + area) == 0
-    out, name = env["work"] / "outDir", "L1A_N0121_E11379_20261013_20261024_ESA"
+    env["catalogue"].items["BiomassLevel1a"] = list(items)
+
+
+def two_products(env, stub_bin, made):
+    """Two of ESA's L1A, older first. Both hold the whole area, but the catalogue gives each of them one side of it,
+    so both are used."""
+    old, new = esa(mc=4, day=-49, geometry=box(113, 1, 113.82, 2)), esa(mc=5, day=-38, geometry=box(113.765, 1, 115, 2))
+    serve_products(env, stub_bin, made, old, new)
+    return old, new
+
+
+# L1A_TIFF over an area inside those products
+AREA_TIFF = L1A_TIFF.replace(L1A_TIFF.splitlines()[0],
+                             "aoi=POLYGON((113.788 1.208, 113.796 1.208, 113.796 1.22, 113.788 1.22, 113.788 1.208))")
+NAME = "L1A_N0121_E11379_20261013_20261024_ESA"
+
+
+def test_tiff_only_from_the_catalogue_to_the_files(l1_catalogue, stub_bin, tmp_path):
+    env = l1_catalogue
+    env["INTELLECT_OUTPUTS"] = "1"
+    old, new = two_products(env, stub_bin, tmp_path / "made")
+    assert go(env, props=AREA_TIFF) == 0
+    out = env["work"] / "outDir"
     files = sorted((out / "products").iterdir())
-    assert [f.name for f in files] == [f"{name}_abs.tiff", f"{name}_phase.tiff"]
+    assert [f.name for f in files] == [f"{NAME}_abs.tiff", f"{NAME}_phase.tiff"]
     assert all(f.read_bytes().startswith(b"II*\0") for f in files)  # a TIFF
     tiff = json.loads(report_text(out, "run_report.json"))["tiff"]
     assert tiff["share_with_data"] == 1 and [p["id"] for p in tiff["products"]] == [new["id"], old["id"]]
+    assert sum(b"SECRET123" in b for b in all_bytes(env["work"])) == 1  # the input file
+
+
+def test_a_job_with_esas_products_and_bpss(l1_catalogue, stub_bin, tmp_path, monkeypatch):
+    from tests import test_l0plan as t0
+    from tests.test_l1run import P1, PASSES, VALID
+    env = l1_catalogue
+    env["INTELLECT_OUTPUTS"] = "1"
+    # ESA's L1A has the west of the area. The raw data, of another flight, have the rest: 18 km of their west side
+    # do not count
+    west = esa(mc=4, day=-49, geometry=box(113, 0, 113.820, 2))
+    serve_products(env, stub_bin, tmp_path / "made", west)
+    track, day1 = PASSES[P1]
+    s = t0.raw0s(1, secs=114, day1=day1, track=track, frame=4, geometry=box(113.629, -3, 114.6, 5))
+    s["properties"]["sat:orbit_state"] = "ascending"
+    valid = VALID.format(s["properties"]["start_datetime"], s["properties"]["end_datetime"])
+    env["catalogue"].items["BiomassLevel0"] = [env["served"](s, {"annotation.xml": valid}),
+                                               env["served"](t0.raw0m(1, day1=day1, track=track))]
+    real = runner.run_processor
+
+    def bps(exe, jo, work, log):
+        """The stub's images cannot be drawn: one that can takes their place."""
+        code = real(exe, jo, work, log)
+        for p in (env["work"] / "outDir").glob("v4.4.5/L1/*/BIO_*_SCS__1S_*"):
+            if not (p / "measurement").exists():
+                shutil.rmtree(p)
+                make_products(stub_bin, p.parent, p.name)
+        return code
+    monkeypatch.setattr(runner, "run_processor", bps)
+    assert go(env, props=AREA_TIFF) == 0
+    out, name = env["work"] / "outDir", "L1A_N0121_E11379_20261013_20261027_ESA_BPS4.4.5"
+    assert sorted(f.name for f in (out / "products").iterdir()) == [f"{name}_abs.tiff", f"{name}_phase.tiff"]
+    rep = json.loads(report_text(out, "run_report.json"))
+    assert rep["tiff"]["share_on_paper"] == rep["tiff"]["share_with_data"] == 1 and not rep["tiff"]["partial"]
+    assert [p["made_by"] for p in rep["tiff"]["products"]] == ["this job", "ESA"]
+    assert env["hits"].count(west["id"]) == 1 and s["id"] in env["hits"]
+
+
+def test_a_rerun_completes_a_partial_file(l1_catalogue, stub_bin, tmp_path):
+    env = l1_catalogue
+    old, new = two_products(env, stub_bin, tmp_path / "made")
+    route = ("GET", f"/{new['id']}.zip")
+    back = env["routes"].pop(route)  # HTTP 404
+    assert go(env, props=AREA_TIFF) == 2
+    folder, first = env["work"] / "outDir" / "v4.4.5" / "TIFF", "L1A_N0121_E11379_20261013_20261013_ESA_partial"
+    assert sorted(f.name for f in folder.iterdir()) == [f"{first}_abs.tiff", f"{first}_phase.tiff"]
+    assert env["hits"] == [old["id"]]
+    env["routes"][route] = back
+    assert go(env, props=AREA_TIFF) == 0
+    assert env["hits"] == [old["id"], new["id"]]
+    assert sorted(f.name for f in folder.iterdir()) == sorted(
+        f"{n}_{c}.tiff" for n in (first, NAME) for c in ("abs", "phase"))
+    assert not l1_report(env)["tiff"]["partial"]
+
+
+def test_the_third_file_from_the_catalogue_to_the_files(l1_catalogue, stub_bin, tmp_path):
+    env = l1_catalogue
+    env["INTELLECT_OUTPUTS"] = "1"
+    two_products(env, stub_bin, tmp_path / "made")
+    assert go(env, props=AREA_TIFF + "tiff_angles=true\n") == 0
+    out = env["work"] / "outDir"
+    names = [f"{NAME}_{c}.tiff" for c in ("abs", "angles", "phase")]
+    files = sorted((out / "products").iterdir())
+    assert [f.name for f in files] == names and all(f.read_bytes().startswith(b"II*\0") for f in files)
+    target, = json.loads(report_text(out, "run_report.json"))["targets"]
+    assert sorted(Path(p).name for p in target["products"]) == names
     assert sum(b"SECRET123" in b for b in all_bytes(env["work"])) == 1  # the input file
 
 

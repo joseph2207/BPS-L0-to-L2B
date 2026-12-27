@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import logging
+import math
 import os
 import shutil
 import signal
@@ -33,6 +34,16 @@ def _hard_exit(code: int):
 
 def _on_sigterm(signum, frame):
     raise KeyboardInterrupt
+
+
+def _where(aoi) -> str:
+    """The middle and the size of the area, so that swapped coordinates are seen at once."""
+    x0, y0, x1, y1 = aoi.bounds
+    if x1 - x0 > 180:
+        return "on both sides of the 180th meridian"
+    lat, lon = (y0 + y1) / 2, (x0 + x1) / 2
+    return (f"centre {abs(lat):.3f} {'S' if lat < 0 else 'N'}, {abs(lon):.3f} {'W' if lon < 0 else 'E'}, "
+            f"{(x1 - x0) * 111.32 * math.cos(math.radians(lat)):.2f} x {(y1 - y0) * 111.32:.2f} km")
 
 
 def _setup_log(out_dir: Path) -> logging.Logger:
@@ -115,6 +126,17 @@ def _export(env) -> None:
               f"and the report to outDir/report/{rep.name}.")
 
 
+def _disk_full(env, where: str = "") -> str:
+    """What to do about a full disk. The service throws the job's work folder away afterwards, so there the downloads
+    go first: that makes room for the log, the report and the export."""
+    if env.get("INTELLECT_OUTPUTS") != "1":
+        return (f"The disk is full{where}. Free space or move my-run to a bigger disk, "
+                "then run the same command again; finished work is kept.")
+    for d in (*(_in_dir(env) / n for n in ("L1C", "L1A", "L0", "ESA")), _work_root(env)):
+        shutil.rmtree(d, ignore_errors=True)
+    return f"The disk is full{where}. Choose a smaller area, or ask the owner of the service to raise its Storage."
+
+
 def _run(cmd: str, env, log_holder: list) -> int:
     work = Path(env.get("WORK_DIR", "/home/worker/workDir"))
     in_dir = _in_dir(env)
@@ -152,6 +174,8 @@ def _run(cmd: str, env, log_holder: list) -> int:
         raise InputError(f"BPS {v} is not installed correctly in this image.")
     preflight.check_writable(in_dir, out_dir)
     log = log_holder[0] = _setup_log(out_dir)
+    if cmd == "run" and not cfg.plan_only:  # an earlier run's: it would pass for this one's if this one stops early
+        (out_dir / "run_report.json").unlink(missing_ok=True)
     kind = "L1" if cfg.desired_output in ("L1A", "L1B") else cfg.desired_output
 
     def bps_needs() -> dict:
@@ -167,6 +191,7 @@ def _run(cmd: str, env, log_holder: list) -> int:
              image.get("tag"), image.get("commit"))
     if info.get("fixes"):
         log.info("BPS %s includes ESA's fixes from a later BPS release: %s", v, ", ".join(info["fixes"]))
+    log.info("Area: %s", _where(cfg.aoi))
     log.info("Inputs: %s", cfg.public_dict())
     if not cfg.tiff_only:
         log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
@@ -184,8 +209,16 @@ def _run(cmd: str, env, log_holder: list) -> int:
     plan, reused = plan_mod.load_or_build(cfg, out_dir)
     log.info("%s plan:\n%s", "Saved" if reused else "New", plan_mod.format_plan(plan))
     if cfg.tiff_only and tiffplan.needs_bps(plan):
-        resources = bps_needs()
-        log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
+        try:
+            resources = bps_needs()
+            log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
+        except preflight.PreflightError as e:
+            units = [u for u in plan["tiff"]["units"] if u["product"]] + plan["tiff"]["spare"]
+            if not units:
+                raise
+            log.warning("BPS cannot run here, so only what ESA made is delivered: %s", e)
+            tiff = plan["tiff"] | {"units": units, "spare": []}
+            plan = plan | {"passes": {}, "l1a": {}, "no_bps": str(e), "tiff": tiff}
     plan_mod.check_limits(plan, cfg, in_dir, out_dir)
     if cmd == "plan" or cfg.plan_only:
         log.info("Plan written to %s. Nothing was downloaded.", out_dir / "plan.json")
@@ -197,6 +230,8 @@ def _run(cmd: str, env, log_holder: list) -> int:
                          ram_mb=int(gb * 1024 * runner.RAM_SHARE), token=token, log=log,
                          work_root=_work_root(env), export=env.get("INTELLECT_OUTPUTS") == "1")
     rep = runner.run_all(ctx)
+    if ctx.full:
+        log.info(_disk_full(env))
     log.info("Results:\n%s", _table(rep))
     if cfg.desired_output in ("L1", "L1C") and not rep["targets"]:
         if rep["left_out"] and not any(ps["cycles"] for ps in plan["passes"].values()):
@@ -238,19 +273,12 @@ def main(argv: list[str] | None = None, env=os.environ) -> int:
         return 1
     except Exception as e:
         if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
-            where = f" (writing {e.filename})" if e.filename else ""
+            advice = _disk_full(env, f" (writing {e.filename})" if e.filename else "")
             if env.get("INTELLECT_OUTPUTS") == "1":
-                # the job's work folder is thrown away afterwards: drop the downloads to make room
-                # for the log line and the export, which _hard_exit would otherwise skip
-                for d in (*(_in_dir(env) / n for n in ("L1C", "L1A", "L0", "ESA")), _work_root(env)):
-                    shutil.rmtree(d, ignore_errors=True)
-                _say(holder, env, f"The disk is full{where}. Choose a smaller area, "
-                     "or ask the owner of the service to raise its Storage.")
-                _export(env)
+                _say(holder, env, advice)
+                _export(env)  # _hard_exit would skip it
             else:
-                # printed, not logged: run.log may be on the full disk; _hard_exit skips the prefetch thread
-                print(f"The disk is full{where}. Free space or move my-run to a bigger disk, "
-                      "then run the same command again; finished work is kept.")
+                print(advice)  # not logged: run.log may be on the full disk; _hard_exit skips the prefetch thread
             _hard_exit(1)
         if holder[0]:
             holder[0].exception("Unexpected error")

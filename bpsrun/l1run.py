@@ -1,15 +1,17 @@
 """L1 from L0. At the start of a run: choose the AUX_INS and AUX_PP1 file of each RAW_0S with the chosen
 BPS version's own readers, and check the resource folders that AUX_PP1 asks for. Then pass by pass: download,
 framing, frame choice, L1 per frame and date, real footprints, export, cleanup (spec 6.4). Every finished step
-leaves a marker that records its inputs, the BPS version and its tag, so a rerun skips it."""
+leaves a marker that records its inputs, the BPS version and its tag, so a rerun skips it. What fails stays in its
+pass, frame or date: run_units and guarded, for l1crun.py too (design 2026-12-26, section 4.4)."""
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import shutil
 import time
 import xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 from shapely import wkt
@@ -24,6 +26,9 @@ L1_TYPES = ("SCS__1S", "SCS__1M", "DGM__1S")
 WGS84 = "Height model set to 'WGS84'"  # BPS's warning when it falls back from the DEM to the ellipsoid
 L0_REFUSED = ("MAAP refused the download of {pid} ({why}). This MAAP account cannot download Biomass L0 products: "
               "ask ESA MAAP support for L0 access.")
+NOT_TRIED = {"stack": "Not tried, because BPS made nothing of the first two stacks from ESA's L1A.",
+             "pass": "Not tried, because BPS made nothing of the first two passes.",
+             "disk": "Not tried, because the disk is full."}
 
 
 def _raws(plan: dict) -> dict[str, dict]:
@@ -135,9 +140,11 @@ def _aux_ids(entries: list[dict], choices: dict) -> list[str]:
 def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
     """The pass marker and what it must hold to count (l0plan._done reads its inputs, version, tag and area)."""
     ps = ctx.plan["passes"][pid]
-    skip = {"skip": sorted(ps["skip"])} if ps.get("skip") else {}  # none: delivery 1's marker
-    # tiff_only makes the frames of this area only, with date limits of its own; without it: the markers of before
-    area = {"area": ctx.cfg.aoi.wkt} if ctx.cfg.tiff_only else {}
+    # the frames left out: those of the pass, then those of each date; none: delivery 1's marker
+    skip = [*sorted(ps.get("skip", {})), *([e["cycle"], *e["skip"]] for e in ps["cycles"] if e.get("skip"))]
+    skip = {"skip": skip} if skip else {}
+    # tiff_only has date limits of its own, so its markers count for no other run, nor theirs for it
+    area = {"area" if ctx.cfg.tiff_only else "over": ctx.cfg.aoi.wkt}
     return (ver_dir(ctx) / "L1" / f".pass_{pid}.complete",
             _stamp(ctx, sorted(l0plan._l0_products(ps.get("all_cycles", ps["cycles"]))),
                    aux=_aux_ids(ps["cycles"], choices), **skip, **area))
@@ -160,14 +167,51 @@ def _failed(uid: str, message: str) -> dict:
     return {"id": uid, "kind": "L1", "status": "failed", "products": [], "message": message}
 
 
+def _framing_failed(pid: str, e: dict, message: str = "") -> dict:
+    return _failed(f"{pid}_L0F{e['l0_frame']:03d}_C{e['cycle']:02d}", message)
+
+
+def unexpected(ctx: Context, what: str, e: Exception) -> str:
+    """The reason that an error gives. Its traceback goes to the log, and a full disk is noted in ctx.full."""
+    why = f"{type(e).__name__}: {e}"
+    if isinstance(e, OSError) and e.errno in (errno.ENOSPC, errno.EDQUOT):
+        ctx.full, why = True, "The disk is full."
+    ctx.log.error("%s: %s", what, why, exc_info=e)
+    return why
+
+
+def guarded(ctx: Context, failed: dict, step, *args):
+    """step(*args), or the result failed with the reason when an error stops the step or the disk is full already."""
+    if ctx.full:
+        return failed | {"message": NOT_TRIED["disk"]}
+    try:
+        r = step(*args)
+    except Exception as e:
+        return failed | {"message": unexpected(ctx, failed["id"], e)}
+    if r and "No space left on device" in r["message"]:  # in BPS's own words
+        ctx.full = True
+    return r
+
+
+def export(ctx: Context, products: list[str]) -> None:
+    """On the service, zips the products one by one and deletes their folders. With a full disk these stay for the
+    export at the end of the job, which has more room."""
+    for prod in map(Path, products):
+        if ctx.export and not ctx.full and prod.is_dir():  # an earlier run may have zipped it
+            try:
+                intellect.export_product(prod, ctx.out_dir)
+            except OSError as e:
+                unexpected(ctx, prod.name, e)
+                return
+
+
 def _download_failed(pid: str, message: str) -> dict:
     return {"results": [_failed(pid, message)],
             "info": {"frames_found": 0, "frames_processed": 0, "dropped": [], "framing": []}}
 
 
 def _download(ctx: Context, pid: str, choices: dict) -> str | None:
-    """Fetch a pass's RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC; None when ready, else why it failed.
-    MAAP refusing an L0 product stops the run: the account cannot download L0."""
+    """Fetch a pass's RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC; None when ready, else why it failed."""
     if _pass_done(ctx, pid, choices):
         return None
     entries, dest = ctx.plan["passes"][pid]["cycles"], ctx.in_dir / "L0" / pid
@@ -181,7 +225,9 @@ def _download(ctx: Context, pid: str, choices: dict) -> str | None:
                 try:
                     download.fetch(p, dest, ctx.token)
                 except download.Refused as x:
-                    raise RunError(L0_REFUSED.format(pid=p["id"], why=str(x).removeprefix(f"{p['id']}: "))) from None
+                    why = L0_REFUSED.format(pid=p["id"], why=str(x).removeprefix(f"{p['id']}: "))
+                    ctx.log.error("Pass %s: %s", pid, why)
+                    return why
             for p in (e["orb"], e["att"], *e["tec"]):
                 download.fetch(p, dest, ctx.token)
     except download.DownloadError as x:
@@ -198,8 +244,9 @@ def _values(ctx: Context, sw: str, l0: Path, e: dict, out: Path) -> dict:
             "PATH_AUX_ORB": str(l0 / e["orb"]["id"])}
 
 
-def _framing(ctx: Context, sw: str, l0: Path, e: dict) -> str | None:
-    """BPS framing of one RAW_0S into ver_dir/framing/<id>; None when its frame files are there, else why not."""
+def _framing(ctx: Context, pid: str, sw: str, l0: Path, e: dict) -> dict | None:
+    """BPS framing of one RAW_0S into ver_dir/framing/<id>; None when its frame files are there, else a failed
+    result."""
     rid = e["raw0s"]["id"]
     out = ver_dir(ctx) / "framing" / rid
     want = _stamp(ctx, sorted([rid, e["raw0m"]["id"], e["orb"]["id"]]))
@@ -208,10 +255,10 @@ def _framing(ctx: Context, sw: str, l0: Path, e: dict) -> str | None:
     try:
         start, stop = frames.read_valid_time(l0 / rid)  # ESA's JOBuilder frames the RAW_0S validity
     except (ET.ParseError, ValueError) as x:
-        return f"Could not read the validity time of {rid}: {x}"
+        return _framing_failed(pid, e, f"Could not read the validity time of {rid}: {x}")
     _fresh(out)
     if (err := _run(ctx, "L1F", f"L1F_{rid}", _values(ctx, sw, l0, e, out) | {"START_TIME": start, "STOP_TIME": stop})):
-        return err
+        return _framing_failed(pid, e, err)
     _write(out / ".complete", want)
     return None
 
@@ -244,26 +291,30 @@ def _unit(ctx: Context, pid: str, sw: str, l0: Path, r: dict, choices: dict) -> 
         **{f"TYPE_{t}": f"{sw}_{t}" for t in L1_TYPES}}
     _fresh(out)
     log = ver_dir(ctx) / "logs" / f"L1_{uid}.log"
-    if (err := _run(ctx, "L1", f"L1_{uid}", v)):
-        u.update(status="failed", message=err)
-    elif not next(out.glob(f"BIO_{sw}_SCS__1S_*"), None):
-        u.update(status="failed", message=f"BPS finished without {sw}_SCS__1S.")
-    elif WGS84 in log.read_text(errors="replace"):
-        u.update(status="failed",
-                 message=f"BPS processed this frame on the WGS84 ellipsoid instead of the DEM; see {log}.")
-    else:
-        u["products"] = sorted(str(p) for t in L1_TYPES for p in out.glob(f"BIO_{sw}_{t}_*"))
-        _write(out / ".complete", want | {"products": u["products"]})
+    try:
+        if (err := _run(ctx, "L1", f"L1_{uid}", v)):
+            u.update(status="failed", message=err)
+        elif not next(out.glob(f"BIO_{sw}_SCS__1S_*"), None):
+            u.update(status="failed", message=f"BPS finished without {sw}_SCS__1S.")
+        elif WGS84 in log.read_text(errors="replace"):
+            u.update(status="failed",
+                     message=f"BPS processed this frame on the WGS84 ellipsoid instead of the DEM; see {log}.")
+        else:
+            u["products"] = sorted(str(p) for t in L1_TYPES for p in out.glob(f"BIO_{sw}_{t}_*"))
+            _write(out / ".complete", want | {"products": u["products"]})
+    finally:
+        if not (out / ".complete").exists():  # what BPS half wrote takes room, and a rerun makes it anew
+            shutil.rmtree(out, ignore_errors=True)
     ctx.log.info("L1 %s: %s %s", uid, u["status"], u["message"])
     return u
 
 
 def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
-    """One pass: download, framing of every RAW_0S, frame choice (frames in the plan's "skip" are left to ESA's L1A,
-    those in "known" are judged on ESA's footprint), L1 per frame and date, real footprints, export of each frame's
-    products when L1 is the output, then its L0 is deleted and its marker written, unless a result failed
-    (a rerun retries those).
-    on_l1() is called after each L1 run while nothing in the pass has failed."""
+    """One pass: download, framing of every RAW_0S, frame choice (frames in the plan's "skip" of the pass or of a date
+    are left to ESA's L1A, those in "known" are judged on ESA's footprint), L1 per frame and date, real footprints,
+    export of each frame's products when L1 is the output, then its L0 is deleted and its marker written, unless a
+    result failed (a rerun retries those).
+    on_l1() is called after each L1 run that made its products."""
     path, want = _pass_key(ctx, pid, choices)
     if (m := _pass_done(ctx, pid, choices)):
         return {"results": m["results"], "info": m["info"]}
@@ -272,17 +323,19 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
     ps, vd, aoi = ctx.plan["passes"][pid], ver_dir(ctx), ctx.cfg.aoi
     sw, l0 = ps["swath"], ctx.in_dir / "L0" / pid
     results, records, notes, dropped = [], [], [], []
+    had = {m.parent.name for m in (vd / "L1").glob(f"{pid}_F*/.complete")}  # finished by a run over another area
     for e in ps["cycles"]:
         rid = e["raw0s"]["id"]
-        if (err := _framing(ctx, sw, l0, e)):
-            results.append(_failed(f"{pid}_L0F{e['l0_frame']:03d}_C{e['cycle']:02d}", err))
-            ctx.log.info("Framing %s: failed %s", rid, err)
+        if (bad := guarded(ctx, _framing_failed(pid, e), _framing, ctx, pid, sw, l0, e)):
+            results.append(bad)
+            ctx.log.info("Framing %s: failed %s", rid, bad["message"])
             continue
         recs = [r for f in sorted((vd / "framing" / rid).glob("*.EOF")) if (r := frames.read_eof(f))]
         if not recs:
             notes.append({"raw0s": rid, "note": "framing found no frame in this L0 product"})
             ctx.log.info("Framing %s: framing found no frame in this L0 product", rid)
-        records += [r | {"swath": sw, "cycle": e["cycle"], "entry": e} for r in recs]
+        records += [r | {"swath": sw, "cycle": e["cycle"], "entry": e} for r in recs
+                    if r["frame"] not in e.get("skip", [])]
 
     by_frame: dict[int, list[dict]] = {}
     for (_, fr, _), r in sorted(frames.one_record_per_frame(records).items()):
@@ -297,7 +350,8 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
     for fr, rs in by_frame.items():
         if str(fr) in skip:
             covered.append(fr)
-            ctx.log.info("%s frame %03d: covered by ESA's L1A stack %s", pid, fr, skip[str(fr)])
+            by = "ESA's L1A" if skip[str(fr)] in ctx.plan.get("l1a", ()) else skip[str(fr)]  # plain L1C names the stack
+            ctx.log.info("%s frame %03d: not needed%s", pid, fr, f", covered by {by}" if by else "")
         elif fr in known:
             if known[fr].intersects(aoi):
                 kept.append(fr)
@@ -319,12 +373,10 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
                 for u in units if u["status"] == "done"]
         return bool(real) and all(fp is not None and not fp.intersects(aoi) for fp in real)
 
-    statuses = [u["status"] for u in results]  # framing failures so far
-
     def unit(r):
-        u = _unit(ctx, pid, sw, l0, r, choices)
-        statuses.append(u["status"])
-        if on_l1 and "failed" not in statuses:
+        failed = _failed(f"{pid}_F{r['frame']:03d}_C{r['cycle']:02d}", "") | {"inputs": {"frame": {"id": r["frame"]}}}
+        u = guarded(ctx, failed, _unit, ctx, pid, sw, l0, r, choices)
+        if on_l1 and u["status"] == "done":
             on_l1()
         return u
 
@@ -351,16 +403,14 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
         if why:
             if not ctx.cfg.tiff_only:  # with it, the files of another area over this outDir may be drawn from them
                 for u in units:
-                    shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
+                    if u["id"] not in had:
+                        shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
             dropped.append({"frame": fr, "why": why})
             ctx.log.info("%s frame %03d: dropped, %s", pid, fr, why)
         else:
             results += units
-            # for L1C the stack step needs the products as folders
-            if ctx.export and ctx.cfg.desired_output == "L1":  # as soon as they are final: a later error keeps them
-                for prod in [Path(p) for u in units if u["status"] == "done" for p in u["products"]]:
-                    if prod.is_dir():  # an earlier run of this pass may have exported it
-                        intellect.export_product(prod, ctx.out_dir)
+            if ctx.cfg.desired_output == "L1":  # for L1C the stack step needs the products as folders
+                export(ctx, [p for u in units for p in u["products"]])
     info = {"frames_found": len(by_frame), "frames_processed": len(kept) - len(left_out), "dropped": dropped,
             "framing": notes}
     if left_out:
@@ -369,13 +419,75 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
         info["covered"] = covered
     if not any(u["status"] == "failed" for u in results):
         shutil.rmtree(l0, ignore_errors=True)
-        _write(path, want | {"results": results, "info": info})
+        # guarded: a disk that is full by now must not take the results of the whole pass with it
+        guarded(ctx, _failed(pid, ""), _write, path, want | {"results": results, "info": info})
     return {"results": results, "info": info}
 
 
+def run_units(ctx: Context, order: list[str], fetch, make, stacks=()) -> dict[str, dict]:
+    """What make gives for each unit: a pass or, in stacks, a stack from ESA's L1A.
+    fetch(unit) downloads it, one unit ahead, and returns None or why it failed: then it is tried once more after the
+    others. make(unit, err, prefetch_next) runs BPS. With err, the reason not to, it gives the pass or stack if an
+    earlier run finished it, else failed results. BPS is given up for every unit on a full disk or after two stacks of
+    which it made nothing, and for every other pass after two such passes."""
+    todo, out, made = list(order), {}, {"stack": [], "pass": []}
+    # ponytail: today's non-daemon prefetch worker (runner.run_all); each unit downloads into its own folder, so the
+    # prefetch never touches what the current unit deletes
+    ex, futs = ThreadPoolExecutor(max_workers=1), {}
+
+    def prefetch(i: int) -> None:  # starts the download of todo[i], once
+        if i < len(todo) and i not in futs and not ctx.full:
+            futs[i] = ex.submit(fetch, todo[i])
+
+    def gave_up(kind: str) -> str | None:
+        if ctx.full:
+            return NOT_TRIED["disk"]
+        return next((NOT_TRIED[k] for k in ("stack", kind) if made[k] == [False, False]), None)
+    try:
+        for i, uid in enumerate(todo):  # which grows
+            kind = "stack" if uid in stacks else "pass"
+            if (why := gave_up(kind)):
+                if i in futs:  # its download may still run
+                    wait([futs[i]])
+                out[uid] = make(uid, why, None)
+            else:
+                prefetch(i)
+                try:
+                    err = futs[i].result()
+                except Exception as e:
+                    err = unexpected(ctx, uid, e)
+                if err and i < len(order):
+                    todo.append(uid)
+                    continue
+                if any(made["stack"] + made["pass"]):  # else make decides when: BPS may not work here at all
+                    prefetch(i + 1)
+                try:
+                    out[uid] = make(uid, err, lambda: prefetch(i + 1))
+                except Exception as e:
+                    out[uid] = make(uid, unexpected(ctx, uid, e), None)
+                if not err:
+                    states = [t["status"] for t in out[uid]["results"]]
+                    made[kind].append("done" in states or "failed" not in states)
+            if ctx.export and any(t["status"] == "failed" for t in out[uid]["results"]):  # the service has no rerun
+                shutil.rmtree(ctx.in_dir / ("L1A" if kind == "stack" else "L0") / uid, ignore_errors=True)
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    return {uid: out[uid] for uid in order}
+
+
+def write_report(ctx: Context, rep: dict) -> None:
+    """run_report.json, whole or not at all. With tiff_only an error here must not cost what BPS made: run_tiff writes
+    its own report next."""
+    try:
+        _write(ctx.out_dir / "run_report.json", rep)
+    except Exception as e:
+        if not ctx.cfg.tiff_only:
+            raise
+        unexpected(ctx, "run_report.json", e)
+
+
 def run_l1(ctx: Context) -> dict:
-    """The AUX choice and resource checks, then the first pass as a gate, then the others while the next pass
-    downloads; writes and returns the report."""
+    """The AUX choice and resource checks, then the passes (run_units); writes and returns the report."""
     cfg, plan = ctx.cfg, ctx.plan
     manifest = versions.load_manifest()
     start, secs, t = _now(), {}, time.monotonic()
@@ -390,33 +502,12 @@ def run_l1(ctx: Context) -> dict:
     secs["aux"], t = round(time.monotonic() - t, 1), time.monotonic()
 
     order = sorted(pid for pid, ps in plan["passes"].items() if ps["cycles"])  # a pass may have lost every cycle
-    res = {}
-    if order:
-        first, rest = order[0], order[1:]
-        if (err := _download(ctx, first, choices)):  # first-pass gate
-            raise RunError(f"Could not download the first pass {first}, so the run stops. {err}")
-        # ponytail: today's non-daemon prefetch worker (runner.run_all); each pass downloads into its own folder,
-        # so the prefetch never touches the L0 that the current pass deletes. A first pass that fails after its
-        # first L1 run makes the job wait for that download before it ends.
-        ex, futs = ThreadPoolExecutor(max_workers=1), {}
 
-        def prefetch(i: int) -> None:  # starts the download of rest[i], once
-            if i < len(rest) and i not in futs:
-                futs[i] = ex.submit(_download, ctx, rest[i], choices)
-        try:
-            # the gate still stops the run on any failure, but the next pass downloads once BPS has made an L1
-            # product of the first pass with nothing failed so far
-            res[first] = run_pass(ctx, first, choices, on_l1=lambda: prefetch(0))
-            if (bad := [u for u in res[first]["results"] if u["status"] == "failed"]):
-                raise RunError(f"BPS {cfg.bps_version} could not process the first pass {first}, so the run stops. "
-                               f"{bad[0]['message']}")
-            for i, pid in enumerate(rest):
-                prefetch(i)
-                err = futs[i].result()
-                prefetch(i + 1)
-                res[pid] = _download_failed(pid, err) if err else run_pass(ctx, pid, choices)
-        finally:
-            ex.shutdown(wait=False, cancel_futures=True)
+    def make(pid: str, err: str | None, prefetch_next) -> dict:
+        if err and not _pass_done(ctx, pid, choices):
+            return _download_failed(pid, err)
+        return run_pass(ctx, pid, choices, on_l1=prefetch_next)
+    res = run_units(ctx, order, lambda pid: _download(ctx, pid, choices), make)
     secs["passes"] = round(time.monotonic() - t, 1)
 
     entries = [e for ps in plan["passes"].values() for e in ps["cycles"]]
@@ -431,5 +522,5 @@ def run_l1(ctx: Context) -> dict:
            "targets": [u for p in res.values() for u in p["results"]],
            "timings": {"start": start, "end": _now(), "seconds": secs}}
     rep["exit_code"] = exit_code(rep)
-    (ctx.out_dir / "run_report.json").write_text(json.dumps(rep, indent=2))
+    write_report(ctx, rep)
     return rep

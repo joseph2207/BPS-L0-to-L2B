@@ -53,6 +53,7 @@ class Context:
     log: logging.Logger
     work_root: Path = Path("/tmp/bpswork")
     export: bool = False  # zip each final L1 product into outDir/products (Intellect)
+    full: bool = False  # the disk is full: BPS does not start again
 
 
 def ver_dir(ctx: Context) -> Path:

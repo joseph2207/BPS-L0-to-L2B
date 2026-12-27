@@ -2,9 +2,12 @@
 import shutil
 import time
 import zipfile
+import zlib
 from pathlib import Path
 
 import requests
+
+from bpsrun.auth import AuthError, NoAnswer
 
 BACKOFF = 2
 ATTEMPTS = 5
@@ -53,8 +56,13 @@ def _attempt(p, dest, token, part, tmp):
     """One download+check+extract. Raises _Retry on a check failure, DownloadError on a 401 repeat handled by caller."""
     pid = p["id"]
     try:
-        r = requests.get(p["href"], headers={"Authorization": f"Bearer {token.bearer()}"},
-                         stream=True, timeout=(30, 300))
+        bearer = token.bearer()
+    except NoAnswer as e:
+        raise _Retry(str(e)) from None
+    except AuthError as e:
+        raise DownloadError(f"{pid}: {e}") from None
+    try:
+        r = requests.get(p["href"], headers={"Authorization": f"Bearer {bearer}"}, stream=True, timeout=(30, 300))
     except requests.RequestException as e:
         raise _Retry(f"network error ({type(e).__name__})") from None
     with r:
@@ -81,7 +89,7 @@ def _attempt(p, dest, token, part, tmp):
                 raise _Retry("corrupt zip")
             _rm(tmp)
             z.extractall(tmp)  # py3.12 strips '..' and absolute paths; tmp keeps it contained anyway
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, zlib.error, EOFError):
         raise _Retry("not a valid zip") from None
     kids = list(tmp.iterdir())
     src = kids[0] if len(kids) == 1 and kids[0].is_dir() else tmp

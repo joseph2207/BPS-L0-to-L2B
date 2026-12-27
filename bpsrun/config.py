@@ -29,6 +29,7 @@ class Config:
     refresh_plan: bool = False
     force_l0: bool = False
     tiff_only: bool = False
+    tiff_angles: bool = False
 
     @property
     def date_limits(self) -> tuple[int, int]:
@@ -74,8 +75,12 @@ def _parse_lines(path: Path) -> tuple[dict[str, str], dict[str, tuple[int, str]]
         if not sep:  # never echo the line: it may be the token
             raise InputError(f"Line {n} of the input file has no '='. "
                              "Write each setting as key=value.")
-        k = key.strip().lower()
-        out[k] = _unquote(val.strip())
+        k, val = key.strip().lower(), _unquote(val.strip())
+        if not val:  # as if it were not there
+            continue
+        if out.get(k, val) != val and k in {f.name for f in fields(Config)}:  # never echo an unknown key
+            raise InputError(f"{k} is set twice, on lines {at[k][0]} and {n} of the input file. Keep one of them.")
+        out[k] = val
         at[k] = (n, key.strip())
     return out, at
 
@@ -124,6 +129,9 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
             raise InputError(f"Missing required key '{k}' in the input file.")
 
     tiff_only = _bool("tiff_only", raw.get("tiff_only", "false"))
+    tiff_angles = _bool("tiff_angles", raw.get("tiff_angles", "false"))
+    if tiff_angles and not tiff_only:
+        raise InputError("tiff_angles needs tiff_only=true.")
     aoi, w = _aoi(raw["aoi"], tiff_only)
     warns += w
 
@@ -186,6 +194,7 @@ def load_config(path: Path, installed: list[str]) -> tuple[Config, list[str]]:
         refresh_plan=_bool("refresh_plan", raw.get("refresh_plan", "false")),
         force_l0=force_l0,
         tiff_only=tiff_only,
+        tiff_angles=tiff_angles,
     )
     return cfg, warns
 
@@ -219,6 +228,8 @@ refresh_plan=false
 force_l0=false
 # GeoTIFF files with exactly the area's borders, ready for QGIS, in place of the BPS products (true/false; L1A, L1B and L1C only)
 tiff_only=false
+# A third GeoTIFF file on the same pixels: BPS's incidence angle and its gamma nought table (true/false; with tiff_only=true)
+tiff_angles=false
 """
 
 

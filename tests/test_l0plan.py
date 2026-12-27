@@ -246,6 +246,7 @@ def test_a_later_l0_must_be_a_full_period_after_the_newest_start():
 
 # --- the L1 plan (Task 9)
 import json  # noqa: E402
+import math  # noqa: E402
 
 import pytest  # noqa: E402
 
@@ -311,15 +312,20 @@ def test_plan_only_starts_with_the_summary():
     assert PID in text
 
 
+NO_L0 = "No TOMOGRAPHIC L0 found for global_coverage 1 over the area of interest."
+FALLBACK = "Try another mission_phase or global_coverage, and check that the coordinates are lon lat."
+
+
 def test_no_l0_gives_a_plain_message():
     with pytest.raises(PlanError) as e:
         l1_plan([])
-    assert str(e.value) == "No TOMOGRAPHIC L0 found for global_coverage 1 over the area of interest."
+    assert str(e.value) == f"{NO_L0} {FALLBACK}"
 
 
 def test_only_incomplete_groups_are_named():
-    with pytest.raises(PlanError, match=r"\(major cycles still being acquired: S3_G01_M05_T030\)$"):
+    with pytest.raises(PlanError) as e:
         l1_plan(complete(1, 2), later=False)
+    assert str(e.value) == f"{NO_L0} (major cycles still being acquired: S3_G01_M05_T030) {FALLBACK}"
 
 
 def test_a_type_without_aux_candidates_is_an_error():
@@ -330,7 +336,8 @@ def test_a_type_without_aux_candidates_is_an_error():
 def done_marker(p, out, version="4.5.0", **over):
     ids = sorted(x["id"] for e in p["passes"][PID]["cycles"] for k in ("raw0s", "raw0m", "orb", "att") for x in [e[k]])
     ids += sorted(t["id"] for e in p["passes"][PID]["cycles"] for t in e["tec"])
-    m = {"inputs": sorted(set(ids)), "aux": {}, "version": version, "tag": tag_for(version), "results": [], "info": {}}
+    m = {"inputs": sorted(set(ids)), "aux": {}, "version": version, "tag": tag_for(version), "results": [], "info": {},
+         "over": p["inputs"]["aoi"]}
     d = out / f"v{version}" / "L1"
     d.mkdir(parents=True)
     (d / f".pass_{PID}.complete").write_text(json.dumps(m | over))
@@ -357,13 +364,22 @@ def test_a_marker_of_another_tag_or_inputs_counts_as_not_done(tmp_path):
 def test_a_pass_marker_counts_only_for_its_own_area(tmp_path):
     p = l1_plan()
     done_marker(p, tmp_path / "plain")  # of a run without tiff_only
-    done_marker(p, tmp_path / "own", area=p["inputs"]["aoi"])
+    done_marker(p, tmp_path / "own", over=None, area=p["inputs"]["aoi"])
     done_marker(p, tmp_path / "other", area=FAR.wkt)
 
     def finished(plan):
         return [d for d in ("plain", "own", "other") if remaining_l1_gb(plan, tmp_path / d, "4.5.0") == 0
                 and l0plan.remaining_disk_gb(plan, tmp_path / d, "4.5.0") == 5]
     assert finished(p) == ["plain"] and finished(p | {"tiff": {}}) == ["own"]
+
+
+def test_a_plain_pass_marker_of_another_area_counts_as_still_to_do(tmp_path):
+    p = l1_plan()
+    full = remaining_l1_gb(p, tmp_path / "none", "4.5.0")
+    for name, over in (("other", FAR.wkt), ("old", None)):  # None: a marker of release 2026.12.6
+        done_marker(p, tmp_path / name, over=over)
+        assert remaining_l1_gb(p, tmp_path / name, "4.5.0") == full
+        assert l0plan.remaining_disk_gb(p, tmp_path / name, "4.5.0") > 5
 
 
 def test_l1_limits_refuse_downloads_above_the_maximum(tmp_path):
@@ -521,3 +537,150 @@ def test_a_null_orbit_state_is_an_unknown_direction():
     l0s = complete(1)
     l0s[0]["properties"]["sat:orbit_state"] = None
     assert passes(l0s)["passes"][PID]["cycles"][0]["direction"] == "unknown"
+
+
+# --- L0 passes that give nothing over the area
+WIDE = box(-79.7, 9.1, -79.4, 9.2)  # 33 km wide
+KM = 1 / 111.32 / math.cos(math.radians(9.5))  # degrees of longitude per km at the middle of the frames
+EAST = WIDE.bounds[0] - KM  # ESA's frames end 1 km west of the area
+BESIDE = box(-79.95, 6.0, EAST, 13.0)
+
+
+def outline(km, track=30, **kw):
+    """A pass whose raw outline ends km east of ESA's frames."""
+    return complete(1, geometry=box(-79.9, 6.0, EAST + km * KM, 13.0), track=track, **kw)
+
+
+def area_plan(l0, l1a=(), aoi=WIDE, direction=None, **kw):
+    cat = l1_catalogue(l0)
+    cat.items["BiomassLevel1a"] = list(l1a)
+    if direction:
+        for it in l1a:
+            it["properties"]["sat:orbit_state"] = direction
+    return build_l1_plan(l1_cfg(aoi=aoi, **kw), search=cat.search)
+
+
+def test_a_pass_beside_the_area_is_left_out():
+    near = scs(geometry=BESIDE)
+    p = area_plan(outline(17) + outline(19, track=31), [near, scs(geometry=BESIDE, track=31)])
+    assert list(p["passes"]) == ["S3_G01_M05_T031"]
+    assert p["warnings"] == [f"Pass {PID} left out: its images lie beside the area."]
+    assert f"Warning: Pass {PID} left out" in format_l1_plan(p)
+    assert p["estimates"]["raw0s"] == 1 and "other" not in p
+    json.dumps(p)
+    for plan in (area_plan(outline(19), [near]), area_plan(outline(17), [near], force_l0=True),
+                 area_plan(outline(17)), area_plan(outline(17), [near], direction="ascending")):
+        assert list(plan["passes"]) == [PID] and plan["warnings"] == []
+    # frames of another swath or major cycle say nothing either
+    other = scs(geometry=BESIDE)
+    other["id"] = other["id"].replace("_M05_", "_M06_")
+    other["properties"]["eofeos:major_cycle_id"] = 6
+    for odd in (scs(geometry=BESIDE, swath="S2"), other):
+        assert list(area_plan(outline(17), [odd])["passes"]) == [PID]
+
+
+def test_a_pass_west_of_esas_frames_is_left_out_too():
+    west = WIDE.bounds[2] + KM  # ESA's frames begin 1 km east of the area
+    east_frames = scs(geometry=box(west, 6.0, -78.9, 13.0))
+    for km, kept in ((17, False), (19, True)):
+        l0 = complete(1, geometry=box(west - km * KM, 6.0, -79.0, 13.0))
+        if kept:
+            assert list(area_plan(l0, [east_frames])["passes"]) == [PID]
+        else:
+            with pytest.raises(PlanError, match="they all lie beside it"):
+                area_plan(l0, [east_frames])
+
+
+def test_a_pass_with_a_frame_over_the_area_stays():
+    x, y = WIDE.bounds[0], WIDE.bounds[3]
+    corner = box(x - 0.2, y, x, y + 0.3)  # touches the area in one point
+    beside = scs(frame=18, geometry=BESIDE)
+    assert list(area_plan(outline(17), [beside, scs(frame=17, geometry=corner)])["passes"]) == [PID]
+    for frame in (16, 20):  # the first and the last that slice 4 makes
+        assert list(area_plan(outline(17), [beside, scs(frame=frame, geometry=corner)])["passes"]) == [PID]
+    for frame in (15, 21):
+        with pytest.raises(PlanError, match="they all lie beside it"):
+            area_plan(outline(17), [beside, scs(frame=frame, geometry=corner)])
+
+
+def test_a_pass_whose_frame_esa_lacks_stays():
+    aoi = box(-79.7, 9.1, -79.6, 9.118)  # 2 km of the missing frame 16, all of which frame 15 reaches into
+    south = scs(frame=15, geometry=box(-79.9, 6.0, -79.4, 9.12))
+    north = scs(frame=17, geometry=box(-79.9, 9.3, -79.4, 13.0))
+    assert list(area_plan(complete(1), [south, north], aoi=aoi)["passes"]) == [PID]
+    # with the same beyond the margin of 5 km, the pass goes
+    south = scs(frame=15, geometry=box(-79.9, 6.0, -79.4, 9.2))
+    with pytest.raises(PlanError, match="they all lie beside it"):
+        area_plan(complete(1), [south, north], aoi=aoi)
+
+
+def test_a_skipped_frame_does_not_keep_a_pass():
+    groups = {"a": {"swath": "S3", "coverage": 1, "major": 5, "track": 30, "frame": 17, "direction": "unknown",
+                    "footprint_wkt": FOOT.wkt}}
+    ps = {"swath": "S3", "coverage": 1, "major": 5, "track": 30,
+          "cycles": [{"l0_frame": 4, "direction": "unknown", "footprint_wkt": FOOT.wkt}]}
+    assert not l0plan.gives_nothing(groups, ps, AOI)
+    assert l0plan.gives_nothing(groups, ps | {"skip": {"17": "stack"}}, AOI)
+
+
+def test_only_passes_beside_the_area():
+    with pytest.raises(PlanError) as e:
+        area_plan(outline(17), [scs(geometry=BESIDE)])
+    assert str(e.value) == ("No TOMOGRAPHIC L0 pass gives an image of the area of interest for global_coverage 1: "
+                            "they all lie beside it. Check the area, or try another global_coverage.")
+
+
+def test_dates_left_out_for_newer_ones_are_no_reason_why_nothing_was_found():
+    rows = [{"pass": PID, "cycle": 1, "reason": l0plan.TOO_OLD}]
+    found = {"left_out": rows, "other": set(), "dropped_ids": []}
+    assert l0plan.reasons(found) == l0plan.reasons(found | {"left_out": []})
+
+
+def test_why_no_l0_was_found():
+    junk = [{**raw0s(1), "id": f"junk{i}"} for i in (2, 1)]
+    other = complete(1, phase="I", day1=DAY1 + timedelta(days=1))
+    with pytest.raises(PlanError) as e:
+        l1_plan([raw0s(1), raw0s(1, frame=5), raw0s(2)] + junk + other)
+    assert str(e.value) == (
+        f"{NO_L0} Not usable: {PID} C01 (no RAW_0M), {PID} C02 (no RAW_0M). "
+        "There is INTERFEROMETRIC data there: try mission_phase=INTERFEROMETRIC. "
+        "2 product names were not understood, for example junk1.")
+    assert l0plan.reasons({"left_out": [], "other": set(), "dropped_ids": []}) == FALLBACK
+    assert l0plan.reasons({"left_out": [], "other": {"C"}, "dropped_ids": []}) == FALLBACK  # no setting asks for it
+    assert l0plan.reasons({"left_out": [], "other": set(), "dropped_ids": ["x"]}, ["Why."]) == (
+        "Why. 1 product name was not understood, for example x.")
+    assert l0plan.reasons({"left_out": [], "other": set(), "dropped_ids": []}, ["Why."]) == "Why."
+
+
+def test_other_phases_are_seen_only_over_the_area():
+    def seen(*items):
+        return passes(list(items))["other"]
+
+    bare = raw0s(1, phase="I")
+    bare["geometry"] = None
+    assert seen(raw0s(1, phase="I")) == {"I"}
+    assert seen(raw0s(1), bare, raw0s(1, phase="I", geometry=box(-79.9, 6.0, -79.75, 13.0))) == set()
+
+
+def test_a_pass_is_named_while_it_is_looked_at(caplog):
+    caplog.set_level("INFO", logger="bpsrun")
+    cat, told = catalogue(complete(1) + complete(1, track=31)), []
+
+    def search(collection, *a, **kw):
+        if collection != "BiomassLevel0":
+            told.append(len(caplog.messages))
+        return cat.search(collection, *a, **kw)
+
+    find_passes(AOI, "TOMOGRAPHIC", 1, "01", search=search)
+    assert caplog.messages == [f"Looking at pass {PID} (1 of 2)", "Looking at pass S3_G01_M05_T031 (2 of 2)"]
+    assert told == [1, 1, 1, 2, 2, 2]
+
+
+def test_l1a_search_sees_the_frames_beside_the_tiles():
+    out, cat = l1a([scs(geometry=box(-78.9, 9.0, -78.8, 10.0))])  # 0.1° east of the AOI's tile
+    assert out["groups"][f"{PID}_F017"]["over_aoi"] is False
+    assert out["groups"][f"{PID}_F017"]["direction"] == "unknown"
+    cat = FakeCatalogue({})
+    for aoi in (box(179.5, 9.1, 179.6, 9.2), box(-179.6, 9.1, -179.5, 9.2)):
+        find_l1a(aoi, "TOMOGRAPHIC", 1, search=cat.search)
+    assert cat.calls and all(-180 <= c[2][0] < c[2][2] <= 180 for c in cat.calls)

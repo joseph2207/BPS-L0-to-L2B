@@ -128,6 +128,7 @@ def test_mean_duration_reads_the_names():
 
 
 # --- the L1C plan (Task 5)
+FALLBACK = "Try another mission_phase or global_coverage, and check that the coordinates are lon lat."
 F17, F18, F19 = (f"{PID}_F{f:03d}" for f in (17, 18, 19))
 
 
@@ -189,18 +190,22 @@ def test_force_l0_makes_every_stack_from_l0_with_known_frames():
 
 def test_a_pass_covered_by_l1a_in_full_is_not_planned():
     assert l1c_plan(l1a_of(geometry=beside(0.01)))["passes"] == {}
-    p = l1c_plan(l1a_of(geometry=beside(0.05)))
+    assert l1c_plan(l1a_of(geometry=beside(0.05)))["passes"] == {}  # its images would lie beside the area
+    p = l1c_plan(l1a_of(geometry=NORTH_LACKS))
     assert p["passes"][PID]["skip"] == {"17": F17}
+
+
+NORTH_LACKS = box(-79.9, 6.0, -79.4, 9.12)  # an L1A footprint that lacks the north of the AOI
 
 
 def two_units(**kw):
     """One L1A stack of 7 dates of 20 s and one pass of 7 cycles that skips it."""
-    return l1c_plan(l1a_of(geometry=beside(0.05)), **kw)
+    return l1c_plan(l1a_of(geometry=NORTH_LACKS), **kw)
 
 
 def test_l1c_estimates():
     p = two_units()
-    buf = beside(0.05).buffer(COVER_TOL)
+    buf = NORTH_LACKS.buffer(COVER_TOL)
     n = sum(f.intersection(AOI).difference(buf).area > 0 for f in estimate_frames(FOOT, 117))
     assert n > 0
     entries = p["passes"][PID]["cycles"]
@@ -265,10 +270,11 @@ def test_l1c_plan_without_aux_pps_stops():
 def test_nothing_to_stack_stops():
     with pytest.raises(PlanError) as e:
         l1c_plan(l0=[])
-    assert str(e.value) == "No TOMOGRAPHIC L1A or L0 found for global_coverage 1 over the area of interest."
+    assert str(e.value) == ("No TOMOGRAPHIC L1A or L0 found for global_coverage 1 over the area of interest. "
+                            + FALLBACK)
     with pytest.raises(PlanError) as e:
         l1c_plan(l1a_of([1, 2]), l0=complete(1, 2), later=False)
-    assert str(e.value).endswith(f"(major cycles still being acquired: {PID}, {F17})")
+    assert str(e.value).endswith(f"(major cycles still being acquired: {PID}, {F17}) {FALLBACK}")
 
 
 def test_l1c_limits_count_only_units_without_a_marker(tmp_path, monkeypatch):
@@ -284,7 +290,7 @@ def test_l1c_limits_count_only_units_without_a_marker(tmp_path, monkeypatch):
     (d / F17 / ".complete").write_text(m)
     with pytest.raises(PlanError, match=f"download {l0:.1f} GB"):
         check_l1c_limits(p, l1c_cfg(max_download_gb=1e-9), tmp_path, tmp_path)
-    (d / f".pass_{PID}.complete").write_text(m)
+    (d / f".pass_{PID}.complete").write_text(json.dumps(json.loads(m) | {"over": p["inputs"]["aoi"]}))
     check_l1c_limits(p, l1c_cfg(max_download_gb=1e-9), tmp_path, tmp_path)
     monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(10, 10, 1))
     with pytest.raises(PlanError, match="Not enough disk space"):
@@ -294,7 +300,8 @@ def test_l1c_limits_count_only_units_without_a_marker(tmp_path, monkeypatch):
 def test_a_pass_marker_counts_only_for_its_own_area_and_a_stacks_for_every_area(tmp_path):
     p = two_units()
     stamp = {"version": "4.5.0", "tag": tag_for("4.5.0")}
-    for name, area in (("plain", {}), ("own", {"area": p["inputs"]["aoi"]}), ("other", {"area": FAR.wkt})):
+    for name, area in (("plain", {"over": p["inputs"]["aoi"]}), ("own", {"area": p["inputs"]["aoi"]}),
+                       ("other", {"area": FAR.wkt})):
         d = tmp_path / name / "v4.5.0" / "L1C"
         (d / F17).mkdir(parents=True)
         (d / F17 / ".complete").write_text(json.dumps(stamp))
@@ -303,6 +310,16 @@ def test_a_pass_marker_counts_only_for_its_own_area_and_a_stacks_for_every_area(
     def finished(plan):
         return [d for d in ("plain", "own", "other") if l1c_remaining(plan, tmp_path / d, "4.5.0")[0] == 0]
     assert finished(p) == ["plain"] and finished(p | {"tiff": {}}) == ["own"]
+
+
+def test_a_plain_pass_marker_of_another_area_counts_as_still_to_do(tmp_path):
+    p = two_units()
+    d = tmp_path / "v4.5.0" / "L1C"
+    d.mkdir(parents=True)
+    full = l1c_remaining(p, tmp_path, "4.5.0")
+    for over in ({"over": FAR.wkt}, {}):  # {}: a marker of release 2026.12.6
+        (d / f".pass_{PID}.complete").write_text(json.dumps({"version": "4.5.0", "tag": tag_for("4.5.0")} | over))
+        assert l1c_remaining(p, tmp_path, "4.5.0") == full
 
 
 def test_force_l0_skips_a_frame_without_l0():
@@ -352,7 +369,7 @@ def test_l1c_disk_check_counts_only_units_without_a_marker(tmp_path, monkeypatch
         check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
     free(need + 0.01)
     check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
-    (d / f".pass_{PID}.complete").write_text(m)
+    (d / f".pass_{PID}.complete").write_text(json.dumps(json.loads(m) | {"over": p["inputs"]["aoi"]}))
     assert p["estimates"]["disk_gb"] > 6
     free(6)
     check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
@@ -367,3 +384,34 @@ def test_a_pass_with_one_cycle_is_not_planned():
     assert p["passes"] == {} and list(p["l1a"]) == [F17]
     line = f"Pass {PID} left out: L0 has 1 date of it, and a stack needs 2 to 8."
     assert p["warnings"] == [line] and f"Warning: {line}" in format_l1c_plan(p).splitlines()
+
+
+def test_a_pass_beside_the_area_makes_no_stack():
+    line = f"Pass {PID} left out: its images lie beside the area."
+    # ESA has frame 27 over the area, which no slice of this pass makes (slice 4 makes 16 to 20), with a date less
+    l1a = l1a_of(range(1, 7), frame=27)
+    with pytest.raises(PlanError) as e:
+        l1c_plan(l1a)
+    assert str(e.value) == ("No TOMOGRAPHIC stack can be made for global_coverage 1 over the area of interest: "
+                            f"{PID}_F027: its part of the area is inside ESA's L1A of other frames; {line[:-1]}.")
+    p = l1c_plan(l1a + l1a_of(frame=28, geometry=beside(0.05)))
+    assert p["passes"] == {} and list(p["l1a"]) == [f"{PID}_F028"] and p["warnings"] == [line]
+    why = "its part of the area is inside ESA's L1A of other frames"
+    assert p["skipped"] == [{"stack": f"{PID}_F027", "reason": why}]
+    assert list(l1c_plan(l1a, cfg=l1c_cfg(force_l0=True))["passes"]) == [PID]
+
+
+def test_why_no_stack_was_found():
+    junk = {**scs(), "id": "junk_l1a"}
+    other = complete(1, phase="I")
+    with pytest.raises(PlanError) as e:
+        l1c_plan([junk], l0=other)
+    assert str(e.value) == ("No TOMOGRAPHIC L1A or L0 found for global_coverage 1 over the area of interest. "
+                            "There is INTERFEROMETRIC data there: try mission_phase=INTERFEROMETRIC. "
+                            "1 product name was not understood, for example junk_l1a.")
+    bad = {**complete(1)[0], "id": "junk_l0"}
+    with pytest.raises(PlanError) as e:
+        l1c_plan(l1a_of([1]) + [junk], l0=[bad])
+    assert str(e.value) == ("No TOMOGRAPHIC stack can be made for global_coverage 1 over the area of interest: "
+                            f"{F17}: a stack needs 2 to 8 dates: L1A has 1 and L0 no more. "
+                            "2 product names were not understood, for example junk_l0.")

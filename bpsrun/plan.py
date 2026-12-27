@@ -21,7 +21,7 @@ class PlanError(Exception):
 
 def inputs_hash(cfg: Config) -> str:
     d = [cfg.aoi.wkt, cfg.mission_phase, cfg.desired_output, cfg.baseline, cfg.global_coverage,
-         cfg.force_l0] + [True] * cfg.tiff_only  # without tiff_only, the hash of saved plans stays
+         cfg.force_l0] + [2] * cfg.tiff_only  # 2: the form of tiff_only's plans; without it, saved hashes stay
     return hashlib.sha256(json.dumps(d).encode()).hexdigest()
 
 
