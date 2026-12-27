@@ -684,6 +684,13 @@ def test_no_spare_download_when_bps_makes_all(sparectx, srv, step, caplog):  # n
     assert srv.hits == [] and names(step) == UNITS and USED_AS_WELL not in caplog.messages
 
 
+def test_esas_other_images_fill_in_where_all_of_bpss_lie_beside_the_area(sparectx, step, monkeypatch):
+    monkeypatch.setenv("STUB_FAR_FRAMES", "17,18")
+    ctx = sparectx()
+    rep = run_all(ctx)
+    assert names(step) == spares(ctx) and len(rep["targets"]) == 1 and rep["exit_code"] == 0
+
+
 @pytest.mark.parametrize("error", STOPS)
 def test_esas_other_images_are_delivered_when_bps_cannot_start(sparectx, step, monkeypatch, error):
     stop_bps(monkeypatch, error)
@@ -714,7 +721,7 @@ ONE_DATE = f"{P2}_F017_C04"  # it drops out of its stack
 
 @pytest.mark.parametrize("fail, frames, used", [
     (ONE_DATE, [17], False), (ONE_DATE, [17, 99], True),  # no date of the raw data holds frame 99
-    (ONE_DATE, [], False), ("L1_", [], True)])  # []: a pass that ESA's L1A does not know
+    (ONE_DATE, [], False), ("L1_", [], True), (f"L1/{P1}_F", [], True)])  # []: passes that ESA's L1A does not know
 def test_a_stack_takes_the_spare_only_when_it_is_not_made(make_l1cctx, stub_bin, esactx, step,  # noqa: F811
                                                           monkeypatch, fail, frames, used):
     monkeypatch.setenv("STUB_FAIL", fail)

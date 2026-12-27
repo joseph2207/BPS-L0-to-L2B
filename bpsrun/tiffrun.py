@@ -114,10 +114,9 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
     left = {x["stack"]: x["reason"] for i in rep.get("passes", {}).values() for x in i.get("left_out", [])}
     rep["targets"] += [_failed(sid, out, left.get(sid, "BPS found this frame on no date of the raw data."))
                        for sid in planned if not known & {"BPS", sid, sid.rsplit("_F", 1)[0]}]
-    # L1C: a date that dropped out of a stack that was made does not count. starts knows no stack of a pass without L1A
+    # BPS made nothing, or something failed. A date that dropped out of a stack that was made does not count
     done = {t["id"] for t in rep["targets"] if t["status"] == "done"}
-    short = any(t["status"] == "failed" for t in rep["targets"]) and (
-        out != "L1C" or not done or bool(set(planned) - done))
+    short = not done or any(t["status"] == "failed" and t["id"].rsplit("_C", 1)[0] not in done for t in rep["targets"])
     if spare and short and not ctx.full:
         ctx.log.info("BPS did not make everything, so ESA's other images of the area are used as well.")
         t = time.monotonic()
