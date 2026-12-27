@@ -18,7 +18,7 @@ from bpsrun.auth import AuthError, Token
 from tests.test_intellect import all_bytes, report_text
 from tests.test_l1run import FULL, told, units_raise
 from tests.test_runner import make_plan, srv  # noqa: F401  (srv is a fixture)
-from tests.test_tiffplan import esa, plan_of
+from tests.test_tiffplan import esa, plan_of, raw
 from tests.test_tiffrun import Step
 
 PROPS = """aoi=POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))
@@ -736,6 +736,21 @@ def test_esas_part_is_delivered_where_bps_cannot_run(env, monkeypatch, srv, caps
     t, failed = rep["targets"]
     assert code == 2 and t["id"].endswith("_ESA_partial") and len(t["products"]) == 2
     assert failed["id"] == "BPS" and failed["message"].startswith(memory)
+
+
+def test_esas_other_images_are_delivered_where_bps_cannot_run(env, monkeypatch, srv):
+    area = box(0, 0, 1, 1)  # ESA's L1A shows 97% of it, a newer L0 pass, which needs BPS, all of it
+    plan = plan_of([esa(geometry=box(-1, -1, .97 + 3 / 111.32, 2)), raw(31, mc=6)], area, "L1A")
+    (u,) = plan["tiff"]["spare"]
+    p = srv.product(u["product"]["id"])
+    u["product"] |= {"href": p["href"], "size": p["size"]}
+    with_plan(env, monkeypatch, plan)
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 4.0)
+    monkeypatch.setattr(tiffrun, "step", Step())
+    assert go(env, props=L1A_TIFF.replace(L1A_TIFF.splitlines()[0], PROPS.splitlines()[0])) == 2
+    t, failed = l1_report(env)["targets"]
+    assert t["id"].endswith("_ESA_partial") and len(t["products"]) == 2 and failed["id"] == "BPS"
+    assert srv.hits == [u["product"]["id"]]
 
 
 # --- tiff_only: the whole job, with the real geotiff.py ---

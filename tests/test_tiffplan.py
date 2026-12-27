@@ -860,6 +860,16 @@ def plan_of(items, aoi, out, **kw):
     return P.build_plan(tiff_cfg(aoi, out, **kw), catalogue_of(items).search)
 
 
+def test_the_plan_keeps_what_esas_products_alone_would_show():
+    nearly = box(-1, -1, .97 + 3 / 111.32, 2)  # ESA's L1A shows 97% of the area, a newer L0 pass all of it
+    items = [esa(geometry=nearly), raw(31, mc=6)]
+    t = plan_of(items, AOI, "L1A")["tiff"]
+    assert [(u["level"], u["product"]) for u in t["units"]] == [("L0", None)]
+    assert [(u["level"], u["product"]["id"]) for u in t["spare"]] == [("ESA's L1A", items[0]["id"])]
+    for p in (plan_of(items[:1], AOI, "L1A"), plan_of(items, AOI, "L1A", force_l0=True)):
+        assert p["tiff"]["spare"] == []
+
+
 def test_the_plan_of_esas_stacks_and_bpss():
     p = plan_of(halves("STA__1S", [5]) + halves("SCS__1S", [5, 6, 7]), AOI, "L1C")
     assert list(p["l1a"]) == list(p["starts"]) == ["S1_G01_M05_T030_F006"] and p["passes"] == {}

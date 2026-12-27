@@ -272,7 +272,7 @@ def decide(cfg, search=catalogue.search) -> dict:
     when it has more than GAIN of the area that the levels above cannot give, or when nothing above gives data over the
     area."""
     aoi, out, dropped, other = cfg.aoi, cfg.desired_output, set(), set()
-    pool, above, shares, chosen, l1a, found, records = [], [], [], [], [], None, []
+    pool, above, shares, chosen, own, l1a, found, records = [], [], [], [], [], [], None, []
 
     def brings(u):
         """The ground of the area that the levels above cannot give, whether it joined the pool or not. The unit's own
@@ -306,6 +306,8 @@ def decide(cfg, search=catalogue.search) -> dict:
         have = {(u["pass"], u["frame"]) for u in above}
         units = [u for u in units if (u["pass"], u["frame"]) not in have]
         add(f"ESA's {level}" if level == out else "stacks from ESA's L1A", units)
+        if level == out:
+            own = chosen  # what ESA's products alone show, for a run in which BPS does not make all
         above += units
         if covers(chosen, aoi):
             break
@@ -342,7 +344,7 @@ def decide(cfg, search=catalogue.search) -> dict:
     used = {u["level"] for u in chosen}
     return {"level": " and ".join(n for n, _ in shares if n in used) or "L0", "units": chosen,
             "share": share(chosen, aoi), "shares": shares, "all": pool, "found": found if "L0" in used else None,
-            "l1a": l1a, "records": records, "other": other | (found["other"] if found else set()),
+            "own": own, "l1a": l1a, "records": records, "other": other | (found["other"] if found else set()),
             "left_out": found["left_out"] if found else [],
             "dropped_ids": sorted({*dropped, *(found["dropped_ids"] if found else [])})}
 
@@ -540,6 +542,8 @@ def build_tiff_plan(cfg, search=catalogue.search) -> dict:
                f"{cfg.global_coverage} (looked at {', '.join(level for level, _ in d['shares'])}).")
         raise PlanError(f"{msg} {l0plan.reasons(d, _why_nothing(d, cfg))}")
     units, area = [_unit(u, out if u["level"] == f"ESA's {out}" else None) for u in d["units"]], grid(cfg.aoi, out)
+    have = {u["product"]["id"] for u in units if u["product"]}
+    spare = [u for u in (_unit(u, out) for u in d["own"]) if u["product"]["id"] not in have]
     l1a, starts = _from_l1a([u for u in d["units"] if u["level"] == "stacks from ESA's L1A"])
     passes, from_l0 = _from_l0(d, cfg) if d["found"] else ({}, {})
     aux = ["AUX_PPS___"] if out == "L1C" and (l1a or passes) else []
@@ -554,7 +558,7 @@ def build_tiff_plan(cfg, search=catalogue.search) -> dict:
             "aux_candidates": l0plan.aux_candidates(aux, search),
             "estimates": _estimates(units, passes, l1a, out),
             "tiff": {"level": d["level"], "shares": [list(x) for x in d["shares"]], "share": d["share"], "grid": area,
-                     "units": units, "shown": _shown(d["units"], cfg.aoi), "newer": _newer(d, cfg.aoi),
+                     "units": units, "spare": spare, "shown": _shown(d["units"], cfg.aoi), "newer": _newer(d, cfg.aoi),
                      "as_l1a": _as_l1a(d, cfg)}}
 
 

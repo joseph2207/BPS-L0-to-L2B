@@ -387,11 +387,11 @@ This is for `tiff_only`, and for `desired_output=L1` and `L1C`. What fails does 
 | What happens | What the job does |
 |---|---|
 | A download fails, or MAAP's login does not answer | Goes on, tries it once more after everything else, then leaves it out |
-| BPS fails on a pass, a stack or a date, or an unexpected error stops one of them | Goes on with the others |
+| BPS fails on a pass, a stack or a date, or an unexpected error stops one of them | Goes on with the others. With `tiff_only`, ESA's older images then come into the file where the plan had left them out |
 | BPS makes nothing of the first two stacks from ESA's L1A | Does not run BPS again |
 | BPS makes nothing of the first two passes from L0 | Does not try the other passes |
 | A stack needs more memory than there is | Leaves it out and makes the others |
-| BPS cannot run at all (too little memory, no DEM or other folder, no readable AUX file) | With `tiff_only`: delivers ESA's part. Without such a part, and with L1 and L1C, the run stops before it downloads any L1A or L0 |
+| BPS cannot run at all (too little memory, no DEM or other folder, no readable AUX file) | With `tiff_only`: delivers ESA's part, also with older images that the plan had left out. Without such a part, and with L1 and L1C, the run stops before it downloads any L1A or L0 |
 | Your MAAP account may not download L0 | Delivers what does not need L0 |
 | The disk is full | Stops BPS. With `tiff_only` it makes the files from what is ready |
 | The third file cannot be made | Delivers the first two |

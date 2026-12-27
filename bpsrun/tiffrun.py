@@ -90,7 +90,7 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
     no failure. What fails on one side leaves the other as it is."""
     plan, out, start, t = ctx.plan, ctx.cfg.desired_output, _now(), time.monotonic()
     download.cleanup_partial(ctx.in_dir / "ESA")
-    units = [u for u in plan["tiff"]["units"] if u["product"]]
+    units, spare = [u for u in plan["tiff"]["units"] if u["product"]], plan["tiff"].get("spare", [])
     esas, failed = _esas(ctx, units)
     seconds = time.monotonic() - t
     rep, made = None, {}
@@ -99,7 +99,7 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
         try:
             rep, made = _made(ctx)
         except Exception as e:  # what stops BPS as a whole must not cost ESA's products
-            if not units:
+            if not units and not spare:
                 raise
             why = str(e) if isinstance(e, (RunError, PreflightError)) else l1run.unexpected(ctx, "BPS", e)
     bps_fingerprint = rep and rep["inputs_fingerprint"]
@@ -114,6 +114,14 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
     left = {x["stack"]: x["reason"] for i in rep.get("passes", {}).values() for x in i.get("left_out", [])}
     rep["targets"] += [_failed(sid, out, left.get(sid, "No date of the raw data holds this frame.")) for sid in planned
                        if not known & {"BPS", sid, sid.rsplit("_F", 1)[0]}]
+    # a stack is made or not; a date that dropped out of a made one does not count
+    done = {t["id"] for t in rep["targets"] if t["status"] == "done"}
+    short = set(planned) - done if out == "L1C" else any(t["status"] == "failed" for t in rep["targets"])
+    if spare and short and not ctx.full:
+        ctx.log.info("BPS did not make everything, so ESA's other images of the area are used as well.")
+        t = time.monotonic()
+        more, lost = _esas(ctx, spare)
+        esas, failed, seconds = esas | more, failed + lost, seconds + time.monotonic() - t
     if failed and not ctx.full:  # once more, some time later
         t = time.monotonic()
         more, failed = _esas(ctx, failed)
@@ -193,7 +201,7 @@ def run_tiff(ctx: Context) -> dict:
     _write(ctx.out_dir / "run_report.json", rep)
     parts = {c: folder / f"{rep['targets'][0]['id']}_{c}.part" for c in contents}
     a = {"ok": False, "skipped": [], "error": "No product could be downloaded or made."
-         if any(u["product"] for u in tf["units"]) else "BPS made no product over the area of interest."}
+         if any(u["product"] for u in tf["units"] + tf.get("spare", [])) else "BPS made no product over the area of interest."}
     if products:
         by_esa = [p["made_by"] == "ESA" for p in products.values()]
         request = {
@@ -241,9 +249,9 @@ def run_tiff(ctx: Context) -> dict:
     # what BPS made and no file holds is delivered as it is
     l1run.export(ctx, [p for t in rep["targets"] for p in t["products"]])
     if not cfg.keep_l1c and all(t["status"] != "failed" for t in rep["targets"]):  # else a rerun needs them
-        for name, p in products.items():
-            if p["made_by"] == "ESA":
-                download.remove(ctx.in_dir / "ESA", name)
+        for u in tf["units"] + tf.get("spare", []):  # an earlier run that failed may have downloaded spare ones
+            if u["product"]:
+                download.remove(ctx.in_dir / "ESA", u["product"]["id"])
     if a["ok"]:
         if raw := [p["id"] for p in a["products"] if p["rfi_corrected"] is False]:  # None: the product does not say
             ctx.log.info("Without BPS's correction of radio interference: %s", ", ".join(raw))

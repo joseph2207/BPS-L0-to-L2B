@@ -643,6 +643,87 @@ def test_a_product_that_cannot_be_downloaded_is_tried_again_and_left_out(mixedct
     assert download.done_dir(ctx.in_dir / "ESA", old)  # a rerun continues from here
 
 
+USED_AS_WELL = "BPS did not make everything, so ESA's other images of the area are used as well."
+
+
+@pytest.fixture
+def sparectx(mixedctx):
+    """mixedctx, whose plan has ESA's two products only as spare: BPS is to make everything."""
+    def make(out="L1A"):
+        ctx = mixedctx(out)
+        ctx.plan["tiff"] |= {"spare": ctx.plan["tiff"]["units"], "units": []}
+        return ctx
+    return make
+
+
+def spares(ctx):
+    return [u["product"]["id"] for u in ctx.plan["tiff"]["spare"]]
+
+
+@pytest.mark.parametrize("fail, made", [(f"{P1}_F017_C02<", [UNITS[0], UNITS[1], UNITS[3]]), ("L1_", [])])
+def test_esas_other_images_fill_in_where_bps_does_not_make_all(sparectx, step, monkeypatch, caplog, fail, made):
+    caplog.set_level("INFO")
+    monkeypatch.setenv("STUB_FAIL", fail)
+    ctx = sparectx()
+    old, new = spares(ctx)
+    rep = run_all(ctx)
+    assert names(step) == [old, new, *made] and USED_AS_WELL in caplog.messages
+    assert rep["targets"][0]["status"] == "done" and rep["targets"][0]["id"].endswith("_partial")
+    assert rep["exit_code"] == 2
+    assert all(download.done_dir(ctx.in_dir / "ESA", i) for i in (old, new))  # kept for a rerun
+    monkeypatch.delenv("STUB_FAIL")
+    again = sparectx()  # the rerun: BPS makes all, and the downloads of the failed run go
+    assert run_all(again)["exit_code"] == 0 and names(step) == UNITS
+    assert not list((again.in_dir / "ESA").iterdir())
+
+
+def test_no_spare_download_when_bps_makes_all(sparectx, srv, step, caplog):  # noqa: F811
+    caplog.set_level("INFO")
+    ctx = sparectx()
+    assert run_all(ctx)["exit_code"] == 0
+    assert srv.hits == [] and names(step) == UNITS and USED_AS_WELL not in caplog.messages
+
+
+@pytest.mark.parametrize("error", STOPS)
+def test_esas_other_images_are_delivered_when_bps_cannot_start(sparectx, step, monkeypatch, error):
+    stop_bps(monkeypatch, error)
+    ctx = sparectx()
+    rep = run_all(ctx)
+    assert names(step) == spares(ctx) and [t["id"] for t in rep["targets"][1:]] == ["BPS"] and rep["exit_code"] == 2
+
+
+def test_no_spare_download_on_a_full_disk(sparectx, srv, step, monkeypatch):  # noqa: F811
+    units_raise(monkeypatch, FULL, f"{P1}_F017_C02")
+    ctx = sparectx()
+    rep = run_all(ctx)
+    assert ctx.full and srv.hits == [] and not {t["id"] for t in rep["targets"]} & set(spares(ctx))
+
+
+def test_nothing_at_all_where_the_spare_cannot_be_downloaded_either(sparectx, srv, step, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("STUB_FAIL", "L1_")
+    ctx = sparectx()
+    for i in spares(ctx):
+        del srv.routes["GET", f"/{i}.zip"]
+    rep = run_all(ctx)
+    assert rep["targets"][0]["message"] == "No product could be downloaded or made." and rep["exit_code"] == 1
+    assert {t["id"] for t in rep["targets"]} >= set(spares(ctx))
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_a_stack_takes_the_spare_only_when_it_is_not_made(make_l1cctx, stub_bin, esactx, step,  # noqa: F811
+                                                          monkeypatch, missing):
+    monkeypatch.setenv("STUB_FAIL", f"{P2}_F017_C04")  # one date drops out of its stack
+    ctx, tf = tiff(make_l1cctx(stub_bin(), 4), "L1C"), esactx("L1C").plan["tiff"]
+    ctx.token = FakeToken()
+    stacks = [f"{P2}_F017", *([f"{P2}_F099"] if missing else [])]  # no date of the raw data holds frame 99
+    ctx.plan |= {"l1a": {}, "starts": {s: {"start": "L0", "why": "x"} for s in stacks}}
+    ctx.plan["tiff"] |= {"spare": tf["units"]}
+    rep = run_all(ctx)
+    assert any(t["status"] == "failed" and t["kind"] == "L1" for t in rep["targets"])
+    esas = [i for i in names(step) if i.startswith("BIO_")]  # BPS's are named after their unit
+    assert esas == ([u["product"]["id"] for u in tf["units"]] if missing else [])
+
+
 @pytest.mark.parametrize("error", [*STOPS, "no_bps"])
 def test_esas_part_is_delivered_when_bps_cannot_start(mixedctx, step, monkeypatch, error):
     ctx = mixedctx()
