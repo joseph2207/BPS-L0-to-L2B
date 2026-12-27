@@ -217,7 +217,7 @@ Pass <pass> left out: L0 has 1 date of it, and a stack needs 2 to 8.
 `<reason>` is for example `L0 has 1 date of it and a stack needs 2 to 8`. The `Pass` line appears when a pass has L0 on only one date, for example after the other dates were dropped for a missing AUX_TEC. Nothing of that pass's L0 is downloaded.
 
 - **Resources**: `FNF`. When a stack is made from L0, also `DEM`, `GMF` and `IRI`, as for L1.
-- **Memory**: stacking needs more than the 20 GB minimum. A 7-date TOMOGRAPHIC stack of 21 s frames needs about 49 GB, and one made from L0 about 76 GB, when the AUX_PPS file turns SKP on in 64-bit. The run chooses the AUX_PPS file at its start. A stack that needs more memory than there is is left out before its download, and the others are made. `plan` does not stop on the stacks' memory (only below the 20 GB minimum): its `Memory for stacking` line assumes AUX_PPS's heaviest steps are on.
+- **Memory**: stacking needs more than the 20 GB minimum. A 7-date TOMOGRAPHIC stack of 21 s frames needs about 49 GB, and one made from L0 about 76 GB, when the AUX_PPS file turns SKP on in 64-bit. The run chooses the AUX_PPS file at its start. A stack that needs more memory than there is is left out before its download, and the others are made. From L0 the whole pass is left out. `plan` does not stop on the stacks' memory (only below the 20 GB minimum): its `Memory for stacking` line assumes AUX_PPS's heaviest steps are on.
 - **Disk** holds one pass with its L1 products, the stacking working space and every stack made. Read the `Disk needed` line of the plan. A stack's L1A download is deleted once it is stacked, and a pass's L1 products once all its stacks are done. An L1C run deletes the L1 products it has stacked, including ones an earlier L1 run left in the same `outDir`, so use another output folder to keep them.
 - A failure stays in its stack or pass, and the run goes on with the rest (see [If something fails](#if-something-fails)). In a stack made from L0, a date whose L1 run failed drops out, and the stack is made from the other dates if 2 or more remain. The date is listed as failed, so the exit code is 2. If fewer remain, the stack is `failed`.
 - A frame that L0 has on fewer than 2 dates is left out before any L1 run and listed in the report. A date of a stack made from L0 that overlaps the other dates by less than 70% (ESA's rule) drops out of the stack; if fewer than 2 are left, the stack is left out. Neither is a failure. The report names the dates that dropped out (`dropped_dates`).
@@ -265,7 +265,7 @@ So gamma nought in dB is `20 * log10(abs) + 10 * log10(gammaNought)`. In the QGI
 - BPS writes these tables at points 40 to 165 m apart. Between the points the values are interpolated linearly, as BPS does. Only this file is interpolated.
 - The factor counts only the slope across the flight direction. In very steep terrain it can be negative or huge. It is delivered as it is.
 - The file is made after the other two. If it cannot be made, they stay as they are.
-- If it has less data than they have, it is called `..._angles_partial.tiff`, and the report says `The file with the angles is partial: it has data in only <x>% of the area.` This does not change the exit code.
+- If it has clearly less data than they have (by more than 1% of the area, or less than 99% where they have at least 99%), it is called `..._angles_partial.tiff`, and the report says `The file with the angles is partial: it has data in only <x>% of the area.` This does not change the exit code.
 - A run that writes the first two files again removes an earlier third file of the same name.
 
 ### Which products are used
@@ -282,16 +282,16 @@ A pass is one swath on one track in one major cycle, for example `S2_G01_M05_T02
 
 - **One pass on one date** that covers the whole area is used alone (the newest such one), unless another image there is more than 60 days newer (on more than 1% of the area). The plan names a newer image that it does not use.
 - **Otherwise passes are joined**, each with its newest date, the newest on top. In L1A and L1B, older dates of a pass are also added where the newest dates leave ground empty, or where they are more than 60 days newer than what shows there.
-- **One direction**, ascending or descending, is used when it covers the area, but only while no image of the other direction there is more than 180 days newer (except on 1% of the area). So a file can show one direction although an image of the other one is up to 180 days newer. Otherwise both directions can be used, always when that covers at least 1% more. On forested hills, their images can lie about 100 m apart.
+- **One direction**, ascending or descending, is used alone when it covers the area, or when both together would cover less than 1% more. It is not used alone where an image of the other direction is more than 180 days newer (on more than 1% of the area). So a file can leave out images of the other direction that are up to 180 days newer. Otherwise both directions are used. On forested hills, their images can lie about 100 m apart.
 - All bands of a pixel come from the same product. In L1C the outermost 8 samples and 16 lines of a product, where BPS fades it out, show only where no other product has data.
 
 A stack needs at least 3 dates. Where a pass has few dates yet, an L1C file therefore shows an older pass there, which can be much older than the rest. The plan and the tags give the date of each image. `desired_output=L1A` usually shows newer images.
 
 These settings work differently with `tiff_only`:
 
-- `bps_version` counts only for what the job makes. ESA made its products with BPS 4.2.2 to 4.5.0, and the plan names the version of each one. So one file can hold two versions. To have the job use ESA's version for what it makes, set `bps_version` to that version, if the image has it. The files go to the folder of your `bps_version` in any case, for example `outDir/v4.5.0/TIFF/`.
+- `bps_version` counts only for what the job makes. ESA made its products with BPS 4.2.2 to 4.5.0, and the plan names the version of each one. So one file can hold several versions. If all of ESA's products in the plan have the same version, and the image has it, set `bps_version` to it to get a file of one version. The files go to the folder of your `bps_version` in any case, for example `outDir/v4.5.0/TIFF/`.
 - `force_l0=true` leaves out ESA's products. The job makes everything from raw data with your `bps_version`, which takes hours. It is the sure way to a file of one BPS version.
-- `baseline` is a preference among ESA's products: where ESA has a date only in other baselines, the highest one is used. A stack never mixes baselines: it takes yours if at least 3 dates have it, else the set with the newest date. Raw data has a baseline of its own, today always 01. So with `baseline=02` a plan from raw data warns `baseline 02 is not in every cycle: baseline 01, which is, is used`. That is normal, and says nothing about the products that BPS makes.
+- `baseline` is a preference among ESA's products: where ESA has a date only in other baselines, the highest one is used. All dates of a stack have one baseline and come from one BPS version. The job takes your baseline if at least 3 dates have it, else the one with the newest date. Raw data has a baseline of its own, today always 01. So with `baseline=02` a plan from raw data warns `baseline 02 is not in every cycle: baseline 01, which is, is used`. That is normal, and says nothing about the products that BPS makes.
 - `global_coverage` and `mission_phase` are strict: products of another coverage or phase are never used, not even to fill a gap.
 
 ### The plan
@@ -339,22 +339,22 @@ Catalogue searched at 2026-12-27 07:16 UTC; refresh_plan=true searches again.
 - The first line names where the images come from, and `Looked at` how much of the area each source covers, adding up.
 - The line with the two directions appears when the file holds both.
 - `ESA's own stacks usually follow ...`: if you can wait, a later run may need no BPS.
-- `desired_output=L1A needs no BPS here` appears when ESA's L1A covers the area: an L1C file shows the same picture as the L1A file of the same date, and L1A often has newer dates.
+- `desired_output=L1A needs no BPS here` appears when ESA's L1A lacks at most 1% of the area, and BPS must run for L1C or L1A has a newer image. In our tests an L1C file showed the same picture as the L1A file of the same date (see [Reading the values](#reading-the-values)).
 - `The rest of the area can stay empty.` and `Warning:` lines (for example on images of baseline 01, which has more faults than 02) appear when they apply.
 - When BPS makes frames from raw data, the plan also gives the number of BPS runs (`About 4 L1 runs`).
 - When the plan searches raw data it can take a while, and says which pass it is looking at.
 
 ### Partial files
 
-A file is partial, and has `partial` in its name, when less than 99% of the area has data, or when something that the plan chose failed (a product that could not be downloaded or placed, or a stack or frame that BPS could not make). It is delivered like a complete one, and the report and the log say why: `The files are partial: what failed is listed below.` or `... there is no data for the rest.`
+A file is partial, and has `partial` in its name, when less than 99% of the area has data, or when something that the plan chose failed (a product that could not be downloaded or placed, or a stack, date or frame that BPS could not make). It is delivered like a complete one, and the report and the log say why: `The files are partial: what failed is listed below.` or `... there is no data for the rest.` For L1B it begins with `The file is partial:`.
 
 - Where ESA simply has no data, the exit code is still 0. It is 2 only when something failed.
-- To complete a file in a local run, run the same command again: ESA's products stay in `inDir/ESA` after a failure, so only what is missing is downloaded or made. The new file does not say `partial`, and the earlier partial file stays beside it. Delete it yourself.
+- To complete a file in a local run, run the same command again: ESA's products stay in `inDir/ESA` after a failure, so only what is missing is downloaded or made. If nothing fails then, and there is data for the whole area, the new file does not say `partial`. The earlier partial file stays beside it, so delete it yourself.
 
 ### Large areas
 
 - The files cover the whole box around your area, so disk and time grow with it. Read `Disk needed` and `Time` in the plan before a run. In the L1C example above: 6.5 GB to download, 70.8 GB of disk.
-- Memory matters only when BPS runs: see `Memory for stacking` in the plan.
+- More than about 4 GB of memory is needed only when BPS runs. For L1C see `Memory for stacking` in the plan.
 - Beyond 55 degrees of latitude, the outline of the raw data in the catalogue can miss ground that BPS would give. A larger area helps there.
 
 ### In QGIS
@@ -373,9 +373,8 @@ Tick `Create on-the-fly raster instead of writing layer to disk` if you want a v
 
 - **Absolute values** are the square root of beta nought, so the formula above gives beta nought in dB. They are not sigma nought or gamma nought: from geometry alone, the same forest differs by 1.8 dB between 23 and 33 degrees of incidence. For gamma nought, see [The third file](#the-third-file).
 - **Averaging** is your step: the files hold BPS's values unchanged. Square the values, average them, then take `10 * log10`. Do not average dB values.
-- **Two directions**: ascending and descending images of forested hills can lie about 100 m apart.
 - **The phase** of a single image looks like noise and does not continue from one pass to the next. The phase differences between the polarisations of one pixel do have a meaning.
-- **L1C files hold one date of each stack**, so they have no phase differences between dates. An L1C file shows the same picture as the L1A file of the same date: BPS puts that image on the grid of its stack and takes a plane off its phase. Interferometry and tomography need the whole stacks: use `desired_output=L1C` without `tiff_only`.
+- **L1C files hold one date of each stack**, so they have no phase differences between dates. In our tests an L1C file showed the same picture as the L1A file of the same date: BPS puts that image on the grid of its stack and takes a plane off its phase. Interferometry and tomography need the whole stacks: use `desired_output=L1C` without `tiff_only`.
 - **Steep slopes**: where a slope that faces the radar is steeper than the incidence angle (layover), several points on the ground share one sample. Their position is unreliable and some pixels are empty. Nothing is filled in.
 - **Steps in brightness** where two passes meet are normal: the passes differ in date, incidence angle and moisture.
 - **Statistics**: one L1A sample fills about 8 pixels, so statistics over pixels count each sample several times.
@@ -392,16 +391,16 @@ This is for `tiff_only`, and for `desired_output=L1` and `L1C`. What fails does 
 | BPS makes nothing of the first two stacks from ESA's L1A | Does not run BPS again |
 | BPS makes nothing of the first two passes from L0 | Does not try the other passes |
 | A stack needs more memory than there is | Leaves it out and makes the others |
-| BPS cannot run at all (too little memory, no DEM or other folder, no readable AUX file) | With `tiff_only`: delivers ESA's part, or stops after the plan, before any download, if ESA has no part. L1 and L1C: the run stops |
+| BPS cannot run at all (too little memory, no DEM or other folder, no readable AUX file) | With `tiff_only`: delivers ESA's part. Without such a part, and with L1 and L1C, the run stops before it downloads any L1A or L0 |
 | Your MAAP account may not download L0 | Delivers what does not need L0 |
 | The disk is full | Stops BPS. With `tiff_only` it makes the files from what is ready |
 | The third file cannot be made | Delivers the first two |
 | `tiff_only`: the first two files cannot be made | Delivers the BPS products as they are: zips in `products` on ESA MAAP Processing, folders in `L1` or `L1C` in a local run |
 | `tiff_only`: a product cannot be placed on the map | Makes the files from the other products, so that part of the area can stay empty. A product that BPS made is delivered next to the files |
 
-- The exit code is 2 when something failed and you get something, and 1 when you get nothing. A stack that was planned and is not in the file, also one left out for too few dates, counts as failed.
+- The exit code is 2 when something failed and you get something, and 1 when you get nothing. With `tiff_only`, a stack that was planned and is not in the file counts as failed, also one left out for too few dates.
 - A date of a stack that BPS cannot make is a failed line of its own. The stack is made from the other dates if enough remain (2 for `L1C`, 3 with `tiff_only`).
-- On ESA MAAP Processing the downloads of a failed pass or stack are deleted, so that failures do not fill the disk. In a local run they stay, and the next run of the same command takes them.
+- On ESA MAAP Processing the downloads of a failed pass or stack are deleted, so that failures do not fill the disk. In a local run, the next run of the same command uses what is already there.
 - An invalid token stops the run at its start. One that expires later counts as a failed download.
 - A job that MAAP or you stop delivers nothing on MAAP, which saves only the outputs of jobs that end by themselves. A local run goes on at the next start.
 
@@ -548,7 +547,7 @@ When the image is built, it puts ESA's 4.5.0 code for that step into its 4.4.x v
 | `aoi has no surface.` | Your area is only a line or a point. Draw it again. |
 | `No <phase> data for desired_output=... over the area of interest for global_coverage ... (looked at ...).` and then a reason | `tiff_only` only. Do what the reason says: `try desired_output=L1A` (L1C needs 3 dates), `try mission_phase=...`, or check the coordinates. After `Not usable:` come dates whose raw data lacks a file that BPS needs: try again some days later. `... product names were not understood`: tell the maintainer. |
 | `Could not download ... If ESA has replaced this product, run again with refresh_plan=true.` | `tiff_only` only. The files are partial. Run the same command again: products on your disk are not downloaded twice. If it fails again, set `refresh_plan=true`. On ESA MAAP Processing just start a new job. |
-| `Download failed: ...` | L1 and L1C. The pass or stack is left out. Run the same command again. |
+| `Download failed: ...` | L1, L1C, and what BPS makes with `tiff_only`. The pass or stack is left out. Run the same command again. |
 | `It cannot be placed on the map: ...` or `No product can be placed on the map.` | `tiff_only` only. The product is incomplete or damaged, and the message says how. If ESA made it, `force_l0=true` makes it again from raw data. |
 | `No pixel of the area has data.`, `BPS made no product over the area of interest.` or `No product could be downloaded or made.` | `tiff_only` only. If the report lists failures, fix those first. Else the images end before your area, although their outlines in the catalogue reach it: choose a larger area or another `global_coverage`. For L1C `run.log` says if too few dates were left for a stack; then a larger area does not help. |
 | `BPS finished without <swath>_DGM__1S.` | `L1B` with `tiff_only` only. The frame is missing in the file; see its BPS log in `outDir/v<version>/logs/`. |
