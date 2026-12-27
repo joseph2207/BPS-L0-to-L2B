@@ -209,8 +209,16 @@ def _run(cmd: str, env, log_holder: list) -> int:
     plan, reused = plan_mod.load_or_build(cfg, out_dir)
     log.info("%s plan:\n%s", "Saved" if reused else "New", plan_mod.format_plan(plan))
     if cfg.tiff_only and tiffplan.needs_bps(plan):
-        resources = bps_needs()
-        log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
+        try:
+            resources = bps_needs()
+            log.info("Resources: %s", ", ".join(f"{n}={d}" for n, d in resources.items()))
+        except preflight.PreflightError as e:
+            units = [u for u in plan["tiff"]["units"] if u["product"]]
+            if not units:
+                raise
+            log.warning("BPS cannot run here, so only what ESA made is delivered: %s", e)
+            # without BPS's units, which check_limits would take for downloads
+            plan = plan | {"passes": {}, "l1a": {}, "no_bps": str(e), "tiff": plan["tiff"] | {"units": units}}
     plan_mod.check_limits(plan, cfg, in_dir, out_dir)
     if cmd == "plan" or cfg.plan_only:
         log.info("Plan written to %s. Nothing was downloaded.", out_dir / "plan.json")

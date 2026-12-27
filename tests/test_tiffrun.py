@@ -1,6 +1,7 @@
 """The run of tiff_only, with the BPS stub and a stand-in for tiffrun.step: geotiff.py needs GDAL, which this env lacks
 (tests/test_geotiff.py checks it)."""
 import dataclasses
+import hashlib
 import json
 import logging
 import shutil
@@ -10,9 +11,10 @@ import pytest
 from shapely.geometry import box
 
 from bpsrun import download, intellect, l1run, tiffplan, tiffrun
+from bpsrun.preflight import PreflightError
 from bpsrun.runner import Context, RunError, run_all, ver_dir
 from tests.test_l1crun import S1, S2, make_l1cctx, shorten_cycle2, zips  # noqa: F401  (make_l1cctx is a fixture)
-from tests.test_l1run import (FULL, P1, P2, SECRET, count, given_choices, make_l1ctx, told,  # noqa: F401
+from tests.test_l1run import (FULL, NO_ROOM, P1, P2, SECRET, count, given_choices, make_l1ctx, told,  # noqa: F401
                               units_raise)  # (count is a fixture)
 from tests.test_runner import FakeToken, srv  # noqa: F401  (srv is a fixture)
 from tests.test_tiffplan import CASE1, esa, plan_of, tiff_cfg
@@ -27,22 +29,26 @@ class Step:
 
     def __init__(self):
         self.asked, self.error, self.skipped, self.unplaced, self.typical = [], None, [], None, {}
+        self.names, self.reports, self.share, self.rfi, self.angles_error = [], [], 1.0, {}, None
 
-    def __call__(self, ctx, request):
+    def __call__(self, ctx, request, name="TIFF"):
         self.asked.append(json.loads(json.dumps(request)))
+        self.names.append(name)
         self.report = json.loads((ctx.out_dir / "run_report.json").read_text())
+        self.reports.append(self.report)
         for kind, path in request["files"].items():
             Path(path).write_text(f"{kind} {len(self.asked)}")
         paths = [Path(p["path"]) for p in request["products"]]
         skipped = self.skipped + [{"id": p.name, "why": "it has no annotation"} for p in paths
                                   if p.parent.name == self.unplaced]
-        if self.error:  # and the files stay, as when it is killed
-            return {"ok": False, "error": self.error, "skipped": skipped}
+        error = self.angles_error if name == "TIFF_angles" else self.error
+        if error:  # and the files stay, as when it is killed
+            return {"ok": False, "error": error, "skipped": skipped}
         products = [{"id": i, "start": f"{i[15:19]}-{i[19:21]}-{i[21:23]}T10:00:00", "direction": "ascending",
                      "version": "4.3.2", "made_by": p["made_by"], "typical": self.typical.get(i, .2),
-                     "outline": OUTLINE} for p in request["products"]
+                     "rfi_corrected": self.rfi.get(i, True), "outline": OUTLINE} for p in request["products"]
                     if (i := Path(p["path"]).name) not in [s["id"] for s in skipped]]
-        return {"ok": True, "share": 1.0, "bands": ["HH"], "products": products, "skipped": skipped}
+        return {"ok": True, "share": self.share, "bands": ["HH"], "products": products, "skipped": skipped}
 
 
 @pytest.fixture
@@ -141,9 +147,10 @@ def test_esas_products_are_downloaded_and_drawn(esactx, srv, step, keep):  # noq
                                "message": "100.0% of the area has data."}]
     assert rep["tiff"] == {
         "level": "ESA's L1A", "shares": t["shares"], "share_on_paper": t["share"], "share_with_data": 1.0,
+        "partial": False,
         "bps_version_used": False, "newer": t["newer"],
         "products": [{"id": i, "pass": pid, "date": day, "direction": "ascending", "bps_version": "4.3.2",
-                      "made_by": "ESA", "typical": .2, "outline": OUTLINE} for i, pid, day in (
+                      "made_by": "ESA", "typical": .2, "rfi_corrected": True, "outline": OUTLINE} for i, pid, day in (
                           (new, "S1_G01_M05_T030", "2026-10-24"), (old, "S3_G01_M04_T030", "2026-08-13"))]}
     assert t["newer"]["pass"] == "S2_G01_M06_T030"
     assert set(rep) == {"bps_version", "image", "inputs", "searched_at", "inputs_fingerprint", "left_out", "targets",
@@ -194,7 +201,7 @@ def test_products_made_from_l0_are_drawn(l0ctx, step):
     assert [(p["pass"], p["date"], p["made_by"]) for p in t["products"]] == [
         (P1, "2026-10-30", "this job")] * 2 + [(P2, "2026-10-28", "this job")] * 2
     assert set(rep["passes"]) == {P1, P2} and rep["aux"] and rep["tag"] == "04.45"  # what run_l1 reports stays
-    assert set(rep["timings"]["seconds"]) == {"aux", "passes", "tiff"} and saved(ctx) == rep
+    assert set(rep["timings"]["seconds"]) == {"aux", "download", "passes", "tiff"} and saved(ctx) == rep
     assert not (ctx.out_dir / "products").exists()
 
 
@@ -220,7 +227,9 @@ def test_a_frame_without_its_l1b_product_counts_as_failed(l0ctx, step, monkeypat
     bad = f"{P1}_F017_C02"
     tiff_, failed = rep["targets"]
     assert (failed["id"], failed["status"], failed["message"]) == (bad, "failed", "BPS finished without S3_DGM__1S.")
-    assert tiff_["status"] == "done" and len(step.asked[0]["products"]) == 3 and rep["exit_code"] == 2
+    assert tiff_["message"] == "100.0% of the area has data. The file is partial: what failed is listed below."
+    assert tiff_["status"] == "done" and tiff_["id"].endswith("_BPS4.4.5_partial")
+    assert len(step.asked[0]["products"]) == 3 and rep["exit_code"] == 2
     assert step.asked[0]["left_out"] == [f"{bad}: BPS finished without S3_DGM__1S."]
     assert bad not in [u["id"] for u in rep["made"]]
 
@@ -252,30 +261,20 @@ def test_frames_that_make_no_stack_are_named_in_the_files(make_l1cctx, stub_bin,
 
 # --- when something fails
 
-def test_a_product_that_cannot_be_downloaded_stops_the_run(esactx, srv, step):  # noqa: F811
-    ctx = esactx()
-    old, new = ids(ctx)
-    del srv.routes["GET", f"/{new}.zip"]
-    with pytest.raises(RunError) as e:
-        run_all(ctx)
-    assert str(e.value) == (f"Could not download {new}: download failed after 5 attempts: HTTP 404. If ESA has "
-                            "replaced this product, run again with refresh_plan=true.")
-    assert not step.asked and not (ver_dir(ctx) / "TIFF").exists()
-    assert download.done_dir(ctx.in_dir / "ESA", old)  # running again continues from here
-
-
 def test_a_product_that_cannot_be_placed_is_named(esactx, step):
     ctx = esactx()
     old, new = ids(ctx)
     step.skipped = [{"id": old, "why": "its latitude and longitude tables are empty"}]
     rep = run_all(ctx)
     tiff_, bad = rep["targets"]
-    name = "L1A_N0129_E11385_20261024_20261024_ESA"  # the dates of what the files hold
+    name = "L1A_N0129_E11385_20261024_20261024_ESA_partial"  # the dates of what the files hold
     assert (tiff_["id"], tiff_["status"]) == (name, "done")
     assert tiff_["products"] == [str(p) for p in sorted((ver_dir(ctx) / "TIFF").iterdir())]
     assert bad == {"id": old, "kind": "L1A", "status": "failed", "products": [],
                    "message": "It cannot be placed on the map: its latitude and longitude tables are empty"}
     assert [p["id"] for p in rep["tiff"]["products"]] == [new] and rep["exit_code"] == 2
+    assert rep["tiff"]["partial"] and all(download.done_dir(ctx.in_dir / "ESA", i) for i in (old, new))
+    assert tiff_["message"] == "100.0% of the area has data. The files are partial: what failed is listed below."
 
 
 @pytest.mark.parametrize("bad, n, units", [(f"{P2}_F018_C01", 3, sorted(UNITS)), (S1, 4, [S1, S2])])
@@ -289,6 +288,7 @@ def test_a_product_of_bps_that_cannot_be_placed_is_delivered(
     rep = run_all(ctx)
     tiff_, product, unit = rep["targets"]
     assert (tiff_["kind"], tiff_["status"], len(tiff_["products"])) == ("TIFF", "done", 2)
+    assert tiff_["id"].endswith("_partial")
     assert (product["status"], product["message"]) == ("failed", "It cannot be placed on the map: it has no annotation")
     names = [Path(p).name for p in unit["products"]]
     assert (unit["id"], unit["status"]) == (bad, "done") and product["id"] in names
@@ -307,7 +307,7 @@ def test_a_failure_leaves_a_hole(l0ctx, step, monkeypatch, bad):
     assert [Path(p["path"]).parent.name for p in step.asked[0]["products"]] == [u for u in UNITS if u != bad]
     assert step.asked[0]["left_out"] == [f"{bad}: {why}"]
     tiff_, failed = rep["targets"]
-    assert (tiff_["id"], tiff_["status"], failed["id"]) == (f"L1A_{FROM_L0}", "done", bad)
+    assert (tiff_["id"], tiff_["status"], failed["id"]) == (f"L1A_{FROM_L0}_partial", "done", bad)
     assert failed["message"] == f"{why}\nstub: failing on request"
     assert len(rep["made"]) == 3 and rep["exit_code"] == 2
 
@@ -333,7 +333,7 @@ def test_a_date_that_drops_out_of_its_stack_is_named(make_l1cctx, stub_bin, step
     why = f"BPS reported a failure; see {ver_dir(ctx) / 'logs' / f'L1_{bad}.log'}"
     assert step.asked[0]["left_out"] == [f"{bad}: {why}"]
     tiff_, failed = rep["targets"]
-    assert (tiff_["status"], len(tiff_["products"])) == ("done", 2)
+    assert (tiff_["status"], len(tiff_["products"])) == ("done", 2) and tiff_["id"].endswith("_partial")
     assert failed == {"id": bad, "kind": "L1", "status": "failed", "products": [],
                       "message": f"{why}\nstub: failing on request", "inputs": failed["inputs"]}
     assert failed["inputs"]["frame"]["id"] == 17
@@ -511,6 +511,8 @@ def test_the_step_runs_geotiff_with_the_python_of_the_chosen_bps(esactx):
     assert Path(script) == Path(tiffrun.__file__).with_name("geotiff.py")
     assert Path(path).parent == ctx.work_root / "tiff" and json.loads(asked) == request
     assert not (ctx.work_root / "tiff").exists()
+    tiffrun.step(ctx, request, "TIFF_angles")
+    assert (ver_dir(ctx) / "logs" / "TIFF_angles.log").is_file()
 
 
 @pytest.mark.parametrize("script, why", [
@@ -540,3 +542,291 @@ def test_bps_products_are_delivered_whatever_happens_to_the_step(l0ctx, script, 
     rep = run_all(ctx)
     assert rep["targets"][0]["status"] == "failed" and rep["targets"][0]["message"].startswith(why)
     assert len(zips(ctx)) == 12 and rep["exit_code"] == 2 and not list((ver_dir(ctx) / "TIFF").iterdir())
+
+
+# --- ESA's products and BPS's in one run
+
+@pytest.fixture
+def mixedctx(l0ctx, esactx):
+    """make(out, **cfg): l0ctx's two passes, and two products of ESA of August and October."""
+    def make(out="L1A", **kw):
+        ctx, tf = l0ctx(out), esactx(out).plan["tiff"]
+        ctx.plan["tiff"] |= {"units": tf["units"], "level": f"ESA's {out} and L0"}
+        ctx.cfg = dataclasses.replace(ctx.cfg, **kw)
+        ctx.token = FakeToken()
+        return ctx
+    return make
+
+
+MIXED = "L1A_N0915_W07965_20260813_20261030_ESA_BPS4.4.5"
+REPLACED = "If ESA has replaced this product, run again with refresh_plan=true."
+
+
+def names(step):
+    """The products of the last request: ESA's by their name, BPS's by the folder of their unit."""
+    return [Path(p["path"]).name if p["made_by"] == "ESA" else Path(p["path"]).parent.name
+            for p in step.asked[-1]["products"]]
+
+
+def sha(ids):
+    return hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+
+
+def stop_bps(monkeypatch, error):
+    def stop(ctx):
+        raise error
+    monkeypatch.setattr(l1run, "choose_aux", stop)
+
+
+STOPS = [PreflightError("Too little memory."), RunError("No readable AUX_INS."), ValueError("out of the units")]
+
+
+def test_products_of_esa_and_of_bps_make_one_file(mixedctx, step, monkeypatch):
+    ctx, real, bps = mixedctx(), l1run.run_l1, []
+
+    def run_l1(c):
+        rep = real(c)
+        bps.append(rep["inputs_fingerprint"])
+        return rep
+    monkeypatch.setattr(l1run, "run_l1", run_l1)
+    rep = run_all(ctx)
+    old, new = ids(ctx)
+    assert names(step) == [old, new, *UNITS]  # oldest first
+    assert step.asked[0]["tags"] == {"BPS_VERSION": "4.4.5 for what this job made. ESA made the other products"}
+    (t,) = rep["targets"]
+    assert (t["id"], t["status"], rep["exit_code"]) == (MIXED, "done", 0)
+    assert [p["made_by"] for p in rep["tiff"]["products"]] == ["this job"] * 4 + ["ESA"] * 2
+    assert len(rep["made"]) == 4 and rep["bps_version"] == "4.4.5" and rep["tiff"]["partial"] is False
+    assert rep["tiff"]["bps_version_used"] is True and rep["inputs_fingerprint"] == sha([bps[0], *sorted([old, new])])
+    assert not list((ctx.in_dir / "ESA").iterdir()) and saved(ctx) == rep
+
+
+def test_one_maker_alone_keeps_its_fingerprint(l0ctx, esactx, step, monkeypatch):
+    ctx = esactx()
+    assert run_all(ctx)["inputs_fingerprint"] == sha(sorted(ids(ctx)))
+    real, bps = l1run.run_l1, []
+
+    def run_l1(c):
+        rep = real(c)
+        bps.append(rep["inputs_fingerprint"])
+        return rep
+    monkeypatch.setattr(l1run, "run_l1", run_l1)
+    assert run_all(l0ctx())["inputs_fingerprint"] == bps[0]
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_product_that_cannot_be_downloaded_is_tried_again_and_left_out(mixedctx, srv, step, again,  # noqa: F811
+                                                                         monkeypatch):
+    ctx = mixedctx()
+    old, new = ids(ctx)
+    route = srv.routes.pop(("GET", f"/{new}.zip"))
+    if again:
+        real = l1run.run_l1
+
+        def back(c):
+            srv.routes["GET", f"/{new}.zip"] = route
+            return real(c)
+        monkeypatch.setattr(l1run, "run_l1", back)
+    rep = run_all(ctx)
+    assert names(step) == [old, *[new] * again, *UNITS]
+    t, *failed = rep["targets"]
+    if again:
+        assert (t["id"], t["status"], failed, rep["exit_code"]) == (MIXED, "done", [], 0)
+        return
+    why = f"Could not download {new}: download failed after 5 attempts: HTTP 404. {REPLACED}"
+    assert (t["id"], t["status"], rep["exit_code"]) == (f"{MIXED}_partial", "done", 2)
+    assert failed == [{"id": new, "kind": "L1A", "status": "failed", "products": [], "message": why}]
+    assert step.asked[0]["left_out"] == [f"{new}: {why}"]
+    assert all(Path(p).name.startswith(t["id"]) for p in t["products"]) and len(t["products"]) == 2
+    assert download.done_dir(ctx.in_dir / "ESA", old)  # a rerun continues from here
+
+
+@pytest.mark.parametrize("error", [*STOPS, "no_bps"])
+def test_esas_part_is_delivered_when_bps_cannot_start(mixedctx, step, monkeypatch, error):
+    ctx = mixedctx()
+    if error == "no_bps":
+        error = "Docker has only 4 GB."
+        ctx.plan |= {"passes": {}, "l1a": {}, "no_bps": error}
+        why = error
+    else:
+        stop_bps(monkeypatch, error)
+        why = f"ValueError: {error}" if isinstance(error, ValueError) else str(error)
+    rep = run_all(ctx)
+    t, failed = rep["targets"]
+    assert (t["id"], t["status"], rep["exit_code"]) == (
+        "L1A_N0915_W07965_20260813_20261024_ESA_partial", "done", 2)
+    assert failed == {"id": "BPS", "kind": "L1A", "status": "failed", "products": [], "message": why}
+    assert names(step) == ids(ctx) and saved(ctx) == rep and rep["tiff"]["bps_version_used"] is False
+
+
+@pytest.mark.parametrize("error", STOPS)
+def test_without_esas_part_what_stops_bps_stops_the_job(l0ctx, step, monkeypatch, error):
+    ctx = l0ctx()
+    stop_bps(monkeypatch, error)
+    with pytest.raises(type(error)):
+        run_all(ctx)
+    assert not step.asked
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_a_full_disk_during_a_download_leaves_bps_out(mixedctx, step, count, monkeypatch, first):  # noqa: F811
+    ctx = mixedctx()
+    old, new = ids(ctx)
+    real, tried = download.fetch, []
+
+    def fetch(p, dest, token):
+        tried.append(p["id"])
+        if p["id"] == (old if first else new):
+            raise FULL
+        return real(p, dest, token)
+    monkeypatch.setattr(download, "fetch", fetch)
+    rep = run_all(ctx)
+    full = f"Could not download {old if first else new}: The disk is full. {REPLACED}"
+    want = {"BPS": NO_ROOM, old: full, new: NO_ROOM} if first else {"BPS": NO_ROOM, new: full}
+    assert {t["id"]: t["message"] for t in rep["targets"][1 - first:] if t["status"] == "failed" and t["kind"] != "TIFF"
+            } == want
+    assert tried == ([old] if first else [old, new]) and count() == [] and ctx.full
+    assert rep["exit_code"] == (1 if first else 2)
+    if not first:
+        assert names(step) == [old]
+
+
+def test_what_is_downloaded_is_drawn_although_the_disk_is_full(esactx, step, monkeypatch):
+    ctx = esactx()
+    old, new = ids(ctx)
+    run_all(dataclasses.replace(ctx, cfg=dataclasses.replace(ctx.cfg, keep_l1c=True)))
+    download.remove(ctx.in_dir / "ESA", old)
+    real = download.fetch
+
+    def fetch(p, dest, token):
+        if p["id"] == old:
+            raise FULL
+        return real(p, dest, token)
+    monkeypatch.setattr(download, "fetch", fetch)
+    run_all(ctx)
+    assert names(step) == [new]
+
+
+def test_nothing_at_all(mixedctx, srv, step, monkeypatch):  # noqa: F811
+    stop_bps(monkeypatch, PreflightError("Too little memory."))
+    ctx = mixedctx()
+    old, new = ids(ctx)
+    for k in [k for k in srv.routes if k[1].endswith(".zip")]:
+        del srv.routes[k]
+    rep = run_all(ctx)
+    assert [(t["id"], t["status"]) for t in rep["targets"][1:]] == [("BPS", "failed"), (old, "failed"), (new, "failed")]
+    t = rep["targets"][0]
+    assert (t["status"], t["message"], t["products"]) == ("failed", "No product could be downloaded or made.", [])
+    assert rep["exit_code"] == 1 and not step.asked and saved(ctx) == rep and rep["tiff"]["partial"] is False
+
+
+@pytest.mark.parametrize("out, share, message", [
+    ("L1A", .985, "98.5% of the area has data. The files are partial: there is no data for the rest."),
+    ("L1B", .985, "98.5% of the area has data. The file is partial: there is no data for the rest."),
+    ("L1A", .99, "99.0% of the area has data.")])
+def test_less_than_the_whole_area_is_partial(esactx, step, out, share, message):
+    ctx, step.share = esactx(out), share
+    rep = run_all(ctx)
+    t = rep["targets"][0]
+    assert t["message"] == message and rep["exit_code"] == 0 and rep["tiff"]["partial"] is (share < .99)
+    assert t["id"].endswith("_ESA_partial" if share < .99 else "_ESA")
+    assert not list((ctx.in_dir / "ESA").iterdir())  # nothing failed, so nothing is kept for a rerun
+
+
+@pytest.mark.parametrize("planned", [True, False])
+def test_a_planned_stack_without_enough_dates_counts_as_failed(make_l1cctx, stub_bin, step, planned):  # noqa: F811
+    ctx = tiff(make_l1cctx(stub_bin(), 3), "L1C")
+    sid = f"{P2}_F019"
+    ctx.plan |= {"l1a": {}, "starts": {sid: {"start": "L0", "why": "x"}} if planned else {},
+                 "passes": {P2: ctx.plan["passes"][P2]}}
+    shorten_cycle2(ctx, P2)
+    rep = run_all(ctx)
+    why = "L0 has 2 dates of it and a stack needs 3 to 7"
+    assert step.asked[0]["left_out"] == [f"{sid}: {why}"]
+    failed = [t for t in rep["targets"] if t["status"] == "failed"]
+    assert failed == ([{"id": sid, "kind": "L1C", "status": "failed", "products": [], "message": why}]
+                      if planned else [])
+    assert rep["tiff"]["partial"] is planned and rep["exit_code"] == (2 if planned else 0)
+
+
+def test_the_planned_stacks_of_a_pass_that_is_left_out_count_as_failed(make_l1cctx, stub_bin, step):  # noqa: F811
+    ctx = tiff(make_l1cctx(stub_bin(), 3), "L1C")
+    sid = f"{P2}_F017"
+    ctx.plan |= {"l1a": {}, "starts": {sid: {"start": "L0", "why": "x"}, f"{P2}_F099": {"start": "skip", "why": "y"}}}
+    ps = ctx.plan["passes"][P2]
+    ps["cycles"] = ps["cycles"][:2]
+    rep = run_all(ctx)
+    assert told(rep["targets"][1:])[sid] == "L0 has too few dates of its pass for a stack."
+    assert [t["id"] for t in rep["targets"] if t["status"] == "failed"] == [sid] and rep["tiff"]["partial"]
+
+
+def test_the_third_file_is_made_after_the_other_two(esactx, step):
+    ctx = esactx(tiff_angles=True)
+    ctx.cfg = dataclasses.replace(ctx.cfg, tiff_angles=True)
+    old, new = ids(ctx)
+    step.skipped = [{"id": old, "why": "it has no annotation"}]
+    rep = run_all(ctx)
+    folder, name = ver_dir(ctx) / "TIFF", rep["targets"][0]["id"]
+    first, second = step.asked
+    assert step.names == ["TIFF", "TIFF_angles"]
+    assert second == first | {"files": {"angles": str(folder / f"{name}_angles.part")},
+                              "products": first["products"][1:], "left_out": [f"{old}: it has no annotation"]}
+    assert step.reports[1]["targets"][0]["products"] == [str(folder / f"{name}_{c}.tiff") for c in ("abs", "phase")]
+    files = [folder / f"{name}_{c}.tiff" for c in ("abs", "phase", "angles")]
+    assert rep["targets"][0]["products"] == [str(f) for f in files] and sorted(folder.iterdir()) == sorted(files)
+    assert saved(ctx) == rep and rep["exit_code"] == 2
+
+
+def test_no_third_file_without_the_first_two(mixedctx, step):
+    step.error = "No pixel of the area has data."
+    ctx = mixedctx(tiff_angles=True)
+    ctx.export = True
+    rep = run_all(ctx)
+    units = [t for t in rep["targets"] if t["id"] in UNITS]
+    assert sorted((u["id"], u["status"]) for u in units) == sorted((u, "done") for u in UNITS) and len(zips(ctx)) == 12
+    assert all(download.done_dir(ctx.in_dir / "ESA", i) for i in ids(ctx))
+    assert rep["exit_code"] == 2 and step.names == ["TIFF"] and rep["tiff"]["partial"] is False
+
+
+@pytest.mark.parametrize("how", ["answer", "OSError"])
+def test_a_failed_third_file_leaves_the_first_two(mixedctx, step, monkeypatch, how):
+    why = "GDAL could not write the files."
+    if how == "answer":
+        step.angles_error = why
+    else:
+        def fail(ctx, request, name="TIFF"):
+            if name == "TIFF_angles":
+                Path(request["files"]["angles"]).write_text("half")
+                raise OSError("boom")
+            return step(ctx, request, name)
+        monkeypatch.setattr(tiffrun, "step", fail)
+        why = "The TIFF step could not run: boom"
+    ctx = mixedctx(tiff_angles=True)
+    rep = run_all(ctx)
+    t, failed = rep["targets"]
+    assert (t["id"], t["status"], len(t["products"]), rep["exit_code"]) == (MIXED, "done", 2, 2)
+    assert failed == {"id": f"{MIXED}_angles", "kind": "TIFF", "status": "failed", "products": [], "message": why}
+    assert sorted(str(p) for p in (ver_dir(ctx) / "TIFF").iterdir()) == t["products"] and saved(ctx) == rep
+    assert all(download.done_dir(ctx.in_dir / "ESA", i) for i in ids(ctx))
+
+
+@pytest.mark.parametrize("share, raw, said", [
+    (.921, True, ["Without BPS's correction of radio interference: {}, {}",
+                  "Only 92.1% of the area has data, but the plan said 97.4%. Very steep mountains can leave holes."]),
+    (.965, False, [])])
+def test_what_the_log_says_of_the_files(esactx, step, caplog, share, raw, said):
+    ctx = esactx()
+    old, new = ids(ctx)
+    ctx.plan["tiff"]["share"], step.share = .974, share
+    step.rfi = {old: False, new: False} if raw else {old: None}
+    caplog.set_level(logging.INFO)
+    run_all(ctx)
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith(("Without BPS", "Only "))]
+    assert lines == [x.format(old, new) for x in said]
+
+
+def test_the_name_says_who_made_what_the_files_hold(mixedctx, step):
+    ctx = mixedctx()
+    step.skipped = [{"id": i, "why": "it has no annotation"} for i in ids(ctx)]
+    t = run_all(ctx)["targets"][0]
+    assert t["id"] == f"L1A_{FROM_L0}_partial"

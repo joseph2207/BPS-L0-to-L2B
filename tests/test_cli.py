@@ -18,7 +18,7 @@ from bpsrun.auth import AuthError, Token
 from tests.test_intellect import all_bytes, report_text
 from tests.test_l1run import FULL, told, units_raise
 from tests.test_runner import make_plan, srv  # noqa: F401  (srv is a fixture)
-from tests.test_tiffplan import esa
+from tests.test_tiffplan import esa, plan_of
 from tests.test_tiffrun import Step
 
 PROPS = """aoi=POLYGON((-60.5 5.2, -60.2 5.2, -60.2 5.4, -60.5 5.4, -60.5 5.2))
@@ -687,22 +687,43 @@ def test_a_download_of_esas_products_that_was_cut_short_is_removed(tmp_path):
 
 
 def test_a_full_disk_drops_esas_products_to_save_the_report(l1_catalogue, monkeypatch):
-    env, seen = l1_catalogue, {}
+    env = l1_catalogue
     esas_dates(env, "STA__1S")
 
     def full(p, dest, token):
         dest.mkdir(parents=True)
         raise OSError(errno.ENOSPC, "No space left on device", str(dest / "x.zip.part"))
-
-    def hard(code):
-        seen["esa"] = (env["work"] / "inDir" / "ESA").exists()
-        raise SystemExit(code)
     monkeypatch.setattr(download, "fetch", full)
-    monkeypatch.setattr(cli, "_hard_exit", hard)
     env["INTELLECT_OUTPUTS"] = "1"
-    with pytest.raises(SystemExit):
-        go(env, props=L1C_TIFF)
-    assert seen == {"esa": False} and "The disk is full" in report_text(env["work"] / "outDir")
+    assert go(env, props=L1C_TIFF) == 1
+    assert not (env["work"] / "inDir" / "ESA").exists()
+    assert "The disk is full." in report_text(env["work"] / "outDir", "run_report.json")
+
+
+@pytest.mark.parametrize("extra", ["", "plan_only=true\n"])
+def test_esas_part_is_delivered_where_bps_cannot_run(env, monkeypatch, srv, capsys, extra):
+    area = box(-60.5, 5.2, -60.2, 5.4)
+    plan = plan_of([esa(geometry=area.buffer(1))], area, "L1A")
+    for u in plan["tiff"]["units"]:
+        p = srv.product(u["product"]["id"])
+        u["product"] |= {"href": p["href"], "size": p["size"]}
+    plan["passes"] = {"S1_G01_M06_T001": {}}  # nothing may read it where BPS cannot run
+    plan["tiff"]["units"].append(plan["tiff"]["units"][0] | {"product": None})
+    with_plan(env, monkeypatch, plan)
+    monkeypatch.setattr(preflight, "memory_gb", lambda: 4.0)
+    monkeypatch.setattr(tiffrun, "step", Step())
+    code = go(env, props=L1A_TIFF.replace(L1A_TIFF.splitlines()[0], PROPS.splitlines()[0]) + extra)
+    said = capsys.readouterr().out
+    memory = "Docker has only 4.0 GB of memory; BPS needs at least 20 GB."
+    warning = f"BPS cannot run here, so only what ESA made is delivered: {memory}"
+    assert said.index("GeoTIFF of the area, L1A: ") < said.index(warning)
+    if extra:
+        assert code == 0 and not srv.hits
+        return
+    rep = l1_report(env)
+    t, failed = rep["targets"]
+    assert code == 2 and t["id"].endswith("_ESA_partial") and len(t["products"]) == 2
+    assert failed["id"] == "BPS" and failed["message"].startswith(memory)
 
 
 # --- tiff_only: the whole job, with the real geotiff.py ---
