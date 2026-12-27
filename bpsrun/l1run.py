@@ -345,7 +345,8 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
     for fr, rs in by_frame.items():
         if str(fr) in skip:
             covered.append(fr)
-            ctx.log.info("%s frame %03d: covered by %s", pid, fr, skip[str(fr)])
+            by = "ESA's L1A" if skip[str(fr)] in ctx.plan.get("l1a", ()) else skip[str(fr)]  # plain L1C names the stack
+            ctx.log.info("%s frame %03d: not needed%s", pid, fr, f", covered by {by}" if by else "")
         elif fr in known:
             if known[fr].intersects(aoi):
                 kept.append(fr)

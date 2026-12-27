@@ -624,12 +624,22 @@ def test_run_all_hands_l1_to_run_l1(ctx, monkeypatch):
 
 def test_frames_covered_by_l1a_are_not_processed(l1ctx, count, caplog):
     caplog.set_level("INFO")
-    l1ctx.plan["passes"][P1]["skip"] = {"17": "S3_G01_M05_T030_F017"}
+    l1ctx.plan["passes"][P1]["skip"] = {"17": "S3_G01_M05_T030_F017"}  # the stack that L1C is made of from ESA's L1A
+    l1ctx.plan["l1a"] = {"S3_G01_M05_T030_F017": {}}
     r = run_pass(l1ctx, P1, given_choices(l1ctx))
     assert count() == ["L1F", "L1F", "L1", "L1"]
     assert [u["id"] for u in r["results"]] == UNITS[2:]
     assert r["info"]["covered"] == [17] and r["info"]["frames_processed"] == 1
-    assert f"{P1} frame 017: covered by S3_G01_M05_T030_F017\n" in caplog.text
+    assert f"{P1} frame 017: not needed, covered by ESA's L1A\n" in caplog.text
+
+
+@pytest.mark.parametrize("has, said", [("ESA's L1C", ", covered by ESA's L1C"), (None, "")])
+def test_what_has_a_skipped_frame_of_tiff_only_is_said_when_something_has(l1ctx, caplog, has, said):
+    caplog.set_level("INFO")
+    l1ctx.plan["passes"][P1]["skip"] = {"17": has}
+    l1ctx.plan["l1a"] = {}
+    run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert f"{P1} frame 017: not needed{said}\n" in caplog.text
 
 
 def test_a_pass_skips_the_frames_that_esa_has_of_a_date(l1ctx, count):

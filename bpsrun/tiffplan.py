@@ -414,29 +414,42 @@ def _from_l0(d: dict, cfg) -> tuple[dict, dict]:
         entries = [e for e in ps["cycles"] if e["raw0s"]["id"] in unit]
         if not entries:
             continue
-        for e in entries:
-            u, estimated = unit[e["raw0s"]["id"]], _l0_frames(e)
-            guess = u["guess"].intersection(cfg.aoi)
-            e["est_frames"] = len(estimated)
-            e["est_runs"] = (sum(fp.intersects(cfg.aoi) for f, fp in u["frames"].items() if f not in u["skip"])
-                             + sum(fp.intersects(guess) for fp in estimated))
-            if u["skip"] and not stacks:
-                e["skip"] = sorted(u["skip"])
         l1a = [r for r in d["l1a"] if r["pass"] == pid]
         known = {f: unary_union([r["full"] for r in l1a if r["frame"] == f]) for f in sorted({r["frame"] for r in l1a})}
         over = [f for f, fp in known.items() if fp.intersects(cfg.aoi)]
+
+        def skip(units, dates):
+            """What these units must not make: also a frame that reaches the area on none of these dates, but on others,
+            because run_pass makes every frame that reaches it on any date of the pass."""
+            no = {f for u in units for f in u["skip"]}
+            for f in over:
+                held = [u["frames"][f] for u in units if f in u["frames"]]
+                # a stack has the footprints of its newest date alone: ESA's L1A tells those of the others
+                own = [r["full"] for r in l1a if r["frame"] == f and r["cycle"] in dates] or held
+                if held and not any(fp.intersects(cfg.aoi) for fp in own):
+                    no.add(f)
+            return no
+        no_stack = skip([unit[e["raw0s"]["id"]] for e in entries], {e["cycle"] for e in entries}) if stacks else set()
+        for e in entries:
+            u, estimated = unit[e["raw0s"]["id"]], _l0_frames(e)
+            no = no_stack if stacks else skip([u], {e["cycle"]})
+            guess = u["guess"].intersection(cfg.aoi)
+            e["est_frames"] = len(estimated)
+            e["est_runs"] = (sum(f in over and f not in no for f in u["frames"])
+                             + sum(fp.intersects(guess) for fp in estimated))
+            if no and not stacks:
+                e["skip"] = sorted(no)
         # run_pass judges a known frame on ESA's footprint alone. Of one beside the area that ESA has cut short on every
         # date (the next frame starts 19 s later), BPS may make more: run_pass estimates it itself
         whole = {r["frame"] for r in l1a if (r["stop"] - r["start"]).total_seconds() >= 19}
         known = {f: fp for f, fp in known.items() if f in over or f in whole}
         passes[pid] = ps | {"cycles": entries, "known": {str(f): fp.wkt for f, fp in known.items()}}
         if stacks:
-            skip = {f for e in entries for f in unit[e["raw0s"]["id"]]["skip"]}
-            passes[pid]["skip"] = {str(f): above.get((pid, f), "other products") for f in sorted(skip)}
+            passes[pid]["skip"] = {str(f): above.get((pid, f)) for f in sorted(no_stack)}
             why = "force_l0" if cfg.force_l0 else "ESA has neither an L1C nor enough L1A dates of it"
             made = {e["l0_frame"] for e in entries}  # slice n makes frames 5n - 4 to 5n
             starts |= {f"{pid}_F{f:03d}": {"start": "L0", "baseline": None, "why": why}
-                       for f in over if (f + 4) // 5 in made and f not in skip}
+                       for f in over if (f + 4) // 5 in made and f not in no_stack}
     return passes, starts
 
 
@@ -453,12 +466,18 @@ def _newer(d: dict, aoi) -> dict | None:
                   "why": "covers only part of the area" if alone else "flies in the other direction"}
 
 
+def _seen(d: dict, cfg) -> list[dict]:
+    """ESA's L1A that desired_output=L1A chooses from: what shows at least ADDS of the area."""
+    return [u for u in _products(d["records"], cfg.baseline, KM["L1A"])
+            if u["ground"].intersection(cfg.aoi).area >= least(cfg.aoi, ADDS)]
+
+
 def _as_l1a(d: dict, cfg) -> list[str] | None:
     """The first and the last date that desired_output=L1A shows, where ESA's L1A lacks at most GAIN of the area: then
     L1A adds nothing from L0, so it needs no BPS and covers the area as well as this L1C."""
     if cfg.desired_output != "L1C" or cfg.force_l0:
         return None
-    units = choose(_products(d["records"], cfg.baseline, KM["L1A"]), cfg.aoi)
+    units = choose(_seen(d, cfg), cfg.aoi)
     if share(units, cfg.aoi) < 1 - least(cfg.aoi, GAIN) / cfg.aoi.area:
         return None
     return [f"{u['start']:%Y-%m-%d}" for u in (units[0], units[-1])]
@@ -466,17 +485,15 @@ def _as_l1a(d: dict, cfg) -> list[str] | None:
 
 def _why_nothing(d: dict, cfg) -> list[str]:
     """Why ESA's L1A gives no stack, for the message of an L1C plan without any unit."""
-    here = [r for r in d["records"] if r["full"].intersects(cfg.aoi)]
-    if cfg.desired_output != "L1C" or cfg.force_l0 or not here:
+    if cfg.desired_output != "L1C" or cfg.force_l0 or not (here := _seen(d, cfg)):
         return []
     dates, (fewest, most) = {}, cfg.date_limits
     for r in here:
         if r["cycle"]:
             dates.setdefault((r["pass"], r["frame"]), set()).add(r["cycle"])
     n = max(map(len, dates.values()), default=0)
-    if n >= fewest:
-        return []
-    why = (f"ESA's L1A has at most {n} date{'s' * (n > 1)} of a frame there, and a stack needs {fewest} to {most}"
+    why = (f"ESA's L1A gives no stack of {fewest} to {most} dates there" if n >= fewest else
+           f"ESA's L1A has at most {n} date{'s' * (n > 1)} of a frame there, and a stack needs {fewest} to {most}"
            if n else "ESA's L1A there was taken in an orbit drift, and such dates make no stack")
     return [why + ": try desired_output=L1A."]
 
@@ -589,7 +606,7 @@ def format_tiff_plan(plan) -> str:
                  "lie about 100 m apart")
     if len(t["shares"]) > 1:
         L.append("Looked at, in this order: " + ", ".join(
-            f"{level} adds no ground" if s is None else f"{'with ' * bool(i)}{level} {s:.1%}"
+            f"{level} would add at most 1%" if s is None else f"{'with ' * bool(i)}{level} {s:.1%}"
             for i, (level, s) in enumerate(t["shares"])))
     L.append("Pass used:" if len({u["pass"] for u in units}) == 1 else "Passes, the newest on top:")
     for u in reversed(units):

@@ -892,7 +892,40 @@ def test_a_skipped_frame_is_not_said_to_be_covered_by_a_product_that_is_not_used
     items += [esa("STA__1S", c, 9, mc=6, day=99 + c, geometry=box(-1, -1, 2, .65)) for c in (1, 2, 3)]
     p = plan_of(items + slice_frames() + [raw(c) for c in (1, 2, 3)], AOI, "L1C")
     assert [u["frame"] for u in p["tiff"]["units"] if u["product"]] == [9]
-    assert p["passes"]["S1_G01_M05_T030"]["skip"] == {"5": "other products"}
+    assert p["passes"]["S1_G01_M05_T030"]["skip"] == {"5": None}
+
+
+def test_a_frame_that_reaches_the_area_only_on_another_date_is_not_made():
+    # run_pass makes a frame that reaches the area on any date of the pass
+    beside, touches = box(-1, -1, 2, -.01), box(-1, -1, 2, .01)
+    items = [esa("DGM__1S", 3, geometry=beside), esa(cycle=3, geometry=beside), esa(cycle=1, geometry=touches),
+             esa(cycle=1, frame=4, geometry=box(-1, -.1, 2, 2)), raw(3)]
+    items.append(esa(cycle=1, frame=9))  # of the next slice, which is not flown: nothing to say about it
+    [e] = plan_of(items, AOI, "L1B")["passes"]["S1_G01_M05_T030"]["cycles"]
+    assert e["skip"] == [5] and e["est_runs"] == 1
+    # each date by itself: beside on the newest, so that an older one gives the south
+    items = [esa(cycle=4, geometry=beside), esa(cycle=3, geometry=box(-1, -1, 2, .6))]
+    items += [esa(cycle=c, frame=4, geometry=box(-1, y, 2, 2)) for c, y in ((3, .8), (4, .2))] + [raw(3), raw(4)]
+    cycles = plan_of(items, AOI, "L1B")["passes"]["S1_G01_M05_T030"]["cycles"]
+    assert [(e["cycle"], e.get("skip")) for e in cycles] == [(3, None), (4, [5])]
+    # L1C: beside on the three chosen dates that hold it, over the area on an older one only
+    items = [esa(cycle=c, geometry=beside) for c in (2, 3, 4)] + [esa(cycle=1, geometry=touches)]
+    items += [esa(cycle=c, frame=4, geometry=box(-1, -.1, 2, 2)) for c in (2, 3, 4)] + [raw(c) for c in (2, 3, 4)]
+    p = plan_of(items, AOI, "L1C", force_l0=True)
+    ps = p["passes"]["S1_G01_M05_T030"]
+    assert "5" in ps["skip"] and list(p["starts"]) == ["S1_G01_M05_T030_F004"]
+    assert [e["est_runs"] for e in ps["cycles"]] == [1] * 3
+
+
+@pytest.mark.parametrize("cut", [1, 3])  # the oldest or the newest date
+def test_a_date_that_is_cut_short_takes_no_frame_from_the_stack(cut):
+    items = [esa(cycle=c, geometry=box(-1, -1, 2, -.01 if c == cut else .6), seconds=15 if c == cut else 21)
+             for c in (1, 2, 3)]
+    items += [esa(cycle=c, frame=4, geometry=box(-1, .4, 2, 2)) for c in (1, 2, 3)] + [raw(c) for c in (1, 2, 3)]
+    p = plan_of(items, AOI, "L1C", force_l0=True)
+    ps = p["passes"]["S1_G01_M05_T030"]
+    assert ps["skip"] == {} and list(p["starts"]) == ["S1_G01_M05_T030_F004", "S1_G01_M05_T030_F005"]
+    assert [e["est_runs"] for e in ps["cycles"]] == [2] * 3
 
 
 def test_a_frame_that_brings_no_ground_is_not_made():
@@ -1338,9 +1371,12 @@ def test_the_text_says_what_stays_empty_and_what_is_not_used(real):
     assert lines[:3] + lines[-2:] == [
         "GeoTIFF of the area, L1A: 87.3% covered by ESA's L1A",
         "Image of 2026-12-01, baseline 02, made with BPS 4.5.0",
-        "Looked at, in this order: ESA's L1A 87.3%, L0 adds no ground",
+        "Looked at, in this order: ESA's L1A 87.3%, L0 would add at most 1%",
         "The rest of the area can stay empty.",
         SEARCHED]
+    # ground that L0 does add, but too little
+    items = [esa(geometry=box(-1, -1, .995 + 3 / 111.32, 2)), raw(5, box(.3, -1, 3, 2), mc=6)]
+    assert "Looked at, in this order: ESA's L1A 99.5%, L0 would add at most 1%" in text_of(items, AOI, "L1A")
     down = esa(cycle=2, geometry=box(-1, -1, .5, 2), mc=6, direction="descending")
     assert text_of([esa(geometry=part), down], AOI, "L1A")[-2] == (
         "Not used, because it flies in the other direction: S1_G01_M06_T030 of 2026-12-04, descending, over 47% of the "
@@ -1444,12 +1480,13 @@ def test_the_reasons_why_nothing_was_found():
     hint = "Try another mission_phase or global_coverage, and check that the coordinates are lon lat."
     assert nothing([], "L1C") == hint
     # enough dates, of two BPS versions: the count is not why there is no stack
-    assert nothing([esa(cycle=c, bps="4.4.5" if c > 2 else "4.5.0") for c in (1, 2, 3, 4)], "L1C") == hint
+    assert nothing([esa(cycle=c, bps="4.4.5" if c > 2 else "4.5.0") for c in (1, 2, 3, 4)], "L1C") == (
+        "ESA's L1A gives no stack of 3 to 7 dates there: try desired_output=L1A.")
     # force_l0 does not look at ESA's L1A for images, and desired_output=L1A would start from L0 too
     assert nothing([esa()], "L1C", force_l0=True) == hint
     # a product that only grazes the area, and one beside it
     graze = [esa(geometry=box(-1, -1, .0005 + 3 / 111.32, 2))]
-    assert nothing(graze, "L1A") == hint
+    assert nothing(graze, "L1A") == nothing(graze, "L1C") == hint
     assert nothing([esa(geometry=box(1.01, 0, 2, 1))], "L1C") == hint
 
 
@@ -1460,6 +1497,15 @@ def test_the_third_file_counts_as_half_a_file(real):
     assert three["file_gb"] == approx(1.25 * two["file_gb"]) and three["disk_gb"] > two["disk_gb"]
     assert three["hours"][1] > two["hours"][1]
     assert "Files: 3 of 18373 x 2816 pixels, about 0.9 GB" in P.format_plan(with_angles).splitlines()
+
+
+def test_a_saved_plan_counts_the_third_file_of_the_present_inputs(real, tmp_path):
+    P.load_or_build(tiff_cfg(CASE1, "L1A"), tmp_path, catalogue_of(real).search)
+
+    def search(*a, **kw):
+        raise AssertionError("the saved plan is used")
+    plan, reused = P.load_or_build(tiff_cfg(CASE1, "L1A", tiff_angles=True), tmp_path, search)
+    assert reused and "Files: 3 of 18373 x 2816 pixels, about 0.9 GB" in P.format_plan(plan).splitlines()
 
 
 def test_the_dates_that_l1a_would_show(real):
@@ -1477,6 +1523,10 @@ def test_the_dates_that_l1a_would_show(real):
     west = box(-1, -1, .5, 2)
     part = [esa("STA__1S", c, geometry=west) for c in (1, 2, 3)] + [esa(cycle=5, geometry=west)]
     assert said(part + [raw(6, box(.4, -1, 2, 2), mc=6)]) == []
+    # a date that shows less than a thousandth of the area is not one that L1A shows
+    ends = ((4, -1, .6), (5, .4, 2), (6, .2, .8), (7, -1, .0005 + 3 / 111.32))
+    assert said(stacks + [esa(cycle=c, geometry=box(x0, -1, x1, 2)) for c, x0, x1 in ends]) == [
+        "from 2026-12-10 to 2026-12-16."]
     p = plan_of(real, SULAWESI, "L1C")
     two = P.format_plan(p | {"tiff": p["tiff"] | {"as_l1a": ["2026-11-17", "2026-12-20"]}})
     assert f"\n{line}from 2026-11-17 to 2026-12-20.\n" in two
