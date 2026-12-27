@@ -82,7 +82,9 @@ def export_outputs(out_dir: Path) -> tuple[int, Path | None]:
     products.mkdir(exist_ok=True)
     for prod in _done_products(out_dir):
         if prod.is_dir():  # one file per product: a product is a folder tree
-            _zip_folder(prod, products / f"{prod.name}.zip")
+            dest = products / f"{prod.name}.zip"
+            if not dest.exists():  # a zip there is whole (see _zip), its folder may be half deleted
+                _zip_folder(prod, dest)
         elif prod.is_file():
             shutil.move(prod, products / prod.name)
     n = len(list(products.iterdir()))  # includes products exported one by one during the run

@@ -4,6 +4,7 @@ import errno
 import json
 import logging
 import threading
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -840,3 +841,25 @@ def test_a_full_disk_leaves_the_folders_for_the_export_at_the_end(ctx, monkeypat
     assert left() == "bc"  # still full
     ctx.full = False
     assert left() == "" and sorted(p.name for p in (ctx.out_dir / "products").iterdir()) == ["a.zip", "b.zip", "c.zip"]
+
+
+def test_a_failed_deletion_keeps_the_whole_zips(ctx, monkeypatch, caplog):
+    folders = [ctx.out_dir / n for n in "ab"]
+    for f in folders:
+        f.mkdir(parents=True)
+        (f / "data").write_text("d")
+        (f / "header").write_text("h")
+
+    def half(folder):
+        (folder / "data").unlink()
+        raise OSError(errno.EIO, "Input/output error")
+    monkeypatch.setattr(intellect.shutil, "rmtree", half)
+    ctx.export = True
+    l1run.export(ctx, [str(f) for f in folders])
+    assert "Input/output error" in caplog.text
+    done = {"status": "done", "products": [str(f) for f in folders]}
+    (ctx.out_dir / "run_report.json").write_text(json.dumps({"targets": [done]}))
+    assert intellect.export_outputs(ctx.out_dir)[0] == 2
+    for f in folders:
+        with zipfile.ZipFile(ctx.out_dir / "products" / f"{f.name}.zip") as z:
+            assert sorted(z.namelist()) == [f"{f.name}/data", f"{f.name}/header"]
