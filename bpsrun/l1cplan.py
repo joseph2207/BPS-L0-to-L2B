@@ -209,6 +209,8 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
                 continue
             passes[pid] = ps | {"skip": skip, "known": l0plan.known_footprints(seen["groups"], ps)}
             covered[pid] = area
+    if not cfg.force_l0:
+        short += l0plan.drop_useless(passes, seen["groups"], cfg.aoi)
     for sid, (pid, n) in from_l0.items():  # no stack is "from L0" unless a planned pass can make it
         if n < MIN_DATES:
             why = f"L0 has fewer than {MIN_DATES} dates of this frame"
@@ -218,24 +220,27 @@ def build_l1c_plan(cfg, search=catalogue.search) -> dict:
             continue
         starts[sid] = {"start": "skip", "baseline": None, "why": why}
         skipped.append({"stack": sid, "reason": why})
+    dropped = sorted({*found["dropped_ids"], *seen["dropped_ids"]})
     if not l1a and not passes:
         msg = (f"No {cfg.mission_phase} L1A or L0 found for global_coverage {cfg.global_coverage} "
                "over the area of interest.")
         if skipped or short:
-            reasons = [f"{x['stack']}: {x['reason']}" for x in skipped] + [w.rstrip(".") for w in short]
+            why = [f"{x['stack']}: {x['reason']}" for x in skipped] + [w.rstrip(".") for w in short]
             msg = (f"No {cfg.mission_phase} stack can be made for global_coverage {cfg.global_coverage} over the area "
-                   "of interest: " + "; ".join(reasons) + ".")
+                   "of interest: " + "; ".join(why) + ".")
         if incomplete:
             msg += (" (major cycles still being acquired: "
                     + ", ".join(sorted({i.get("stack") or i["pass"] for i in incomplete})) + ")")
-        raise PlanError(msg)
+        says = found | {"dropped_ids": dropped}
+        # the lines of skipped and short are reasons themselves: no hint after them
+        raise PlanError(l0plan.reasons(says, [msg]) if skipped or short else f"{msg} {l0plan.reasons(says)}")
     cands = l0plan.aux_candidates(["AUX_PPS___"], search)
     if passes:
         cands |= l0plan.aux_candidates(["AUX_INS___", "AUX_PP1___"], search)
     return {"schema": SCHEMA, "inputs_hash": inputs_hash(cfg), "inputs": cfg.public_dict(),
             "searched_at": datetime.now(timezone.utc).isoformat(), "passes": passes, "l1a": l1a, "starts": starts,
             "skipped": skipped, "left_out": found["left_out"], "incomplete": incomplete,
-            "dropped_ids": sorted({*found["dropped_ids"], *seen["dropped_ids"]}), "warnings": found["warnings"] + short,
+            "dropped_ids": dropped, "warnings": found["warnings"] + short,
             "aux_candidates": cands, "estimates": _estimates(cfg, passes, l1a, covered)}
 
 

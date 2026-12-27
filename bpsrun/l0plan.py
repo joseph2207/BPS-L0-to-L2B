@@ -1,13 +1,16 @@
 """L0 passes over the area: one RAW_0S per cycle with its RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC."""
 import functools
 import json
+import logging
+import math
 import shutil
 from datetime import datetime, time, timedelta, timezone
 from operator import itemgetter
 from pathlib import Path
 
 from shapely import wkt
-from shapely.geometry import shape
+from shapely.affinity import translate
+from shapely.geometry import box, shape
 from shapely.ops import unary_union
 
 from bpsrun import catalogue, tiles as T
@@ -15,11 +18,14 @@ from bpsrun.frames import estimate_frames
 from bpsrun.plan import SCHEMA, PlanError, inputs_hash
 from bpsrun.versions import tag_for
 
+log = logging.getLogger(__name__)
+
 PHASE_LETTER = {"TOMOGRAPHIC": "T", "INTERFEROMETRIC": "I"}
 NOMINAL_CYCLES = {"TOMOGRAPHIC": 7, "INTERFEROMETRIC": 3}
 DONE_AFTER_DAYS = {"TOMOGRAPHIC": 24, "INTERFEROMETRIC": 12}
 MAX_CYCLES = 8
 RAW0M_MARGIN_S = 20
+NEAR_KM, FAR_KM = 5, 18  # what the L0 footprints have too much on the near and the far side of the swath
 AUX_MARGIN_S = 10
 L0 = "BiomassLevel0"
 L1A = "BiomassLevel1a"
@@ -117,8 +123,9 @@ def match_tec(raw: dict, files: list[dict], baseline: str) -> list[dict]:
 def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.search, tiff: bool = False) -> dict:
     """The L0 groups (swath, global coverage, major cycle, track, L0 frame) over the AOI whose major cycle is
     complete, by pass, each cycle with its RAW_0S, RAW_0M, AUX_ORB, AUX_ATT and AUX_TEC (spec 6.3 steps 1, 4, 5).
-    tiff (tiff_only): also the major cycles still being acquired, and no cycle without AUX_TEC."""
-    letter, dropped, left_out = PHASE_LETTER[phase], set(), []
+    tiff (tiff_only): also the major cycles still being acquired, and no cycle without AUX_TEC.
+    "other": the phase letters of the L0 items of another phase over the AOI."""
+    letter, dropped, left_out, other = PHASE_LETTER[phase], set(), [], set()
 
     def l0_records(cql, **kw):
         """parse_id dicts, with "id" and "item", of the L0 items of the phase; unparsable ids go to dropped."""
@@ -130,6 +137,8 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
                 dropped.add(it["id"])
                 continue
             if r["phase"] != letter:
+                if it.get("geometry") and shape(it["geometry"]).intersects(aoi):
+                    other.add(r["phase"])
                 continue
             if r["ptype"] == "RAW__0S" and not it.get("geometry"):
                 row = {"pass": pass_id(r["swath"], r["gc"], r["mc"], r["track"]), "l0_frame": r["frame"],
@@ -172,8 +181,9 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
         kept.setdefault((sw, gc, mc, tr), []).extend(raws[-MAX_CYCLES:])
 
     passes = {}
-    for (sw, gc, mc, tr), raws in sorted(kept.items()):
+    for n, ((sw, gc, mc, tr), raws) in enumerate(sorted(kept.items()), 1):
         pid = pass_id(sw, gc, mc, tr)
+        log.info("Looking at pass %s (%d of %d)", pid, n, len(kept))
         lo, hi, day = min(r["start"] for r in raws), max(r["stop"] for r in raws), timedelta(days=1)
         orbs, atts, tecs = (catalogue.aux_items(t, search=search,
                                                 datetime=catalogue.stac_range(lo - day, hi + day))
@@ -204,7 +214,13 @@ def find_passes(aoi, phase: str, coverage: int, baseline: str, search=catalogue.
         if entries:
             passes[pid] = {"swath": sw, "coverage": gc, "major": mc, "track": tr, "cycles": entries}
     return {"passes": passes, "left_out": left_out, "incomplete": incomplete, "dropped_ids": sorted(dropped),
-            "warnings": warnings}
+            "warnings": warnings, "other": other}
+
+
+def _wider(tile) -> tuple:
+    """The tile's bounds and 0.2 degrees more on each side, for the frames beside the area that gives_nothing needs."""
+    west, south, east, north = tile.bounds
+    return max(west - 0.2, -180), south - 0.2, min(east + 0.2, 180), north + 0.2
 
 
 def find_l1a(aoi, phase: str, coverage: int, search=catalogue.search) -> dict:
@@ -229,7 +245,7 @@ def find_l1a(aoi, phase: str, coverage: int, search=catalogue.search) -> dict:
 
     tiles, _ = T.aoi_tiles(aoi)
     hits = [r for t in tiles for sw in ("S1", "S2", "S3")
-            for r in records(catalogue.l0_filter(sw, coverage, ptype="SCS__1S"), bbox=T.tile_box(t).bounds)]
+            for r in records(catalogue.l0_filter(sw, coverage, ptype="SCS__1S"), bbox=_wider(T.tile_box(t)))]
     l0_after = functools.cache(lambda t: catalogue.any_l0_after(t, search=search))
     groups = {}
     for key in sorted({_group(r) for r in hits}):
@@ -248,6 +264,7 @@ def find_l1a(aoi, phase: str, coverage: int, search=catalogue.search) -> dict:
         groups[stack_id(*key)] = {
             "swath": sw, "coverage": gc, "major": mc, "track": tr, "frame": fr, "products": products,
             "footprint_wkt": unary_union([shape(r["item"]["geometry"]) for r in recs]).wkt, "over_aoi": over,
+            "direction": recs[-1]["item"]["properties"].get("sat:orbit_state") or "unknown",
             "complete": major_cycle_complete(phase, len({r["cycle"] for r in recs}), recs[-1]["start"], l0_after)}
     return {"groups": groups, "dropped_ids": sorted(dropped)}
 
@@ -256,6 +273,50 @@ def known_footprints(groups: dict, ps: dict) -> dict:
     """{str(frame): WKT} of the L1A groups (find_l1a) with the pass's swath, global coverage, major cycle and track."""
     key = itemgetter("swath", "coverage", "major", "track")
     return {str(g["frame"]): g["footprint_wkt"] for g in groups.values() if key(g) == key(ps)}
+
+
+def gives_nothing(groups: dict, ps: dict, aoi) -> bool:
+    """Whether BPS makes no product over the area from this pass: ESA's L1A (find_l1a) has no frame of it there that
+    the pass must make, and what its raw data show of the area lies within FAR_KM beside frames of the same flight. The
+    area counts with 5 km more to the north and south: the ends of a frame are tilted, so the ones beside a missing
+    frame reach into its place."""
+    slices, skip = {e["l0_frame"] for e in ps["cycles"]}, ps.get("skip", {})
+    for f, w in known_footprints(groups, ps).items():  # slice n makes frames 5n - 4 to 5n
+        if f not in skip and (int(f) + 4) // 5 in slices and wkt.loads(w).intersects(aoi):
+            return False
+    flight = ps["swath"], ps["major"], ps["cycles"][0]["direction"]
+    beside = []
+    for g in groups.values():
+        if (g["swath"], g["major"], g["direction"]) == flight:
+            fp = wkt.loads(g["footprint_wkt"])
+            k = FAR_KM / 111.32 / math.cos(math.radians(fp.centroid.y))
+            beside += [fp, translate(fp, k), translate(fp, -k)]
+    (x0, y0, x1, y1), k = aoi.bounds, 5 / 111.32
+    raw = unary_union([wkt.loads(e["footprint_wkt"]) for e in ps["cycles"]]).intersection(box(x0, y0 - k, x1, y1 + k))
+    return raw.difference(unary_union(beside)).area == 0
+
+
+def drop_useless(passes: dict, groups: dict, aoi) -> list[str]:
+    """Takes the passes that give nothing over the area out of passes; a line for each."""
+    useless = [pid for pid, ps in passes.items() if gives_nothing(groups, ps, aoi)]
+    for pid in useless:
+        del passes[pid]
+    return [f"Pass {pid} left out: its images lie beside the area." for pid in useless]
+
+
+def reasons(found: dict, more: list[str] = []) -> str:
+    """Why nothing was found: more, then what found (find_passes) says; a hint when there is neither."""
+    out = list(more)
+    if found["left_out"]:
+        rows = dict.fromkeys(f"{x['pass']} C{x['cycle']:02d} ({x['reason']})" for x in found["left_out"])
+        out.append(f"Not usable: {', '.join(rows)}.")
+    if names := sorted(name for name, letter in PHASE_LETTER.items() if letter in found["other"]):
+        out.append(f"There is {names[0]} data there: try mission_phase={names[0]}.")
+    if ids := found["dropped_ids"]:
+        names_were = "name was" if len(ids) == 1 else "names were"
+        out.append(f"{len(ids)} product {names_were} not understood, for example {ids[0]}.")
+    return " ".join(out) or ("Try another mission_phase or global_coverage, and check that the coordinates are "
+                             "lon lat.")
 
 
 def _gb(p, kind) -> float:
@@ -303,9 +364,15 @@ def build_l1_plan(cfg, search=catalogue.search) -> dict:
         msg = f"No {cfg.mission_phase} L0 found for global_coverage {cfg.global_coverage} over the area of interest."
         if found["incomplete"]:
             msg += " (major cycles still being acquired: " + ", ".join(sorted({i["pass"] for i in found["incomplete"]})) + ")"
-        raise PlanError(msg)
+        raise PlanError(f"{msg} {reasons(found)}")
+    del found["other"]  # only for reasons, and no JSON
     cands = aux_candidates(["AUX_INS___", "AUX_PP1___"], search)
     groups = find_l1a(cfg.aoi, cfg.mission_phase, cfg.global_coverage, search=search)["groups"]
+    if not cfg.force_l0:
+        found["warnings"] += drop_useless(found["passes"], groups, cfg.aoi)
+    if not found["passes"]:
+        raise PlanError(f"No {cfg.mission_phase} L0 pass gives an image of the area of interest for global_coverage "
+                        f"{cfg.global_coverage}: they all lie beside it. With force_l0=true they are processed anyway.")
     for ps in found["passes"].values():
         ps["known"] = known_footprints(groups, ps)
         for e in ps["cycles"]:

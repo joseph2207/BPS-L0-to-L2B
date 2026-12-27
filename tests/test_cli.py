@@ -568,8 +568,10 @@ def l1c_catalogue(l1_catalogue, monkeypatch):
     from tests.catitems import aux_id, item
 
     env = l1_catalogue
-    env["catalogue"].items["BiomassLevel1a"] = [env["served"](t0.scs(frame=10, cycle=c, track=track))
-                                                for track in (40, 41) for c in (1, 2)]
+    l1a = [t0.scs(frame=10, cycle=c, track=track) for track in (40, 41) for c in (1, 2)]
+    for it in l1a:
+        it["properties"]["sat:orbit_state"] = "ascending"  # unlike the passes, which so stay
+    env["catalogue"].items["BiomassLevel1a"] = [env["served"](it) for it in l1a]
     env["catalogue"].items["BiomassAux"].append(
         env["served"](item(aux_id("AUX_PPS___", "20260101T000000", "20270101T000000"))))
     read = auxread.read_aux

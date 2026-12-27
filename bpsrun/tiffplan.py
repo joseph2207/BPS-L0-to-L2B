@@ -15,6 +15,7 @@ from shapely.ops import unary_union
 
 from bpsrun import catalogue, download, l0plan, l1cplan
 from bpsrun.frames import estimate_frames, slice_footprint
+from bpsrun.l0plan import FAR_KM, NEAR_KM
 from bpsrun.l1crun import OVERLAP_MIN
 from bpsrun.plan import SCHEMA, PlanError, inputs_hash
 
@@ -22,7 +23,6 @@ COVERED = 0.999  # the area counts as covered from this share
 ADDS = 0.001  # a product is used when it adds this share of the area
 GAIN = 0.01  # a second direction, or the level below, must add more than this
 KM = {"L1A": 3, "L1B": 3, "L1C": 6}  # what ESA's products lack inside their catalogue footprint, per side
-NEAR_KM, FAR_KM = 5, 18  # what the L0 footprints have too much on the near and the far side of the swath
 SOURCE = {"L0": ("BiomassLevel0", "RAW__0S"), "L1A": ("BiomassLevel1a", "SCS__1S"),
           "L1B": ("BiomassLevel1b", "DGM__1S"), "L1C": ("BiomassLevel1c", "STA__1S")}
 DEGREE_M = 111_700  # no degree is longer on the ground
