@@ -860,6 +860,108 @@ def plan_of(items, aoi, out, **kw):
     return P.build_plan(tiff_cfg(aoi, out, **kw), catalogue_of(items).search)
 
 
+def test_the_plan_of_esas_stacks_and_bpss():
+    p = plan_of(halves("STA__1S", [5]) + halves("SCS__1S", [5, 6, 7]), AOI, "L1C")
+    assert list(p["l1a"]) == list(p["starts"]) == ["S1_G01_M05_T030_F006"] and p["passes"] == {}
+    assert [(u["level"], u["frame"], bool(u["product"])) for u in p["tiff"]["units"]] == [
+        ("ESA's L1C", 5, True), ("stacks from ESA's L1A", 6, False)]
+    assert set(p["aux_candidates"]) == {"AUX_PPS___"}
+
+
+@pytest.mark.parametrize("out, skip, runs", [("L1A", [5], 2), ("L1B", [5], 1), ("L1C", {"5": "ESA's L1C"}, 1)])
+def test_an_l0_slice_makes_only_the_frames_that_esa_lacks(out, skip, runs):
+    cycles = (1, 2, 3) if out == "L1C" else (3,)
+    items = halves(tiffplan.SOURCE[out][1], [5], cycles) + [raw(c) for c in cycles]
+    if out != "L1A":  # which frames the slice holds is known from ESA's L1A of another date
+        items += slice_frames()
+    p = plan_of(items, AOI, out)
+    ps = p["passes"]["S1_G01_M05_T030"]
+    assert sorted((u["level"], u["frame"]) for u in p["tiff"]["units"]) == [(f"ESA's {out}", 5), ("L0", 1)]
+    assert (ps["skip"] if out == "L1C" else [e["skip"] for e in ps["cycles"]]) == (skip if out == "L1C" else [skip])
+    assert [e["est_runs"] for e in ps["cycles"]] == [runs] * len(cycles)
+    assert set(p["aux_candidates"]) == {"AUX_INS___", "AUX_PP1___"} | ({"AUX_PPS___"} if out == "L1C" else set())
+    if out == "L1C":
+        assert list(p["starts"]) == ["S1_G01_M05_T030_F004"] and p["l1a"] == {}
+        assert not [e for e in ps["cycles"] if "skip" in e]
+
+
+def test_a_skipped_frame_is_not_said_to_be_covered_by_a_product_that_is_not_used():
+    south = box(-1, -1, 2, .6)
+    items = [esa("STA__1S", c, geometry=south) for c in (1, 2, 3)]
+    # much newer and over all of frame 5: it shows there, and frame 5 of ESA is not used
+    items += [esa("STA__1S", c, 9, mc=6, day=99 + c, geometry=box(-1, -1, 2, .65)) for c in (1, 2, 3)]
+    p = plan_of(items + slice_frames() + [raw(c) for c in (1, 2, 3)], AOI, "L1C")
+    assert [u["frame"] for u in p["tiff"]["units"] if u["product"]] == [9]
+    assert p["passes"]["S1_G01_M05_T030"]["skip"] == {"5": "other products"}
+
+
+def test_a_frame_that_brings_no_ground_is_not_made():
+    # ESA's L1B of another flight has the south; the slice holds frame 5 there and frame 4 in the north
+    items = [esa("DGM__1S", frame=9, mc=6, geometry=box(-1, -1, 2, .6)), raw(3)]
+    p = plan_of(items + slice_frames(south=box(-1, -1, 2, .55)), AOI, "L1B")
+    (e,) = p["passes"]["S1_G01_M05_T030"]["cycles"]
+    assert (e["skip"], e["est_runs"]) == ([5], 1) and p["tiff"]["share"] >= .999
+
+
+def test_a_warning_of_an_l0_slice_that_is_not_used_stays_out_also_beside_esas_frame_of_its_number(monkeypatch):
+    find = l0plan.find_passes
+
+    def warned(*a, **kw):
+        found = find(*a, **kw)
+        found["warnings"] += [f"S1_G01_M05_T030 L0 frame {n}: odd" for n in (1, 5)]
+        return found
+    monkeypatch.setattr(l0plan, "find_passes", warned)
+    p = plan_of(halves("SCS__1S", [5], [3]) + [raw(3)], AOI, "L1A")
+    assert [u["frame"] for u in p["tiff"]["units"] if u["product"]] == [5]
+    assert p["warnings"] == ["S1_G01_M05_T030 L0 frame 1: odd"]
+
+
+@pytest.mark.parametrize("out", ["L1A", "L1C"])
+def test_limits_count_both_makers(tmp_path, monkeypatch, out):
+    cycles = (1, 2, 3) if out == "L1C" else (3,)
+    items = halves(tiffplan.SOURCE[out][1], [5], cycles) + (
+        halves("SCS__1S", [6]) if out == "L1C" else [raw(3)])
+    p = plan_of(unsized(items), AOI, out)
+    (esas,) = [u["product"]["id"] for u in p["tiff"]["units"] if u["product"]]
+    gb = l0plan.SIZE_GB[tiffplan.SOURCE[out][1]]
+    theirs, its = (l1cplan.l1c_estimates, l1cplan.l1c_remaining) if out == "L1C" else (
+        l0plan.l1_estimates, lambda plan, out_dir, v: (l0plan.remaining_l1_gb(plan, out_dir, v),
+                                                        l0plan.remaining_disk_gb(plan, out_dir, v)))
+    bps = theirs(*[p["passes"], p["l1a"]][:2 if out == "L1C" else 1])
+    g = p["tiff"]["grid"]
+    mpx = 2 * g["width"] * g["height"] / 1e6
+    est = tiffplan.estimates(p)
+    assert (est["download_gb"], est["disk_gb"]) == (
+        approx(bps["download_gb"] + gb), approx(bps["disk_gb"] + 2 * gb + mpx * tiffplan.UNPACKED_GB))
+    assert est["hours"][1] > bps["hours"][1] + gb * 1000 / l0plan.MBPS[1] / 3600
+
+    def limits(download, disk):
+        def check(most, free):
+            monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(0, 0, int(free * 1e9)))
+            P.check_limits(p, tiff_cfg(AOI, out, max_download_gb=most), tmp_path / "in", tmp_path / "out")
+        disk += mpx * tiffplan.UNPACKED_GB
+        check(download + .01, disk + .01)
+        with pytest.raises(PlanError, match="Not enough disk space"):
+            check(500, disk - .01)
+        if download:
+            with pytest.raises(PlanError, match="max_download_gb="):
+                check(download - .01, 10**6)
+
+    rem, need = its(p, tmp_path / "out", "4.5.0")
+    limits(rem + gb, need + 2 * gb)
+    (tmp_path / "in" / "ESA").mkdir(parents=True)
+    (tmp_path / "in" / "ESA" / f"{esas}.complete").write_text("{}")
+    limits(rem, need)
+    for name in ([f"{sid}/.complete" for sid in p["l1a"]] if out == "L1C" else
+                 [f".pass_{pid}.complete" for pid in p["passes"]]):
+        path = tmp_path / "out" / "v4.5.0" / ("L1C" if out == "L1C" else "L1") / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        inputs = [] if out == "L1C" else sorted(l0plan._l0_products(next(iter(p["passes"].values()))["cycles"]))
+        marker = {"version": "4.5.0", "tag": tag_for("4.5.0"), "inputs": inputs}
+        path.write_text(json.dumps(marker | ({"area": AOI.wkt} if out == "L1A" else {})))
+    limits(0, 5)
+
+
 def test_the_grid_has_the_borders_of_the_area():
     assert grid(CASE1, "L1A") == {"west": 113.353447, "south": 1.218164, "east": 114.340541, "north": 1.369376,
                                   "width": 18373, "height": 2816}
@@ -900,7 +1002,7 @@ def test_the_plan_from_l0_has_what_run_l1_reads(real):
     assert set(p["aux_candidates"]) == {"AUX_INS___", "AUX_PP1___"}
     assert p["tiff"]["units"] == [{
         "pass": pid, "frame": 31, "direction": "descending", "date": "2026-12-21", "dates": ["2026-12-21"],
-        "baseline": "01", "version": None, "product": None, "l0": [e["raw0s"]["id"]]}]
+        "level": "L0", "baseline": "01", "version": None, "product": None, "l0": [e["raw0s"]["id"]]}]
     json.dumps(p)
 
 
@@ -911,7 +1013,7 @@ def test_the_plan_of_stacks_has_what_run_l1c_reads(real):
     assert set(p) == {*today, "tiff"} and needs_bps(p) and p["passes"] == {}
     assert p["l1a"] == {sid: today["l1a"][sid]}
     assert [(x["cycle"], x["baseline"]) for x in p["l1a"][sid]["products"]] == [(c, "02") for c in range(1, 8)]
-    assert p["starts"] == {sid: {"start": "L1A", "baseline": "02", "why": "ESA's L1C does not cover the area"}}
+    assert p["starts"] == {sid: {"start": "L1A", "baseline": "02", "why": "ESA has no L1C of it"}}
     assert set(p["aux_candidates"]) == {"AUX_PPS___"}
     (u,) = p["tiff"]["units"]
     assert (u["dates"], u["date"]) == ([x["start"][:10] for x in p["l1a"][sid]["products"]], "2026-12-13")
@@ -933,7 +1035,7 @@ def test_starts_are_those_of_the_known_frames_over_the_area():
     p = plan_of(items + [raw(c, box(-1, -1, 2, 3)) for c in (1, 2, 3)], box(.4, .7, .6, .9), "L1C")
     assert list(p["passes"]["S1_G01_M05_T030"]["known"]) == ["4", "5"]
     assert p["starts"] == {"S1_G01_M05_T030_F004": {"start": "L0", "baseline": None,
-                                                   "why": "stacks from ESA's L1A do not cover the area"}}
+                                                   "why": "ESA has neither an L1C nor enough L1A dates of it"}}
 
 
 def test_starts_has_no_frame_of_a_slice_that_is_not_used():
@@ -972,7 +1074,7 @@ def test_two_slices_of_one_flight_are_two_entries(out, dates, first, second, tra
         (f"S1_G01_M05_T0{t}", f, len(dates)) for f, t, *_ in parts]
     assert [x.split(",")[0] for x in P.format_plan(p).splitlines() if x.startswith("  ")] == [
         f"  2026-12-07 S1_G01_M05_T0{t} L0 frame {f}" for f, t, *_ in parts[::-1]]
-    assert P.format_plan(p).splitlines()[2] == ("Pass used:" if track == 30 else "Passes, the newest on top:")
+    assert ("Pass used:" if track == 30 else "Passes, the newest on top:") in P.format_plan(p).splitlines()
 
 
 def test_the_l1_runs_are_esas_frames_over_the_area_and_estimated_ones_where_esa_has_none():
@@ -1079,7 +1181,8 @@ def test_the_estimates_of_esas_products(real):
     for i in items:
         if "S2_DGM__1S_20261024" in i["id"]:
             i["assets"]["product"]["file:size"] = 10**9
-    est = plan_of(items, CASE1, "L1B")["estimates"]  # one file of 6125 x 939 pixels, from products of 1 + 3 x 0.15 GB
+    # one file of 6125 x 939 pixels, from products of 1 + 3 x 0.15 GB
+    est = tiffplan.estimates(plan_of(items, CASE1, "L1B"))
     assert (est["download_gb"], est["disk_gb"], est["file_gb"]) == (
         approx(1.45), approx(1.45 + 1 + 5 + .1227, abs=1e-4), approx(.0805, abs=1e-4))
     assert [h * 3600 for h in est["hours"]] == approx([1450 / 30 + 40 + 5.75, 1450 / 10 + 80 + 17.25], abs=.01)
@@ -1088,7 +1191,7 @@ def test_the_estimates_of_esas_products(real):
 @pytest.mark.parametrize("aoi, out, force, units", [(CASE1, "L1A", True, 4), (SULAWESI, "L1C", False, 1)])
 def test_the_estimates_of_bps_runs_are_todays_and_the_files(real, aoi, out, force, units):
     p = plan_of(unsized(real), aoi, out, force_l0=force)
-    est, mpx = p["estimates"], 2 * p["tiff"]["grid"]["width"] * p["tiff"]["grid"]["height"] / 1e6
+    est, mpx = tiffplan.estimates(p), 2 * p["tiff"]["grid"]["width"] * p["tiff"]["grid"]["height"] / 1e6
     today = l1cplan.l1c_estimates(p["passes"], p["l1a"]) if out == "L1C" else l0plan.l1_estimates(p["passes"])
     assert {k: est[k] for k in today} == today | {
         "disk_gb": approx(today["disk_gb"] + mpx * 4 * 4 * 4 / 3 / 1000),
@@ -1148,15 +1251,16 @@ SEARCHED = "Catalogue searched at 2026-12-22 21:14 UTC; refresh_plan=true search
 @pytest.mark.parametrize("aoi, out, force, want", [
     (CASE1, "L1A", False, [
         "GeoTIFF of the area, L1A: 100.0% covered by ESA's L1A",
+        "Images from 2026-08-13 to 2026-10-24, baseline 02, made with BPS 4.4.5",
         "Passes, the newest on top:",
         "  2026-10-24 S2_G01_M05_T029 F002, ascending: "
-        "BIO_S2_SCS__1S_20261024T221409_20261024T221429_T_G01_M05_C07_T029_F002_02_DZUNAI (BPS 4.4.5)",
+        "BIO_S2_SCS__1S_20261024T221409_20261024T221429_T_G01_M05_C07_T029_F002_02_DZUNAI (ESA, BPS 4.4.5)",
         "  2026-10-03 S1_G01_M05_T029 F002, ascending: "
-        "BIO_S1_SCS__1S_20261003T221354_20261003T221415_T_G01_M05_C07_T029_F002_02_DYRJYK (BPS 4.4.5)",
+        "BIO_S1_SCS__1S_20261003T221354_20261003T221415_T_G01_M05_C07_T029_F002_02_DYRJYK (ESA, BPS 4.4.5)",
         "  2026-09-03 S3_G01_M04_T029 F002, ascending: "
-        "BIO_S3_SCS__1S_20260903T220939_20260903T221000_T_G01_M04_C07_T029_F002_02_DX80BR (BPS 4.4.5)",
+        "BIO_S3_SCS__1S_20260903T220939_20260903T221000_T_G01_M04_C07_T029_F002_02_DX80BR (ESA, BPS 4.4.5)",
         "  2026-08-13 S2_G01_M04_T029 F002, ascending: "
-        "BIO_S2_SCS__1S_20260813T220925_20260813T220945_T_G01_M04_C07_T029_F002_02_DW510B (BPS 4.4.5)",
+        "BIO_S2_SCS__1S_20260813T220925_20260813T220945_T_G01_M04_C07_T029_F002_02_DW510B (ESA, BPS 4.4.5)",
         "bps_version=4.5.0 is not used, because ESA made these products. With force_l0=true the job starts from L0 and "
         "uses BPS 4.5.0.",
         "Files: 2 of 18373 x 2816 pixels, about 0.7 GB",
@@ -1168,20 +1272,24 @@ SEARCHED = "Catalogue searched at 2026-12-22 21:14 UTC; refresh_plan=true search
         SEARCHED]),
     (SULAWESI, "L1C", False, [
         "GeoTIFF of the area, L1C: 100.0% covered by stacks that BPS 4.5.0 makes from ESA's L1A",
-        "Looked at, in this order: ESA's L1C 0.0%, stacks from ESA's L1A 100.0%",
+        "Image of 2026-12-13, baseline 02, made with BPS 4.5.0",
+        "Looked at, in this order: ESA's L1C 0.0%, with stacks from ESA's L1A 100.0%",
         "Pass used:",
-        "  2026-12-13 S1_G01_M06_T013 F309, ascending: 7 dates since 2026-11-25, baseline 02 (BPS 4.5.0)",
-        "About 1 stack",
+        "  2026-12-13 S1_G01_M06_T013 F309, ascending: BPS 4.5.0 makes it from 7 dates since 2026-11-25 (ESA's L1A, "
+        "baseline 02)",
+        "About 1 stack. ESA's own stacks usually follow one to three weeks after their last date",
         "Memory for stacking: up to 48 GB",
         "Files: 2 of 1489 x 1490 pixels, less than 0.1 GB",
         "To download: 3.5 GB",
         "Disk needed: 55.9 GB",
         "Time: about 10 to 36 minutes",
+        "desired_output=L1A needs no BPS here and shows images of 2026-12-13.",
         SEARCHED]),
     (CASE2, "L1A", True, [
         "GeoTIFF of the area, L1A: 100.0% covered by what BPS 4.5.0 makes from L0",
+        "Image of 2026-12-21, made with BPS 4.5.0",
         "Pass used:",
-        "  2026-12-21 S2_G01_M06_T036 L0 frame 31, descending: "
+        "  2026-12-21 S2_G01_M06_T036 L0 frame 31, descending: BPS 4.5.0 makes it from "
         "BIO_S2_RAW__0S_20261221T103257_20261221T103454_T_G01_M06_C02_T036_F031_01_E2SEPB",
         "About 1 L1 run",
         "Files: 2 of 2711 x 1514 pixels, about 0.1 GB",
@@ -1197,8 +1305,9 @@ def test_the_text_of_the_plan(real, aoi, out, force, want):
 def test_the_text_of_an_l1c_from_l0(real):
     assert text_of(real, SULAWESI, "L1C", force_l0=True)[:-1] == [
         "GeoTIFF of the area, L1C: 100.0% covered by what BPS 4.5.0 makes from L0",
+        "Image of 2026-12-13, made with BPS 4.5.0",
         "Pass used:",
-        "  2026-12-13 S1_G01_M06_T013 L0 frame 62, ascending: 7 dates since 2026-11-25",
+        "  2026-12-13 S1_G01_M06_T013 L0 frame 62, ascending: BPS 4.5.0 makes it from 7 dates since 2026-11-25 (L0)",
         "About 7 L1 runs",
         "About 1 stack",
         "Memory for stacking: up to 76 GB",
@@ -1212,22 +1321,23 @@ def test_the_text_of_an_l1c_from_l0(real):
 
 def test_the_text_of_one_product_of_esa(real):
     lines = text_of(real, CASE2, "L1B")
-    assert lines[3:5] + lines[-2:] == [
+    assert lines[4:6] + lines[-2:] == [
         "bps_version=4.5.0 is not used, because ESA made this product. With force_l0=true the job starts from L0 and "
         "uses BPS 4.5.0.",
         "File: 904 x 505 pixels, less than 0.1 GB",
         "Time: about 1 minute",
         SEARCHED]
     p = plan_of(real, CASE2, "L1B")
-    for hours, text in (([1, 1.49], "60 to 89 minutes"), ([1, 1.5], "1.0 to 1.5 hours")):
+    for hours, text in (([1, 1.48], "60 to 89 minutes"), ([1, 1.5], "1.0 to 1.5 hours")):  # and the files' seconds
         assert f"\nTime: about {text}\n" in P.format_plan(p | {"estimates": p["estimates"] | {"hours": hours}})
 
 
 def test_the_text_says_what_stays_empty_and_what_is_not_used(real):
     part = box(-1, -1, .9, 2)
     lines = text_of([esa(geometry=part), raw(geometry=part)], AOI, "L1A")
-    assert lines[:2] + lines[-2:] == [
+    assert lines[:3] + lines[-2:] == [
         "GeoTIFF of the area, L1A: 87.3% covered by ESA's L1A",
+        "Image of 2026-12-01, baseline 02, made with BPS 4.5.0",
         "Looked at, in this order: ESA's L1A 87.3%, L0 adds no ground",
         "The rest of the area can stay empty.",
         SEARCHED]
@@ -1243,7 +1353,8 @@ def test_the_text_says_what_stays_empty_and_what_is_not_used(real):
 
 def test_the_text_of_one_pass_with_two_products_or_stacks():
     lines = text_of([esa(frame=f, geometry=box(-1, y, 2, y + 1.6)) for f, y in ((4, -1), (5, .5))], AOI, "L1A")
-    assert lines[1] == "Pass used:" and "because ESA made these products." in lines[4]
+    assert lines[1:3] == ["Images of 2026-12-01, baseline 02, made with BPS 4.5.0", "Pass used:"]
+    assert "because ESA made these products." in lines[5]
 
 
 def test_a_pass_covers_the_area_alone_also_with_two_dates_or_two_track_numbers():
@@ -1251,17 +1362,17 @@ def test_a_pass_covers_the_area_alone_also_with_two_dates_or_two_track_numbers()
               for f, y, cycles in ((4, -1, (1, 2, 3, 4)), (5, .5, (1, 2, 3))) for c in cycles]
     down = [esa(cycle=c, geometry=box(-1, -1, .6, 2), mc=6, direction="descending") for c in (6, 7, 8)]
     lines = text_of(stacks + down, AOI, "L1C")
-    assert [x.split()[0] for x in lines[3:5]] == ["2026-12-10", "2026-12-07"]
-    assert lines[-2] == (
+    assert [x.split()[0] for x in lines[4:6]] == ["2026-12-10", "2026-12-07"]
+    assert lines[-3] == (
         "Not used, because it covers only part of the area: S1_G01_M06_T030 of 2026-12-22, descending, over 57% of the "
         "area.")
     flight = [esa(frame=f, track=t, geometry=box(-1, y, 2, y + 1.6)) for f, t, y in ((309, 30, -1), (1, 31, .5))]
     lines = text_of([*flight, down[0]], AOI, "L1A")
-    assert lines[1].startswith("Passes") and lines[-2].startswith("Not used, because it covers only part of the area")
+    assert lines[2].startswith("Passes") and lines[-2].startswith("Not used, because it covers only part of the area")
     # two dates that only cover it together: a pass of their direction would be used
     joined = [esa(cycle=c, geometry=box(x, -1, x + 1.6, 2)) for c, x in ((1, -1), (2, .4))]
     lines = text_of([*joined, down[0]], AOI, "L1A")
-    assert lines[1] == "Pass used:" and lines[-2].startswith("Not used, because it flies in the other direction")
+    assert lines[2] == "Pass used:" and lines[-2].startswith("Not used, because it flies in the other direction")
 
 
 def test_the_text_names_what_was_left_out_and_what_was_not_understood():
@@ -1280,3 +1391,109 @@ def test_the_text_names_what_was_left_out_and_what_was_not_understood():
     assert text_of([raw(geometry=north), no_frame], box(0, 69.5, 1, 70.5), "L1A")[-2:] == [
         f"Ids not understood (1): {no_frame['id']}",
         "Warning: 1 tile(s) outside the BPS grid (latitude -70..70) dropped"]
+
+
+def test_the_text_of_a_file_of_both_makers_and_directions():
+    up = esa(geometry=box(-1, -1, .6, 2), bps="4.4.5")
+    down = [raw(5, box(.3, -1, 3, 2), direction="descending", mc=6)]
+    lines = text_of([up, *down], AOI, "L1A")
+    assert lines[:5] == [
+        "GeoTIFF of the area, L1A: 100.0% covered by ESA's L1A and what BPS 4.5.0 makes from L0",
+        "Images from 2026-12-01 to 2026-12-13, baseline 02, made with BPS 4.4.5 and 4.5.0",
+        "Ascending images show 34% of the area, descending ones 66%: on forested hills they can lie about 100 m apart",
+        "Looked at, in this order: ESA's L1A 57.3%, with L0 100.0%",
+        "Passes, the newest on top:"]
+    assert not [x for x in lines if x.startswith("bps_version=")]
+
+
+def test_images_of_no_known_direction_get_no_share_in_the_text():
+    parts = [("ascending", -1, .2), ("descending", .2, .6), (None, .6, 2)]
+    items = [esa(cycle=c, mc=c, geometry=box(x0, -1, x1 + 6 / 111.32, 2), direction=d)
+             for c, (d, x0, x1) in enumerate(parts, 1)]
+    lines = text_of(items, AOI, "L1A")
+    assert len([x for x in lines if x.startswith("  ")]) == 3
+    assert [x for x in lines if x.startswith("Ascending images show ")]
+    lines = text_of([items[0], items[2]], AOI, "L1A")
+    assert not [x for x in lines if "forested hills" in x]
+
+
+def test_the_text_warns_about_baseline_01():
+    warning = "Warning: some images are of baseline 01, which has more faults than 02"
+    assert warning in text_of([esa(baseline="01")], AOI, "L1A")
+    assert warning not in text_of([raw()], AOI, "L1A")  # the baseline of L0 says nothing about the images
+
+
+def nothing(items, out, **kw):
+    """What the message of a plan without any unit says after what was looked at."""
+    with pytest.raises(PlanError) as e:
+        plan_of(items, AOI, out, **kw)
+    return str(e.value).partition("). ")[2]
+
+
+def test_the_reasons_why_nothing_was_found():
+    assert nothing([esa(cycle=c) for c in (1, 2)], "L1C") == (
+        "ESA's L1A has at most 2 dates of a frame there, and a stack needs 3 to 7: try desired_output=L1A.")
+    assert nothing([esa()], "L1C").startswith("ESA's L1A has at most 1 date of a frame there, ")
+    assert nothing([drifting(esa(day=d)) for d in (0, 1, 2)], "L1C") == (
+        "ESA's L1A there was taken in an orbit drift, and such dates make no stack: try desired_output=L1A.")
+    assert nothing([esa(phase="I")], "L1A") == (
+        "There is INTERFEROMETRIC data there: try mission_phase=INTERFEROMETRIC.")
+    bad = esa(frame=None)
+    assert nothing([bad], "L1A") == f"1 product name was not understood, for example {bad['id']}."
+    assert nothing([bad, esa(frame=None, day=1)], "L1A").startswith("2 product names were not understood, for ")
+    hint = "Try another mission_phase or global_coverage, and check that the coordinates are lon lat."
+    assert nothing([], "L1C") == hint
+    # enough dates, of two BPS versions: the count is not why there is no stack
+    assert nothing([esa(cycle=c, bps="4.4.5" if c > 2 else "4.5.0") for c in (1, 2, 3, 4)], "L1C") == hint
+    # force_l0 does not look at ESA's L1A for images, and desired_output=L1A would start from L0 too
+    assert nothing([esa()], "L1C", force_l0=True) == hint
+    # a product that only grazes the area, and one beside it
+    graze = [esa(geometry=box(-1, -1, .0005 + 3 / 111.32, 2))]
+    assert nothing(graze, "L1A") == hint
+    assert nothing([esa(geometry=box(1.01, 0, 2, 1))], "L1C") == hint
+
+
+def test_the_third_file_counts_as_half_a_file(real):
+    p = plan_of(real, CASE1, "L1A")
+    with_angles = p | {"inputs": p["inputs"] | {"tiff_angles": True}}
+    two, three = tiffplan.estimates(p), tiffplan.estimates(with_angles)
+    assert three["file_gb"] == approx(1.25 * two["file_gb"]) and three["disk_gb"] > two["disk_gb"]
+    assert three["hours"][1] > two["hours"][1]
+    assert "Files: 3 of 18373 x 2816 pixels, about 0.9 GB" in P.format_plan(with_angles).splitlines()
+
+
+def test_the_dates_that_l1a_would_show(real):
+    line = "desired_output=L1A needs no BPS here and shows images "
+
+    def said(items, aoi=AOI, **kw):
+        return [x.removeprefix(line) for x in text_of(items, aoi, "L1C", **kw) if x.startswith(line)]
+    assert said(real, SULAWESI) == ["of 2026-12-13."]
+    assert said(real, CASE1) == []  # ESA's L1C is as new
+    assert said(real, SULAWESI, force_l0=True) == []  # with force_l0, L1A needs BPS too
+    stacks = [esa("STA__1S", c) for c in (1, 2, 3)]
+    assert said(stacks + [esa(cycle=c) for c in (1, 2, 3, 5)]) == ["of 2026-12-13."]
+    assert said(stacks + [esa(cycle=5, geometry=box(-1, -1, .8, 2))]) == []  # L1A covers less
+    # L1A shows as much as this L1C, but a run of L1A would make the rest from a single date of L0 with BPS
+    west = box(-1, -1, .5, 2)
+    part = [esa("STA__1S", c, geometry=west) for c in (1, 2, 3)] + [esa(cycle=5, geometry=west)]
+    assert said(part + [raw(6, box(.4, -1, 2, 2), mc=6)]) == []
+    p = plan_of(real, SULAWESI, "L1C")
+    two = P.format_plan(p | {"tiff": p["tiff"] | {"as_l1a": ["2026-11-17", "2026-12-20"]}})
+    assert f"\n{line}from 2026-11-17 to 2026-12-20.\n" in two
+    assert [plan_of(real, CASE1, out)["tiff"]["as_l1a"] for out in ("L1A", "L1B")] == [None, None]
+
+
+def test_the_text_of_an_l1c_of_all_three_makers():
+    items = halves("STA__1S", [5])
+    items += [esa(cycle=c, frame=6, geometry=box(-1, .4, 2, 2), bps="4.4.5") for c in (1, 2, 3)]
+    items += [raw(c, box(.45, -1, 3, 3), mc=7) for c in (1, 2, 3)]
+    items += [esa(cycle=1, mc=7, frame=f, geometry=g) for f, g in ((5, box(.45, -1, 3, .6)), (4, box(.45, .4, 3, 3)))]
+    lines = text_of(items, box(0, 0, 3, 1), "L1C")
+    assert set(plan_of(items, box(0, 0, 3, 1), "L1C")["aux_candidates"]) == {"AUX_INS___", "AUX_PP1___", "AUX_PPS___"}
+    assert lines[0].endswith("covered by ESA's L1C, stacks that BPS 4.5.0 makes from ESA's L1A and what BPS 4.5.0 "
+                             "makes from L0")
+    units = [x for x in lines if x.startswith("  ")]
+    assert [x.partition(": ")[2].endswith(end) for x, end in zip(units, ["baseline 02)", "BPS 4.5.0)", "(L0)"])] == [
+        True] * 3
+    assert "Images of 2026-12-07, baseline 02, made with BPS 4.5.0" == lines[1]
+    assert "About 3 stacks. ESA's own stacks usually follow one to three weeks after their last date" in lines

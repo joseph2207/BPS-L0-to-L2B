@@ -256,7 +256,8 @@ def test_a_saved_tiff_plan_is_used_again(tmp_path, monkeypatch):
     first, reused = P.load_or_build(c, tmp_path, catalogue_of([esa()]).search)
     again, reused2 = P.load_or_build(dataclasses.replace(c, bps_version="4.4.5"), tmp_path, None)  # without a search
     assert (reused, reused2) == (False, True) and {**again, "inputs": 0} == {**first, "inputs": 0}
-    assert P.format_plan(first).startswith("GeoTIFF of the area, L1A: 100.0% covered by ESA's L1A\n")
+    assert P.format_plan(first).startswith("GeoTIFF of the area, L1A: 100.0% covered by ESA's L1A\n"
+                                           "Image of 2026-12-01, baseline 02, made with BPS 4.5.0\n")
     assert "\nbps_version=4.4.5 is not used, " in P.format_plan(again)
     P.check_limits(again, c, tmp_path, tmp_path)
 
