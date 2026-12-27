@@ -468,6 +468,17 @@ def run_units(ctx: Context, order: list[str], fetch, make, stacks=()) -> dict[st
     return {uid: out[uid] for uid in order}
 
 
+def write_report(ctx: Context, rep: dict) -> None:
+    """run_report.json, whole or not at all. With tiff_only an error here must not cost what BPS made: run_tiff writes
+    its own report next."""
+    try:
+        _write(ctx.out_dir / "run_report.json", rep)
+    except Exception as e:
+        if not ctx.cfg.tiff_only:
+            raise
+        unexpected(ctx, "run_report.json", e)
+
+
 def run_l1(ctx: Context) -> dict:
     """The AUX choice and resource checks, then the passes (run_units); writes and returns the report."""
     cfg, plan = ctx.cfg, ctx.plan
@@ -504,5 +515,5 @@ def run_l1(ctx: Context) -> dict:
            "targets": [u for p in res.values() for u in p["results"]],
            "timings": {"start": start, "end": _now(), "seconds": secs}}
     rep["exit_code"] = exit_code(rep)
-    (ctx.out_dir / "run_report.json").write_text(json.dumps(rep, indent=2))
+    write_report(ctx, rep)
     return rep

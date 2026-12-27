@@ -1,6 +1,6 @@
 """tiff_only: gets the products that the plan chose (ESA's are downloaded, BPS's are made by run_l1 or run_l1c), lets
 geotiff.py draw them with the chosen BPS version's python, then names the files and writes the report (design
-2026-12-22, sections 5.4 to 5.7)."""
+2026-12-22, sections 5.4 to 5.7, and 2026-12-26, 4.4 and 4.5)."""
 from __future__ import annotations
 
 import hashlib
@@ -35,7 +35,7 @@ def _esas(ctx: Context, units: list[dict]) -> tuple[dict[str, dict], list[dict]]
         pid = u["product"]["id"]
         if not download.done_dir(ctx.in_dir / "ESA", pid):
             if ctx.full:
-                failed.append(u | {"why": l1run.NOT_TRIED["disk"]})
+                failed.append({"why": l1run.NOT_TRIED["disk"]} | u)  # a second try keeps the first reason
                 continue
             ctx.log.info("Downloading %s", pid)
         try:
@@ -92,7 +92,7 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
     download.cleanup_partial(ctx.in_dir / "ESA")
     units = [u for u in plan["tiff"]["units"] if u["product"]]
     esas, failed = _esas(ctx, units)
-    seconds, passes = time.monotonic() - t, set(plan["passes"])
+    seconds = time.monotonic() - t
     rep, made = None, {}
     why = plan.get("no_bps") or (l1run.NOT_TRIED["disk"] if bps and ctx.full else None)
     if bps and not why:
@@ -110,12 +110,10 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
         ctx.log.info("BPS: %s", why)
         rep["targets"].append(_failed("BPS", out, why))
     # a planned stack that is not in the file is a failure; the others are only named in the files
-    planned = plan.get("starts", {})
-    left = [x for i in rep.get("passes", {}).values() for x in i.get("left_out", [])]
-    rep["targets"] += [_failed(x["stack"], out, x["reason"]) for x in left if x["stack"] in planned]
-    gone = passes - set(plan["passes"])  # run_l1c takes out a pass that lost too many of its dates
-    rep["targets"] += [_failed(sid, out, "L0 has too few dates of its pass for a stack.")
-                       for sid, s in planned.items() if s["start"] == "L0" and sid.rsplit("_F", 1)[0] in gone]
+    planned, known = plan.get("starts", {}), {t["id"] for t in rep["targets"]}
+    left = {x["stack"]: x["reason"] for i in rep.get("passes", {}).values() for x in i.get("left_out", [])}
+    rep["targets"] += [_failed(sid, out, left.get(sid, "No date of the raw data holds this frame.")) for sid in planned
+                       if not known & {"BPS", sid, sid.rsplit("_F", 1)[0]}]
     if failed and not ctx.full:  # once more, some time later
         t = time.monotonic()
         more, failed = _esas(ctx, failed)
@@ -132,7 +130,7 @@ def _get(ctx: Context, bps: bool) -> tuple[dict, dict[str, dict], list[str]]:
                       "seconds": rep.get("timings", {}).get("seconds", {}) | {"download": round(seconds, 1)}}
     products = made | esas
     return (rep, {n: products[n] for n in sorted(products, key=lambda n: (_start(n), n))},  # the newest is drawn on top
-            [f"{x['stack']}: {x['reason']}" for x in left if x["stack"] not in planned])
+            [f"{sid}: {why}" for sid, why in left.items() if sid not in planned])
 
 
 def run_tiff(ctx: Context) -> dict:
@@ -173,8 +171,7 @@ def run_tiff(ctx: Context) -> dict:
             "targets": [{"id": name, "kind": "TIFF", "status": "done" if ok else "failed",
                          "products": [str(folder / f"{name}_{c}.tiff") for c in contents] if ok else [],
                          "message": message},
-                        *({"id": s["id"], "kind": out, "status": "failed", "products": [],
-                           "message": f"It cannot be placed on the map: {s['why']}"} for s in a["skipped"]),
+                        *(_failed(s["id"], out, f"It cannot be placed on the map: {s['why']}") for s in a["skipped"]),
                         *(t for t in base["targets"] if t not in used)],  # what no file holds is a result too
             "tiff": {"level": tf["level"], "shares": tf["shares"], "share_on_paper": tf["share"],
                      "share_with_data": a["share"] if ok else None, "partial": partial,
@@ -198,18 +195,21 @@ def run_tiff(ctx: Context) -> dict:
     a = {"ok": False, "skipped": [], "error": "No product could be downloaded or made."
          if any(u["product"] for u in tf["units"]) else "BPS made no product over the area of interest."}
     if products:
-        esas = [p["made_by"] == "ESA" for p in products.values()]
+        by_esa = [p["made_by"] == "ESA" for p in products.values()]
         request = {
             "level": out, "area": cfg.aoi.wkt, "grid": tf["grid"],
             "products": [{"path": str(p["path"]), "made_by": p["made_by"]} for p in products.values()],
             "left_out": [*(t["id"] + ": " + t["message"].partition("\n")[0] for t in failed), *no_stack],
-            "tags": {"BPS_VERSION": cfg.bps_version if not any(esas) else
-                     f"{cfg.bps_version} for what this job made. ESA made the other products" if not all(esas) else
+            "tags": {"BPS_VERSION": cfg.bps_version if not any(by_esa) else
+                     f"{cfg.bps_version} for what this job made. ESA made the other products" if not all(by_esa) else
                      f"bps_version={cfg.bps_version} was not used: ESA made "
-                     + ("this product" if len(esas) == 1 else "these products")},
+                     + ("this product" if len(by_esa) == 1 else "these products")},
             "files": {c: str(p) for c, p in parts.items()}, "threads": max(1, min(4, ctx.cpu, ctx.ram_mb // 1500))}
         a = draw(request, "TIFF")
     rep = report(a)
+    if a["ok"]:  # a third file of an earlier run could show other products or another area
+        for old in folder.glob(f"{rep['targets'][0]['id']}_angles*.tiff"):
+            old.unlink()
     for c, part in parts.items():
         if a["ok"]:
             part.replace(folder / f"{rep['targets'][0]['id']}_{c}.tiff")
@@ -224,8 +224,14 @@ def run_tiff(ctx: Context) -> dict:
             "left_out": request["left_out"] + [f"{s['id']}: {s['why']}" for s in a["skipped"]],  # as in their tags
             "files": {"angles": str(part)}}, "TIFF_angles")
         if b["ok"]:
-            part.replace(part.with_suffix(".tiff"))
-            rep["targets"][0]["products"].append(str(part.with_suffix(".tiff")))
+            partial = b["share"] < WHOLE <= a["share"] or b["share"] < a["share"] - .01
+            third = folder / f"{name}_angles{'_partial' * partial}.tiff"
+            part.replace(third)
+            rep["targets"][0]["products"].append(str(third))
+            if partial:
+                said = f"The file with the angles is partial: it has data in only {b['share']:.1%} of the area."
+                rep["targets"][0]["message"] += f" {said}"
+                ctx.log.warning(said)
         else:
             part.unlink(missing_ok=True)
             rep["targets"].insert(1, _failed(f"{name}_angles", "TIFF", b["error"]))
@@ -242,8 +248,9 @@ def run_tiff(ctx: Context) -> dict:
         if raw := [p["id"] for p in a["products"] if p["rfi_corrected"] is False]:  # None: the product does not say
             ctx.log.info("Without BPS's correction of radio interference: %s", ", ".join(raw))
         if a["share"] < tf["share"] - .01:
-            ctx.log.warning("Only %.1f%% of the area has data, but the plan said %.1f%%. Very steep mountains can "
-                            "leave holes.", 100 * a["share"], 100 * tf["share"])
+            ctx.log.warning("Only %.1f%% of the area has data, but the plan said %.1f%%.%s", 100 * a["share"],
+                            100 * tf["share"],
+                            "" if failed or a["skipped"] else " Very steep mountains can leave holes.")
     for p in rep["tiff"]["products"]:
         if (p["typical"] or 0) > TOO_LARGE:
             ctx.log.warning("%s holds values far too large (typical absolute value %.0f, normal values are 0.04 to "

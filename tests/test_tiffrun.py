@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from shapely.geometry import box
 
-from bpsrun import download, intellect, l1run, tiffplan, tiffrun
+from bpsrun import download, intellect, l1crun, l1run, tiffplan, tiffrun
 from bpsrun.preflight import PreflightError
 from bpsrun.runner import Context, RunError, run_all, ver_dir
 from tests.test_l1crun import S1, S2, make_l1cctx, shorten_cycle2, zips  # noqa: F401  (make_l1cctx is a fixture)
@@ -30,6 +30,7 @@ class Step:
     def __init__(self):
         self.asked, self.error, self.skipped, self.unplaced, self.typical = [], None, [], None, {}
         self.names, self.reports, self.share, self.rfi, self.angles_error = [], [], 1.0, {}, None
+        self.angles_share = None  # None: as the first two files
 
     def __call__(self, ctx, request, name="TIFF"):
         self.asked.append(json.loads(json.dumps(request)))
@@ -48,7 +49,8 @@ class Step:
                      "version": "4.3.2", "made_by": p["made_by"], "typical": self.typical.get(i, .2),
                      "rfi_corrected": self.rfi.get(i, True), "outline": OUTLINE} for p in request["products"]
                     if (i := Path(p["path"]).name) not in [s["id"] for s in skipped]]
-        return {"ok": True, "share": self.share, "bands": ["HH"], "products": products, "skipped": skipped}
+        share = self.angles_share if name == "TIFF_angles" and self.angles_share is not None else self.share
+        return {"ok": True, "share": share, "bands": ["HH"], "products": products, "skipped": skipped}
 
 
 @pytest.fixture
@@ -749,15 +751,28 @@ def test_a_planned_stack_without_enough_dates_counts_as_failed(make_l1cctx, stub
     assert rep["tiff"]["partial"] is planned and rep["exit_code"] == (2 if planned else 0)
 
 
-def test_the_planned_stacks_of_a_pass_that_is_left_out_count_as_failed(make_l1cctx, stub_bin, step):  # noqa: F811
+def test_every_planned_stack_that_is_not_in_the_file_is_listed_once(make_l1cctx, stub_bin, step, monkeypatch):  # noqa: F811
+    real = l1crun._download_l0
+
+    def download_l0(c, pid, choices):
+        return "Download failed: x" if pid == P1 else real(c, pid, choices)
+    monkeypatch.setattr(l1crun, "_download_l0", download_l0)
     ctx = tiff(make_l1cctx(stub_bin(), 3), "L1C")
-    sid = f"{P2}_F017"
-    ctx.plan |= {"l1a": {}, "starts": {sid: {"start": "L0", "why": "x"}, f"{P2}_F099": {"start": "skip", "why": "y"}}}
-    ps = ctx.plan["passes"][P2]
-    ps["cycles"] = ps["cycles"][:2]
+    made, few, none, of_failed = f"{P2}_F017", f"{P2}_F019", f"{P2}_F099", f"{P1}_F017"
+    ctx.plan |= {"l1a": {}, "starts": {s: {"start": "L0", "why": "x"} for s in (made, few, none, of_failed)}}
+    shorten_cycle2(ctx, P2)
     rep = run_all(ctx)
-    assert told(rep["targets"][1:])[sid] == "L0 has too few dates of its pass for a stack."
-    assert [t["id"] for t in rep["targets"] if t["status"] == "failed"] == [sid] and rep["tiff"]["partial"]
+    failed = [(t["id"], t["message"]) for t in rep["targets"] if t["status"] == "failed"]
+    assert sorted(failed) == [(P1, "Download failed: x"), (few, "L0 has 2 dates of it and a stack needs 3 to 7"),
+                              (none, "No date of the raw data holds this frame.")]
+    assert rep["tiff"]["partial"] and rep["exit_code"] == 2
+    assert not [x for x in step.asked[0]["left_out"] if x.startswith(made)]
+
+
+def test_the_planned_stacks_are_not_listed_again_when_bps_as_a_whole_failed(make_l1cctx, stub_bin, step):  # noqa: F811
+    ctx = tiff(make_l1cctx(stub_bin(), 3), "L1C")
+    ctx.plan |= {"passes": {}, "l1a": {}, "no_bps": "no", "starts": {f"{P2}_F017": {"start": "L0", "why": "x"}}}
+    assert [t["id"] for t in run_all(ctx)["targets"][1:]] == ["BPS"]
 
 
 def test_the_third_file_is_made_after_the_other_two(esactx, step):
@@ -810,6 +825,86 @@ def test_a_failed_third_file_leaves_the_first_two(mixedctx, step, monkeypatch, h
     assert all(download.done_dir(ctx.in_dir / "ESA", i) for i in ids(ctx))
 
 
+@pytest.mark.parametrize("first, third, partial", [
+    (1.0, .524, True), (.995, .988, True), (1.0, .99, False), (.95, .95, False), (.95, .945, False), (.95, .93, True)])
+def test_a_third_file_with_less_data_says_so_in_its_name(esactx, step, caplog, first, third, partial):
+    ctx = esactx(tiff_angles=True)
+    ctx.cfg = dataclasses.replace(ctx.cfg, tiff_angles=True)
+    step.share, step.angles_share = first, third
+    rep = run_all(ctx)
+    t, folder = rep["targets"][0], ver_dir(ctx) / "TIFF"
+    last = folder / f"{t['id']}_angles{'_partial' * partial}.tiff"
+    said = f"The file with the angles is partial: it has data in only {third:.1%} of the area."
+    assert t["products"][2] == str(last) and sorted(folder.iterdir()) == sorted(map(Path, t["products"]))
+    assert t["message"].endswith(f" {said}") is partial
+    assert [r.getMessage() for r in caplog.records if r.getMessage().startswith("The file ")] == [said] * partial
+    assert rep["exit_code"] == 0 and rep["tiff"]["partial"] is (first < .99) and saved(ctx) == rep
+
+
+def test_a_third_file_of_an_earlier_run_goes(esactx, step):
+    ctx = esactx()
+    folder = ver_dir(ctx) / "TIFF"
+    folder.mkdir(parents=True)
+    for kind in ("angles", "angles_partial"):
+        (folder / f"{NAME}_{kind}.tiff").write_text("of an earlier run")
+    step.error = "No pixel of the area has data."
+    run_all(ctx)
+    assert len(list(folder.iterdir())) == 2  # no new files, so they stay with those of their run
+    step.error = None
+    rep = run_all(ctx)
+    assert sorted(folder.iterdir()) == sorted(map(Path, rep["targets"][0]["products"]))
+
+
+def no_report_from_bps(monkeypatch, code):
+    """The first write of run_report.json, which is BPS's, fails."""
+    real, failed = Path.write_text, []
+
+    def write_text(path, *args, **kw):
+        if path.name.startswith("run_report.json") and not failed:
+            failed.append(path)
+            raise OSError(code, "cannot write")
+        return real(path, *args, **kw)
+    monkeypatch.setattr(Path, "write_text", write_text)
+
+
+@pytest.mark.parametrize("code", [28, 5])
+@pytest.mark.parametrize("out", ["L1A", "L1C"])
+def test_bps_products_are_drawn_when_bpss_report_cannot_be_written(
+        l0ctx, make_l1cctx, stub_bin, step, monkeypatch, out, code):  # noqa: F811
+    ctx = l0ctx() if out == "L1A" else tiff(make_l1cctx(stub_bin(), 3), "L1C")
+    if out == "L1C":
+        ctx.plan |= {"l1a": {}, "starts": {}}
+    no_report_from_bps(monkeypatch, code)
+    rep = run_all(ctx)
+    assert rep["targets"][0]["status"] == "done" and rep["made"] and rep["exit_code"] == 0
+    assert step.asked[0]["products"] and ctx.full is (code == 28) and saved(ctx) == rep
+
+
+def test_without_tiff_only_a_report_that_cannot_be_written_stops_the_run(tmp_path, stub_bin, monkeypatch):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    ctx = make_l1ctx(tmp_path, stub_bin())
+    no_report_from_bps(monkeypatch, 5)
+    with pytest.raises(OSError, match="cannot write"):
+        l1run.run_l1(ctx)
+
+
+def test_a_download_that_is_not_tried_again_keeps_its_first_reason(esactx, step, monkeypatch):
+    ctx = esactx()
+    old, new = ids(ctx)
+    tried = []
+
+    def fetch(p, dest, token):
+        tried.append(p["id"])
+        if len(tried) > 2:
+            raise FULL
+        raise download.DownloadError(f"{p['id']}: HTTP 404")
+    monkeypatch.setattr(download, "fetch", fetch)
+    rep = run_all(ctx)
+    assert tried == [old, new, old]
+    assert told(rep["targets"][1:]) == {old: f"Could not download {old}: The disk is full. {REPLACED}",
+                                        new: f"Could not download {new}: HTTP 404. {REPLACED}"}
+
+
 @pytest.mark.parametrize("share, raw, said", [
     (.921, True, ["Without BPS's correction of radio interference: {}, {}",
                   "Only 92.1% of the area has data, but the plan said 97.4%. Very steep mountains can leave holes."]),
@@ -823,6 +918,20 @@ def test_what_the_log_says_of_the_files(esactx, step, caplog, share, raw, said):
     run_all(ctx)
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith(("Without BPS", "Only "))]
     assert lines == [x.format(old, new) for x in said]
+
+
+@pytest.mark.parametrize("how", ["failed", "skipped"])
+def test_no_mountains_are_blamed_when_a_product_is_missing(esactx, srv, step, caplog, how):  # noqa: F811
+    ctx = esactx()
+    old, new = ids(ctx)
+    ctx.plan["tiff"]["share"], step.share = .974, .921
+    if how == "failed":
+        del srv.routes["GET", f"/{old}.zip"]
+    else:
+        step.skipped = [{"id": old, "why": "it has no annotation"}]
+    run_all(ctx)
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Only ")]
+    assert lines == ["Only 92.1% of the area has data, but the plan said 97.4%."]
 
 
 def test_the_name_says_who_made_what_the_files_hold(mixedctx, step):

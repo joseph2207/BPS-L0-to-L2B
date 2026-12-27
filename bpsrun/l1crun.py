@@ -17,7 +17,7 @@ from bpsrun.config import MAX_DATES, MIN_DATES
 from bpsrun.l1cplan import stack_dates, stack_needs
 from bpsrun.l1run import (_aux_ids, _download_failed, _failed, _marker, _pass_key, _stamp, check_l1_resources,
                           choose_aux, drop_cycles_without_tec, export, first_readable, guarded, not_valid, run_pass,
-                          run_units)
+                          run_units, write_report)
 from bpsrun.l1run import _download as _download_l0
 from bpsrun.plan import _write
 from bpsrun.preflight import PreflightError
@@ -326,5 +326,5 @@ def run_l1c(ctx: Context) -> dict:
            "starts": plan["starts"], "skipped": plan["skipped"], "left_out": left_out, "passes": infos,
            "targets": results, "timings": {"start": start, "end": _now(), "seconds": secs}}
     rep["exit_code"] = exit_code(rep)
-    (ctx.out_dir / "run_report.json").write_text(json.dumps(rep, indent=2))
+    write_report(ctx, rep)
     return rep
