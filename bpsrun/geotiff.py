@@ -5,10 +5,12 @@ orchestrator env does not):
 
 request: {"level": "L1A"|"L1B"|"L1C", "area": WKT, "grid": {"west", "south", "east", "north", "width", "height"},
           "products": [{"path", "made_by"}] oldest first, "left_out": [text], "tags": {name: text},
-          "files": {"abs": path, "phase": path} ("abs" alone for L1B), "threads": n}
+          "files": {"abs": path, "phase": path} ("abs" alone for L1B) or {"angles": path}, "threads": n}
 The last line of stdout is the answer: {"ok": true, "share", "bands", "products": [{"id", "start", "direction",
-"version", "made_by", "typical", "outline"}] in the order drawn, "skipped": [{"id", "why"}]} or
-{"ok": false, "error", "skipped"}. A file is complete or absent."""
+"version", "made_by", "typical", "rfi_corrected", "outline"}] in the order drawn, "skipped": [{"id", "why"}]} or
+{"ok": false, "error", "skipped"}. A file is complete or absent.
+"angles": BPS's incidence angle and gamma nought table, on the pixels of the other files. A product that cannot be read
+is then the error, not skipped: the other files show it."""
 from __future__ import annotations
 
 import json
@@ -30,7 +32,9 @@ BLOCK = 4096  # pixels: a multiple of the file's 512 pixel tiles, so each tile i
 # Lines and samples left out at the borders of L1C data: BPS fades it to zero over 5 of each, and on real products the
 # border also slants, by up to 7 lines and 3 samples.
 EDGE = 16, 8
-CONTENT = {"abs": ("absolute values", "square root of beta nought (linear)"), "phase": ("phase", "radians")}
+CONTENT = {"abs": ("absolute values", "square root of beta nought (linear)"), "phase": ("phase", "radians"),
+           "angles": ("BPS's incidence angle and gamma nought table", "degrees; factor")}
+TABLES = {"incidenceAngle": "geometry", "gammaNought": "radiometry"}  # the bands of "angles", and BPS's groups
 gdal.UseExceptions()
 # Our warps run side by side and must not use GDAL's shared pool of threads: its jobs wait for each other, for ever.
 # Set here, this also wins over a GDAL_NUM_THREADS in the environment.
@@ -43,10 +47,10 @@ SRS.ImportFromEPSG(4326)
 SRS.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
 
 
-def read(path: str, middle: float) -> dict:
+def read(path: str, middle: float, angles: bool) -> dict:
     """What a SCS, DGM or STA product says about its image, and its latitude and longitude tables with the image lines
-    ("row") and columns ("col") of their nodes, longitudes within 180 degrees of middle. Raises when it cannot be placed
-    on the map."""
+    ("row") and columns ("col") of their nodes, longitudes within 180 degrees of middle. angles: TABLES too, on the
+    same nodes ("more"). Raises when it cannot be placed on the map."""
     p = Path(path)
     folder = p / ("annotation_coregistered" if "_STA__1S_" in p.name else "annotation")
 
@@ -65,6 +69,10 @@ def read(path: str, middle: float) -> dict:
     with netCDF4.Dataset(find("*_lut.nc", "latitude and longitude tables")) as d:
         azimuth, slant = (np.asarray(d[n][:], float) for n in d["geometry/latitude"].dimensions)
         lat, lon = (np.ma.filled(d[f"geometry/{k}"][:].astype(float), np.nan) for k in ("latitude", "longitude"))
+        more = []
+        for name, group in TABLES.items() if angles else ():  # a table that is not there is empty
+            has = group in d.groups and name in d[group].variables
+            more.append(np.ma.filled(d[group][name][:].astype(float), np.nan) if has else np.full(lat.shape, np.nan))
         times = d.referenceAzimuthTime, tag("firstLineAzimuthTime")
         reference, first = (datetime.fromisoformat(t.rstrip("Z")) for t in times)
         row = ((reference - first).total_seconds() + azimuth) / float(tag("azimuthTimeInterval"))
@@ -72,6 +80,8 @@ def read(path: str, middle: float) -> dict:
     if empty.all():
         raise ValueError("its latitude and longitude tables are empty")
     lat[empty] = lon[empty] = np.nan
+    for t in more:
+        t[t == NODATA] = np.nan
 
     def wrap(x):  # BPS writes -180 to 180: without this a table that crosses the meridian jumps, and GDAL leaves holes
         return x - 360 * np.round((x - middle) / 360)
@@ -84,7 +94,7 @@ def read(path: str, middle: float) -> dict:
         at = sum(float(k) * ground ** i for i, k in enumerate(tag("groundToSlantCoefficients").split()))
         j = np.clip(np.searchsorted(slant, at) - 1, 0, slant.size - 2)
         w = (at - slant[j]) / (slant[j + 1] - slant[j])
-        lat, lon = (t[:, j] * (1 - w) + t[:, j + 1] * w for t in (lat, lon))
+        lat, lon, *more = (t[:, j] * (1 - w) + t[:, j + 1] * w for t in (lat, lon, *more))
     else:
         col = (slant - float(tag("firstSampleSlantRangeTime"))) / float(tag("rangeTimeInterval"))
     for axis in (row, col):
@@ -92,16 +102,19 @@ def read(path: str, middle: float) -> dict:
             raise ValueError("the nodes of its latitude and longitude tables are not evenly spaced")
     corner = [float(v) for v in tag("footprint").split()]
     ring = [f"{wrap(x)} {y}" for y, x in zip(corner[::2], corner[1::2])]
-    return {"id": p.name, "lat": lat, "lon": lon, "row": row, "col": col, "lines": lines, "samples": samples,
+    rfi = re.search(r"<rfiCorrectionFlag[^>]*>\s*(true|false)\s*<", xml)
+    return {"id": p.name, "rfi_corrected": rfi and rfi[1] == "true", "lat": lat, "lon": lon, "more": more, "row": row,
+            "col": col, "lines": lines, "samples": samples,
             "bands": re.findall(r"<polarisation>\s*(\w+)\s*</polarisation>", head),
             "direction": tag("orbitPass", head).lower(), "start": tag("startTime", head),
             "version": re.findall(r"<processorVersion>([^<]*)</processorVersion>", xml)[-1],  # STA: the stacker's
             "outline": f"POLYGON (({', '.join(ring + ring[:1])}))",
-            "files": {k: next((p / "measurement").glob(f"*_i_{k}.tiff"), None) for k in CONTENT}}
+            "files": {k: next((p / "measurement").glob(f"*_i_{k}.tiff"), None) for k in ("abs", "phase")}}
 
 
 def tables(q: dict) -> None:
-    """Puts the tables in memory files for GDAL (q["tables"]: longitude, latitude), and their bounds in q["box"]."""
+    """Puts the tables in memory files for GDAL (q["tables"]: longitude, latitude; q["angles"]: TABLES, when read), and
+    the bounds of the positions in q["box"]."""
     q["box"] = tuple(float(f(q[k])) for f in (np.nanmin, np.nanmax) for k in ("lon", "lat"))
     q["tables"] = []
     for grid in (q.pop("lon"), q.pop("lat")):
@@ -111,24 +124,39 @@ def tables(q: dict) -> None:
         d.GetRasterBand(1).WriteArray(np.where(np.isfinite(grid), grid, NODATA))
         d = None
         q["tables"].append(name)
+    if q["more"]:
+        q["angles"] = f"/vsimem/{uuid.uuid4().hex}.tif"
+        d = gdal.GetDriverByName("GTiff").Create(q["angles"], *q["more"][0].shape[::-1], len(TABLES), gdal.GDT_Float32)
+        d.WriteArray(np.stack(q.pop("more")))
+        d = None
 
 
 def layer(q: dict, kind: str, bands: list[str], window=None) -> str:
     """A virtual raster of the product with every band of the output (one it lacks is empty) and its tables as
-    geolocation arrays. window: the part of the image to keep (column, line, width, height)."""
+    geolocation arrays. "angles": a band of the image, which says where it has data, then TABLES, linear between their
+    nodes. window: the part of the image to keep (column, line, width, height)."""
     x, y, w, h = window or (0, 0, q["samples"], q["lines"])
     lon, lat = q["tables"]
     row, col = q["row"], q["col"]
+    dx, dy = (float((a[-1] - a[0]) / (a.size - 1)) for a in (col, row))
+    if kind == "angles":
+        kind, bands = "abs", [q["bands"][0], *TABLES]
     # GDAL counts from the corner of the first sample, BPS from its centre
     place = {"X_DATASET": lon, "X_BAND": 1, "Y_DATASET": lat, "Y_BAND": 1, "SRS": SRS.ExportToWkt(),
              "PIXEL_OFFSET": repr(float(col[0] + 0.5 - x)), "LINE_OFFSET": repr(float(row[0] + 0.5 - y)),
-             "PIXEL_STEP": repr(float((col[-1] - col[0]) / (col.size - 1))),
-             "LINE_STEP": repr(float((row[-1] - row[0]) / (row.size - 1)))}
+             "PIXEL_STEP": repr(dx), "LINE_STEP": repr(dy)}
     out = [f'<VRTDataset rasterXSize="{w}" rasterYSize="{h}"><Metadata domain="GEOLOCATION">',
            *(f'<MDI key="{k}">{escape(str(v))}</MDI>' for k, v in place.items()), "</Metadata>"]
     for n, band in enumerate(bands, 1):
         out.append(f'<VRTRasterBand dataType="Float32" band="{n}"><NoDataValue>{NODATA}</NoDataValue>')
-        if band in q["bands"]:
+        if band in TABLES:  # a node is the middle of a cell as wide as the step to the next one
+            left, top = float(col[0]) + 0.5 - dx / 2 - x, float(row[0]) + 0.5 - dy / 2 - y
+            out.append(f'<SimpleSource resampling="bilinear"><SourceFilename>{q["angles"]}</SourceFilename>'
+                       f'<SourceBand>{n - 1}</SourceBand>'
+                       f'<SrcRect xOff="0" yOff="0" xSize="{col.size}" ySize="{row.size}"/>'
+                       f'<DstRect xOff="{left!r}" yOff="{top!r}" xSize="{dx * col.size!r}" ySize="{dy * row.size!r}"/>'
+                       "</SimpleSource>")
+        elif band in q["bands"]:
             out.append(f'<SimpleSource><SourceFilename>{escape(str(q["files"][kind]))}</SourceFilename>'
                        f'<SourceBand>{q["bands"].index(band) + 1}</SourceBand>'
                        f'<SrcRect xOff="{x}" yOff="{y}" xSize="{w}" ySize="{h}"/>'
@@ -181,14 +209,7 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
         out.GetRasterBand(n).SetNoDataValue(NODATA)
         out.GetRasterBand(n).SetDescription(band)
 
-    def block(at):
-        x, y = at
-        bw, bh = min(BLOCK, w - x), min(BLOCK, h - y)
-        # one row and one column more than needed: GDAL leaves an output of a single pixel empty
-        box = (g["west"] + x * dx, g["north"] - (y + bh + 1) * dy, g["west"] + (x + bw + 1) * dx, g["north"] - y * dy)
-        near = [v for b, v in layers if b[0] < box[2] and b[2] > box[0] and b[1] < box[3] and b[3] > box[1]]
-        if not near:
-            return x, y, np.full((len(bands), bh, bw), NODATA, "f4")
+    def warp(sources, box, bw, bh):
         # UNIFIED_SRC_NODATA: one product gives all bands of a pixel. SAMPLE_GRID and SAMPLE_STEPS make GDAL look at
         # every pixel to find the part of an image it needs: without them it lost 1,523 pixels of a real area with
         # little memory. No small check notices when they are gone, so they must stay. So must overviewLevel: BPS's
@@ -199,7 +220,7 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
         gdal.PushErrorHandler(lambda grade, number, text: errors.append(text)
                               if grade >= gdal.CE_Failure or number == gdal.CPLE_OutOfMemory else None)
         try:
-            d = gdal.Warp("", near, format="MEM", geoloc=True, resampleAlg="near", outputBounds=box, width=bw + 1,
+            d = gdal.Warp("", sources, format="MEM", geoloc=True, resampleAlg="near", outputBounds=box, width=bw + 1,
                           height=bh + 1, dstSRS="EPSG:4326", srcNodata=NODATA, dstNodata=NODATA, errorThreshold=0,
                           warpMemoryLimit=256, outputType=gdal.GDT_Float32, overviewLevel="NONE",
                           warpOptions=["UNIFIED_SRC_NODATA=YES", "SAMPLE_GRID=YES", "SAMPLE_STEPS=ALL"])
@@ -207,7 +228,23 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
             gdal.PopErrorHandler()
         if errors:
             raise RuntimeError(errors[0])
-        return x, y, d.ReadAsArray(0, 0, bw, bh).reshape(len(bands), bh, bw)
+        return d.ReadAsArray(0, 0, bw, bh).reshape(-1, bh, bw)
+
+    def block(at):
+        x, y = at
+        bw, bh = min(BLOCK, w - x), min(BLOCK, h - y)
+        # one row and one column more than needed: GDAL leaves an output of a single pixel empty
+        box = (g["west"] + x * dx, g["north"] - (y + bh + 1) * dy, g["west"] + (x + bw + 1) * dx, g["north"] - y * dy)
+        near = [v for b, v in layers if b[0] < box[2] and b[2] > box[0] and b[1] < box[3] and b[3] > box[1]]
+        if not near:
+            return x, y, np.full((len(bands), bh, bw), NODATA, "f4")
+        if kind != "angles":
+            return x, y, warp(near, box, bw, bh)
+        v = np.full((len(bands), bh, bw), NODATA, "f4")
+        for one in near:  # each alone: a product gives its tables only where its own image has data, the last on top
+            image, *values = warp([one], box, bw, bh)
+            v = np.where(image != NODATA, values, v)
+        return x, y, np.where(np.isnan(v), NODATA, v).astype("f4")
 
     data = inside = 0
     todo = [(x, y) for y in range(0, h, BLOCK) for x in range(0, w, BLOCK)]
@@ -231,7 +268,8 @@ def draw(path: str, kind: str, products: list[dict], bands: list[str], req: dict
         "PRODUCTS_TOP_TO_BOTTOM": "; ".join(f"{q['id']} ({q['start'][:10]}, {q['direction']}, BPS {q['version']}, "
                                             f"made by {q['made_by']})" for q in reversed(products)),
         "AREA_WITH_DATA": f"{share:.2%}", "LEFT_OUT": "; ".join(req["left_out"]) or "nothing",
-        "VALUES": "nearest BPS sample, no filter or correction"})
+        "VALUES": "BPS's tables, linear between their points, at the BPS sample that the other files show"
+                  if kind == "angles" else "nearest BPS sample, no filter or correction"})
     out.FlushCache()
     with gdal.config_option("GDAL_NUM_THREADS", str(req["threads"])):  # more for the overviews alone: one caller
         out.BuildOverviews("NEAREST", [n for n in (2, 4, 8, 16, 32) if max(w, h) // n >= 128])
@@ -247,8 +285,9 @@ def make(req: dict) -> dict:
     products, skipped = [], []
     for p in req["products"]:
         try:
-            q = read(p["path"], (req["grid"]["west"] + req["grid"]["east"]) / 2) | {"made_by": p["made_by"]}
-            missing = [k for k in req["files"] if q["files"][k] is None]
+            middle = (req["grid"]["west"] + req["grid"]["east"]) / 2
+            q = read(p["path"], middle, "angles" in req["files"]) | {"made_by": p["made_by"]}
+            missing = [k for k in ("abs", "phase") if (k == "abs" or k in req["files"]) and q["files"][k] is None]
             if missing:
                 raise ValueError(f"it has no {' and no '.join(missing)} image")
             tables(q)
@@ -257,6 +296,8 @@ def make(req: dict) -> dict:
         except Exception as e:  # one bad product must not cost the others
             why = str(e) if isinstance(e, ValueError) else f"{type(e).__name__}: {e}"  # ours are whole sentences
             skipped.append({"id": Path(p["path"]).name, "why": why})
+            if "angles" in req["files"]:
+                return {"ok": False, "error": f"{skipped[-1]['id']}: {why}", "skipped": skipped}
     if not products:
         return {"ok": False, "error": "No product can be placed on the map.", "skipped": skipped}
     req["left_out"] = req["left_out"] + [f"{s['id']}: {s['why']}" for s in skipped]
@@ -264,7 +305,7 @@ def make(req: dict) -> dict:
     shares = {}
     try:
         for kind, path in req["files"].items():
-            shares[kind] = draw(path, kind, products, bands, req)
+            shares[kind] = draw(path, kind, products, [*TABLES] if kind == "angles" else bands, req)
             if not shares[kind]:
                 raise ValueError("No pixel of the area has data.")
     except BaseException as e:
@@ -276,9 +317,10 @@ def make(req: dict) -> dict:
         if isinstance(e, RuntimeError):  # GDAL's
             why = f"GDAL could not write the files ({why.splitlines()[0]}). Is the disk or the memory full?"
         return {"ok": False, "error": why, "skipped": skipped}
-    return {"ok": True, "share": shares["abs"], "skipped": skipped, "bands": bands,
-            "products": [{k: q[k] for k in ("id", "start", "direction", "version", "made_by", "typical", "outline")}
-                         for q in products]}
+    keys = "id", "start", "direction", "version", "made_by", "typical", "rfi_corrected", "outline"
+    return {"ok": True, "share": shares.get("abs", shares.get("angles")), "skipped": skipped,
+            "bands": [*TABLES] if "angles" in req["files"] else bands,
+            "products": [{k: q[k] for k in keys} for q in products]}
 
 
 if __name__ == "__main__":
