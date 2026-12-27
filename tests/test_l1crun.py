@@ -510,7 +510,8 @@ def test_the_l1_pass_marker_goes_with_the_l1_it_lists(l1cctx, monkeypatch):
 
     def l1_done(pid):
         marker = ver_dir(l1cctx) / "L1" / f".pass_{pid}.complete"
-        done = l0plan._done(l1cctx.out_dir, "4.4.5", pid, l1cctx.plan["passes"][pid]["cycles"])
+        done = l0plan._done(l1cctx.out_dir, "4.4.5", pid, l1cctx.plan["passes"][pid]["cycles"],
+                            {"over": l1cctx.cfg.aoi.wkt})
         assert marker.exists() == done
         return done
     assert not l1_done(P1)
@@ -683,7 +684,7 @@ def test_an_l1_run_after_an_l1c_run_makes_the_frame_it_left_out(make_l1cctx, stu
     shorten_cycle2(ctx, P2)
     run_l1c(ctx)
     ctx.cfg = dataclasses.replace(ctx.cfg, desired_output="L1")
-    assert not l0plan._done(ctx.out_dir, "4.4.5", P2, ctx.plan["passes"][P2]["cycles"])
+    assert not l0plan._done(ctx.out_dir, "4.4.5", P2, ctx.plan["passes"][P2]["cycles"], {"over": ctx.cfg.aoi.wkt})
     assert done(l1run.run_l1(ctx))[f"{P2}_F019_C01"] == "done"
 
 

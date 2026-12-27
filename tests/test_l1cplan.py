@@ -290,7 +290,7 @@ def test_l1c_limits_count_only_units_without_a_marker(tmp_path, monkeypatch):
     (d / F17 / ".complete").write_text(m)
     with pytest.raises(PlanError, match=f"download {l0:.1f} GB"):
         check_l1c_limits(p, l1c_cfg(max_download_gb=1e-9), tmp_path, tmp_path)
-    (d / f".pass_{PID}.complete").write_text(m)
+    (d / f".pass_{PID}.complete").write_text(json.dumps(json.loads(m) | {"over": p["inputs"]["aoi"]}))
     check_l1c_limits(p, l1c_cfg(max_download_gb=1e-9), tmp_path, tmp_path)
     monkeypatch.setattr(shutil, "disk_usage", lambda _: shutil._ntuple_diskusage(10, 10, 1))
     with pytest.raises(PlanError, match="Not enough disk space"):
@@ -300,7 +300,8 @@ def test_l1c_limits_count_only_units_without_a_marker(tmp_path, monkeypatch):
 def test_a_pass_marker_counts_only_for_its_own_area_and_a_stacks_for_every_area(tmp_path):
     p = two_units()
     stamp = {"version": "4.5.0", "tag": tag_for("4.5.0")}
-    for name, area in (("plain", {}), ("own", {"area": p["inputs"]["aoi"]}), ("other", {"area": FAR.wkt})):
+    for name, area in (("plain", {"over": p["inputs"]["aoi"]}), ("own", {"area": p["inputs"]["aoi"]}),
+                       ("other", {"area": FAR.wkt})):
         d = tmp_path / name / "v4.5.0" / "L1C"
         (d / F17).mkdir(parents=True)
         (d / F17 / ".complete").write_text(json.dumps(stamp))
@@ -309,6 +310,16 @@ def test_a_pass_marker_counts_only_for_its_own_area_and_a_stacks_for_every_area(
     def finished(plan):
         return [d for d in ("plain", "own", "other") if l1c_remaining(plan, tmp_path / d, "4.5.0")[0] == 0]
     assert finished(p) == ["plain"] and finished(p | {"tiff": {}}) == ["own"]
+
+
+def test_a_plain_pass_marker_of_another_area_counts_as_still_to_do(tmp_path):
+    p = two_units()
+    d = tmp_path / "v4.5.0" / "L1C"
+    d.mkdir(parents=True)
+    full = l1c_remaining(p, tmp_path, "4.5.0")
+    for over in ({"over": FAR.wkt}, {}):  # {}: a marker of release 2026.12.6
+        (d / f".pass_{PID}.complete").write_text(json.dumps({"version": "4.5.0", "tag": tag_for("4.5.0")} | over))
+        assert l1c_remaining(p, tmp_path, "4.5.0") == full
 
 
 def test_force_l0_skips_a_frame_without_l0():
@@ -358,7 +369,7 @@ def test_l1c_disk_check_counts_only_units_without_a_marker(tmp_path, monkeypatch
         check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
     free(need + 0.01)
     check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)
-    (d / f".pass_{PID}.complete").write_text(m)
+    (d / f".pass_{PID}.complete").write_text(json.dumps(json.loads(m) | {"over": p["inputs"]["aoi"]}))
     assert p["estimates"]["disk_gb"] > 6
     free(6)
     check_l1c_limits(p, l1c_cfg(), tmp_path, tmp_path)

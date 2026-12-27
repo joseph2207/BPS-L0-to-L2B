@@ -336,7 +336,8 @@ def test_a_type_without_aux_candidates_is_an_error():
 def done_marker(p, out, version="4.5.0", **over):
     ids = sorted(x["id"] for e in p["passes"][PID]["cycles"] for k in ("raw0s", "raw0m", "orb", "att") for x in [e[k]])
     ids += sorted(t["id"] for e in p["passes"][PID]["cycles"] for t in e["tec"])
-    m = {"inputs": sorted(set(ids)), "aux": {}, "version": version, "tag": tag_for(version), "results": [], "info": {}}
+    m = {"inputs": sorted(set(ids)), "aux": {}, "version": version, "tag": tag_for(version), "results": [], "info": {},
+         "over": p["inputs"]["aoi"]}
     d = out / f"v{version}" / "L1"
     d.mkdir(parents=True)
     (d / f".pass_{PID}.complete").write_text(json.dumps(m | over))
@@ -363,13 +364,22 @@ def test_a_marker_of_another_tag_or_inputs_counts_as_not_done(tmp_path):
 def test_a_pass_marker_counts_only_for_its_own_area(tmp_path):
     p = l1_plan()
     done_marker(p, tmp_path / "plain")  # of a run without tiff_only
-    done_marker(p, tmp_path / "own", area=p["inputs"]["aoi"])
+    done_marker(p, tmp_path / "own", over=None, area=p["inputs"]["aoi"])
     done_marker(p, tmp_path / "other", area=FAR.wkt)
 
     def finished(plan):
         return [d for d in ("plain", "own", "other") if remaining_l1_gb(plan, tmp_path / d, "4.5.0") == 0
                 and l0plan.remaining_disk_gb(plan, tmp_path / d, "4.5.0") == 5]
     assert finished(p) == ["plain"] and finished(p | {"tiff": {}}) == ["own"]
+
+
+def test_a_plain_pass_marker_of_another_area_counts_as_still_to_do(tmp_path):
+    p = l1_plan()
+    full = remaining_l1_gb(p, tmp_path / "none", "4.5.0")
+    for name, over in (("other", FAR.wkt), ("old", None)):  # None: a marker of release 2026.12.6
+        done_marker(p, tmp_path / name, over=over)
+        assert remaining_l1_gb(p, tmp_path / name, "4.5.0") == full
+        assert l0plan.remaining_disk_gb(p, tmp_path / name, "4.5.0") > 5
 
 
 def test_l1_limits_refuse_downloads_above_the_maximum(tmp_path):

@@ -409,12 +409,13 @@ def plan_notes(plan) -> list[str]:
     return L + [f"Warning: {w}" for w in plan["warnings"]]
 
 
-def marker_area(plan) -> str | None:
-    """The area that a pass's marker must hold to count for this plan; only the runs of tiff_only write one."""
-    return plan["inputs"]["aoi"] if "tiff" in plan else None
+def marker_area(plan) -> dict:
+    """What a pass's marker must hold of the area to count for this plan (l1run._pass_key)."""
+    aoi = plan["inputs"]["aoi"]
+    return {"area": aoi} if "tiff" in plan else {"area": None, "over": aoi}
 
 
-def _done(out_dir: Path, version: str, pid: str, entries, area: str | None = None) -> bool:
+def _done(out_dir: Path, version: str, pid: str, entries, area: dict) -> bool:
     """True when the pass's marker (written by the L1 run) matches these inputs, this version, its tag and area."""
     try:
         m = json.loads((Path(out_dir) / f"v{version}" / "L1" / f".pass_{pid}.complete").read_text())
@@ -422,7 +423,7 @@ def _done(out_dir: Path, version: str, pid: str, entries, area: str | None = Non
         return False
     ids = sorted(_l0_products(entries))
     return (isinstance(m, dict) and m.get("inputs") == ids and m.get("version") == version
-            and m.get("tag") == tag_for(version) and m.get("area") == area
+            and m.get("tag") == tag_for(version) and all(m.get(k) == v for k, v in area.items())
             and not m.get("info", {}).get("left_out"))  # an L1C run left frames out: the pass is not done for L1
 
 

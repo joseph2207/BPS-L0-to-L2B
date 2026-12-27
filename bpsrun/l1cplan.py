@@ -271,14 +271,14 @@ def format_l1c_plan(plan) -> str:
     return "\n".join(L + l0plan.plan_notes(plan))
 
 
-def _marked(path: Path, version: str, area: str | None = None) -> bool:
+def _marked(path: Path, version: str, area: dict = {}) -> bool:
     """True when the unit's marker (written by the L1C run) is of this version, its tag and area."""
     try:
         m = json.loads(path.read_text())
     except (OSError, ValueError):
         return False
     return (isinstance(m, dict) and m.get("version") == version and m.get("tag") == tag_for(version)
-            and m.get("area") == area)
+            and all(m.get(k) == v for k, v in area.items()))
 
 
 def l1c_remaining(plan, out_dir: Path, version: str) -> tuple[float, float]:

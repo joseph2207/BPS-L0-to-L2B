@@ -451,6 +451,16 @@ def test_l1_plan_only_prints_the_summary(l1_catalogue, capsys):
     assert not env["hits"] and not (env["work"] / "inDir" / "L0").exists()
 
 
+def test_l1_twice_in_one_folder_over_two_areas(l1_catalogue, monkeypatch):
+    env = l1_catalogue
+    assert l1(env) == 0
+    monkeypatch.setenv("STUB_FOOTPRINT", "6.7 -79.9 6.7 -79.4 8 -79.4 8 -79.9")
+    south = L1_PROPS.replace("-79.8 9.0, -79.5 9.0, -79.5 9.3, -79.8 9.3, -79.8 9.0",
+                             "-79.8 7.0, -79.5 7.0, -79.5 7.3, -79.8 7.3, -79.8 7.0")
+    assert south != L1_PROPS and go(env, props=south) == 0
+    assert {t["id"][-8:-4] for t in l1_report(env)["targets"]} == {"F016"}
+
+
 def test_l1_with_every_cycle_left_out_names_the_reason(l1_catalogue, monkeypatch):
     from bpsrun import auxread, l1run
     env = l1_catalogue

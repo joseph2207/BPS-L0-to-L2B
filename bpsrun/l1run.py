@@ -143,8 +143,8 @@ def _pass_key(ctx: Context, pid: str, choices: dict) -> tuple[Path, dict]:
     # the frames left out: those of the pass, then those of each date; none: delivery 1's marker
     skip = [*sorted(ps.get("skip", {})), *([e["cycle"], *e["skip"]] for e in ps["cycles"] if e.get("skip"))]
     skip = {"skip": skip} if skip else {}
-    # tiff_only makes the frames of this area only, with date limits of its own; without it: the markers of before
-    area = {"area": ctx.cfg.aoi.wkt} if ctx.cfg.tiff_only else {}
+    # tiff_only has date limits of its own, so its markers count for no other run, nor theirs for it
+    area = {"area" if ctx.cfg.tiff_only else "over": ctx.cfg.aoi.wkt}
     return (ver_dir(ctx) / "L1" / f".pass_{pid}.complete",
             _stamp(ctx, sorted(l0plan._l0_products(ps.get("all_cycles", ps["cycles"]))),
                    aux=_aux_ids(ps["cycles"], choices), **skip, **area))
@@ -323,6 +323,7 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
     ps, vd, aoi = ctx.plan["passes"][pid], ver_dir(ctx), ctx.cfg.aoi
     sw, l0 = ps["swath"], ctx.in_dir / "L0" / pid
     results, records, notes, dropped = [], [], [], []
+    had = {m.parent.name for m in (vd / "L1").glob(f"{pid}_F*/.complete")}  # finished by a run over another area
     for e in ps["cycles"]:
         rid = e["raw0s"]["id"]
         if (bad := guarded(ctx, _framing_failed(pid, e), _framing, ctx, pid, sw, l0, e)):
@@ -402,7 +403,8 @@ def run_pass(ctx: Context, pid: str, choices: dict, on_l1=None) -> dict:
         if why:
             if not ctx.cfg.tiff_only:  # with it, the files of another area over this outDir may be drawn from them
                 for u in units:
-                    shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
+                    if u["id"] not in had:
+                        shutil.rmtree(vd / "L1" / u["id"], ignore_errors=True)
             dropped.append({"frame": fr, "why": why})
             ctx.log.info("%s frame %03d: dropped, %s", pid, fr, why)
         else:

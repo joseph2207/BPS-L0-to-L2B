@@ -243,8 +243,8 @@ def test_a_pass_runs_framing_then_l1_for_frames_over_the_aoi(l1ctx, count):
     entries = l1ctx.plan["passes"][P1]["cycles"]
     m = json.loads((l1 / f".pass_{P1}.complete").read_text())
     assert m == {"inputs": sorted(l0plan._l0_products(entries)), "aux": sorted([INS_NEW["id"], PP1_NEW["id"]]),
-                 "version": "4.4.5", "tag": "04.45", "results": r["results"], "info": r["info"]}
-    assert l0plan._done(l1ctx.out_dir, "4.4.5", P1, entries)  # what plan_only's remaining download reads
+                 "version": "4.4.5", "tag": "04.45", "results": r["results"], "info": r["info"], "over": AOI.wkt}
+    assert l0plan._done(l1ctx.out_dir, "4.4.5", P1, entries, {"over": AOI.wkt})  # what plan_only's remaining download reads
     assert not (l1ctx.in_dir / "L0" / P1).exists() and (l1ctx.in_dir / "L0" / P2).is_dir()
 
 
@@ -620,7 +620,8 @@ def test_a_pass_with_cycles_dropped_for_tec_is_done_for_the_plan(l1ctx, monkeypa
     full = copy.deepcopy(l1ctx.plan)
     rep = run_l1(l1ctx)
     assert [(x["pass"], x["cycle"]) for x in rep["left_out"]] == [(P1, 2)] and rep["exit_code"] == 0
-    assert all(l0plan._done(l1ctx.out_dir, "4.4.5", pid, ps["cycles"]) for pid, ps in full["passes"].items())
+    assert all(l0plan._done(l1ctx.out_dir, "4.4.5", pid, ps["cycles"], {"over": AOI.wkt})
+               for pid, ps in full["passes"].items())
     assert l0plan.remaining_l1_gb(full, l1ctx.out_dir, "4.4.5") == 0
     n = len(count())
     run_l1(l1ctx)
@@ -710,6 +711,28 @@ def test_a_pass_marker_records_its_skipped_frames(l1ctx, count):
     del l1ctx.plan["passes"][P1]["skip"]  # e.g. force_l0: a marker with skipped frames does not cover them
     prepare_l0(l1ctx)
     assert [u["id"] for u in run_pass(l1ctx, P1, given_choices(l1ctx))["results"]] == UNITS
+
+
+def test_a_second_area_in_the_same_folder_gets_its_own_frames(l1ctx, monkeypatch):
+    run_pass(l1ctx, P1, given_choices(l1ctx))
+    l1ctx.cfg = dataclasses.replace(l1ctx.cfg, aoi=box(-79.8, 7.0, -79.5, 7.3))
+    monkeypatch.setenv("STUB_FOOTPRINT", "6.7 -79.9 6.7 -79.4 8 -79.4 8 -79.9")
+    prepare_l0(l1ctx)  # deleted with the first run: downloaded again
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert {u["id"] for u in r["results"]} == {f"{P1}_F016_C01", f"{P1}_F016_C02"}
+
+
+def test_a_run_over_another_area_deletes_no_finished_frame(l1ctx, monkeypatch):
+    done = run_pass(l1ctx, P1, given_choices(l1ctx))["results"]
+    second = box(-79.8, 9.4, -79.5, 9.6)  # frame 17 is estimated there again, but its footprint misses it
+    l1ctx.cfg = dataclasses.replace(l1ctx.cfg, aoi=second)
+    monkeypatch.setenv("STUB_FOOTPRINT", "9.35 -79.9 9.35 -79.4 9.7 -79.4 9.7 -79.9")  # of what this run makes
+    monkeypatch.setattr(l1run.frames, "scs_footprint",
+                        lambda p: box(-79.9, 8, -79.4, 9.3) if "_F017_" in p.name else second)
+    prepare_l0(l1ctx)
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert [d["frame"] for d in r["info"]["dropped"]] == [17]
+    assert all(Path(p).is_dir() for u in done for p in u["products"])
 
 
 def test_tiff_only_makes_no_l1_run_for_a_frame_with_2_dates(l1ctx, count, caplog):
