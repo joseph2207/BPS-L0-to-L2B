@@ -291,7 +291,7 @@ These settings work differently with `tiff_only`:
 
 - `bps_version` counts only for what the job makes. ESA made its products with BPS 4.2.2 to 4.5.0, and the plan names the version of each one. So one file can hold several versions. If all of ESA's products in the plan have the same version, and the image has it, set `bps_version` to it to get a file of one version. The files go to the folder of your `bps_version` in any case, for example `outDir/v4.5.0/TIFF/`.
 - `force_l0=true` leaves out ESA's products. The job makes everything from raw data with your `bps_version`, which takes hours. It is the sure way to a file of one BPS version.
-- `baseline` is a preference among ESA's products: where ESA has a date only in other baselines, the highest one is used. All dates of a stack have one baseline and come from one BPS version. The job takes your baseline if at least 3 dates have it, else the one with the newest date. Raw data has a baseline of its own, today always 01. So with `baseline=02` a plan from raw data warns `baseline 02 is not in every cycle: baseline 01, which is, is used`. That is normal, and says nothing about the products that BPS makes.
+- `baseline` is a preference among ESA's products: where ESA has a date only in other baselines, the highest one is used. All dates of a stack have one baseline and come from one BPS version. The job takes your baseline if at least 3 dates have it. Otherwise it takes the one with the newest date, of those that at least 3 dates have. Raw data has a baseline of its own, today always 01. So with `baseline=02` a plan from raw data warns `baseline 02 is not in every cycle: baseline 01, which is, is used`. That is normal, and says nothing about the products that BPS makes.
 - `global_coverage` and `mission_phase` are strict: products of another coverage or phase are never used, not even to fill a gap.
 
 ### The plan
@@ -349,7 +349,7 @@ Catalogue searched at 2026-12-27 07:16 UTC; refresh_plan=true searches again.
 A file is partial, and has `partial` in its name, when less than 99% of the area has data, or when something that the plan chose failed (a product that could not be downloaded or placed, or a stack, date or frame that BPS could not make). It is delivered like a complete one, and the report and the log say why: `The files are partial: what failed is listed below.` or `... there is no data for the rest.` For L1B it begins with `The file is partial:`.
 
 - Where ESA simply has no data, the exit code is still 0. It is 2 only when something failed.
-- To complete a file in a local run, run the same command again: ESA's products stay in `inDir/ESA` after a failure, so only what is missing is downloaded or made. If nothing fails then, and there is data for the whole area, the new file does not say `partial`. The earlier partial file stays beside it, so delete it yourself.
+- To complete a file in a local run, run the same command again: ESA's products stay in `inDir/ESA` after a failure, so only what is missing is downloaded or made. If nothing fails then, and at least 99% of the area has data, the new file does not say `partial`, and the earlier partial file stays beside it. Delete that one yourself.
 
 ### Large areas
 
