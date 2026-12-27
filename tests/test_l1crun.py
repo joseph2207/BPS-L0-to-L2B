@@ -91,6 +91,11 @@ def test_fewer_outputs_than_dates_fail_the_stack(stactx, scs, monkeypatch):
     assert not (ver_dir(stactx) / "L1C" / SID / ".complete").exists()
 
 
+def test_what_a_failed_stack_wrote_does_not_stay(stactx, scs, monkeypatch):
+    monkeypatch.setenv("STUB_STA_SHORT", "1")
+    assert run(stactx, scs)["status"] == "failed" and not (ver_dir(stactx) / "L1C" / SID).exists()
+
+
 def test_stacking_without_fnf_fails(stactx, scs, monkeypatch):
     monkeypatch.setenv("STUB_NO_FNF", "1")
     r = run(stactx, scs)

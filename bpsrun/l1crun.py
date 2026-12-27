@@ -94,21 +94,25 @@ def sta(ctx: Context, sid: str, swath: str, scs: list[Path], pps: dict, inputs: 
             (("SCS1S", "SCS__1S"), ("STA__1S", "STA__1S"), ("STA__1M", "STA__1M"))}}
     _fresh(out)
     log = ver_dir(ctx) / "logs" / f"STA_{sid}.log"
-    err = _run(ctx, "STA", f"STA_{sid}", v)
-    dates = list(out.glob(f"BIO_{swath}_STA__1S_*"))
-    masks = list(out.glob(f"BIO_{swath}_STA__1M_*"))
-    if not err:
-        if len(dates) != len(scs):
-            err = f"BPS wrote {len(dates)} {swath}_STA__1S for {len(scs)} dates."
-        elif not masks:
-            err = f"BPS finished without {swath}_STA__1M."
-        elif NO_FNF in log.read_text(errors="replace"):
-            err = f"BPS stacked without the FNF mask; see {log}."
-    if err:
-        u.update(status="failed", message=err)
-    else:
-        u["products"] = sorted(str(p) for p in dates + masks)
-        _write(out / ".complete", want | {"products": u["products"]})
+    try:
+        err = _run(ctx, "STA", f"STA_{sid}", v)
+        dates = list(out.glob(f"BIO_{swath}_STA__1S_*"))
+        masks = list(out.glob(f"BIO_{swath}_STA__1M_*"))
+        if not err:
+            if len(dates) != len(scs):
+                err = f"BPS wrote {len(dates)} {swath}_STA__1S for {len(scs)} dates."
+            elif not masks:
+                err = f"BPS finished without {swath}_STA__1M."
+            elif NO_FNF in log.read_text(errors="replace"):
+                err = f"BPS stacked without the FNF mask; see {log}."
+        if err:
+            u.update(status="failed", message=err)
+        else:
+            u["products"] = sorted(str(p) for p in dates + masks)
+            _write(out / ".complete", want | {"products": u["products"]})
+    finally:
+        if not (out / ".complete").exists():  # what BPS half wrote takes room, and a rerun makes it anew
+            shutil.rmtree(out, ignore_errors=True)
     ctx.log.info("STA %s: %s %s", sid, u["status"], u["message"])
     return u
 

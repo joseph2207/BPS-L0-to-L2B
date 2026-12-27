@@ -289,6 +289,25 @@ def test_l1_without_scs_fails_the_unit(l1ctx, monkeypatch):
     assert not (ver_dir(l1ctx) / "L1" / f".pass_{P1}.complete").exists() and (l1ctx.in_dir / "L0" / P1).is_dir()
 
 
+def test_what_a_failed_l1_run_wrote_does_not_stay(l1ctx, monkeypatch):
+    monkeypatch.setenv("STUB_NO_SCS", "1")  # it still writes SCS__1M and DGM__1S
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert {u["status"] for u in r["results"]} == {"failed"}
+    assert not [u["id"] for u in r["results"] if (ver_dir(l1ctx) / "L1" / u["id"]).exists()]
+
+
+def test_a_unit_whose_marker_cannot_be_written_leaves_no_folder(l1ctx, monkeypatch):
+    real, bad = l1run._write, ver_dir(l1ctx) / "L1" / UNITS[0]
+
+    def write(path, value):
+        if path == bad / ".complete":
+            raise OSError(errno.ENOSPC, "No space left on device", str(path))
+        real(path, value)
+    monkeypatch.setattr(l1run, "_write", write)
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert told(r["results"])[UNITS[0]] == "The disk is full." and not bad.exists()
+
+
 def test_a_frame_whose_first_date_misses_the_aoi_is_dropped_without_its_other_dates(l1ctx, monkeypatch, count):
     monkeypatch.setenv("STUB_FAR_FRAMES", "18")
     l1ctx.export = True

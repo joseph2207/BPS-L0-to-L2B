@@ -291,16 +291,20 @@ def _unit(ctx: Context, pid: str, sw: str, l0: Path, r: dict, choices: dict) -> 
         **{f"TYPE_{t}": f"{sw}_{t}" for t in L1_TYPES}}
     _fresh(out)
     log = ver_dir(ctx) / "logs" / f"L1_{uid}.log"
-    if (err := _run(ctx, "L1", f"L1_{uid}", v)):
-        u.update(status="failed", message=err)
-    elif not next(out.glob(f"BIO_{sw}_SCS__1S_*"), None):
-        u.update(status="failed", message=f"BPS finished without {sw}_SCS__1S.")
-    elif WGS84 in log.read_text(errors="replace"):
-        u.update(status="failed",
-                 message=f"BPS processed this frame on the WGS84 ellipsoid instead of the DEM; see {log}.")
-    else:
-        u["products"] = sorted(str(p) for t in L1_TYPES for p in out.glob(f"BIO_{sw}_{t}_*"))
-        _write(out / ".complete", want | {"products": u["products"]})
+    try:
+        if (err := _run(ctx, "L1", f"L1_{uid}", v)):
+            u.update(status="failed", message=err)
+        elif not next(out.glob(f"BIO_{sw}_SCS__1S_*"), None):
+            u.update(status="failed", message=f"BPS finished without {sw}_SCS__1S.")
+        elif WGS84 in log.read_text(errors="replace"):
+            u.update(status="failed",
+                     message=f"BPS processed this frame on the WGS84 ellipsoid instead of the DEM; see {log}.")
+        else:
+            u["products"] = sorted(str(p) for t in L1_TYPES for p in out.glob(f"BIO_{sw}_{t}_*"))
+            _write(out / ".complete", want | {"products": u["products"]})
+    finally:
+        if not (out / ".complete").exists():  # what BPS half wrote takes room, and a rerun makes it anew
+            shutil.rmtree(out, ignore_errors=True)
     ctx.log.info("L1 %s: %s %s", uid, u["status"], u["message"])
     return u
 
