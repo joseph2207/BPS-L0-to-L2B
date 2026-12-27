@@ -709,19 +709,23 @@ def test_nothing_at_all_where_the_spare_cannot_be_downloaded_either(sparectx, sr
     assert {t["id"] for t in rep["targets"]} >= set(spares(ctx))
 
 
-@pytest.mark.parametrize("missing", [False, True])
+ONE_DATE = f"{P2}_F017_C04"  # it drops out of its stack
+
+
+@pytest.mark.parametrize("fail, frames, used", [
+    (ONE_DATE, [17], False), (ONE_DATE, [17, 99], True),  # no date of the raw data holds frame 99
+    (ONE_DATE, [], False), ("L1_", [], True)])  # []: a pass that ESA's L1A does not know
 def test_a_stack_takes_the_spare_only_when_it_is_not_made(make_l1cctx, stub_bin, esactx, step,  # noqa: F811
-                                                          monkeypatch, missing):
-    monkeypatch.setenv("STUB_FAIL", f"{P2}_F017_C04")  # one date drops out of its stack
+                                                          monkeypatch, fail, frames, used):
+    monkeypatch.setenv("STUB_FAIL", fail)
     ctx, tf = tiff(make_l1cctx(stub_bin(), 4), "L1C"), esactx("L1C").plan["tiff"]
     ctx.token = FakeToken()
-    stacks = [f"{P2}_F017", *([f"{P2}_F099"] if missing else [])]  # no date of the raw data holds frame 99
-    ctx.plan |= {"l1a": {}, "starts": {s: {"start": "L0", "why": "x"} for s in stacks}}
+    ctx.plan |= {"l1a": {}, "starts": {f"{P2}_F{f:03d}": {"start": "L0", "why": "x"} for f in frames}}
     ctx.plan["tiff"] |= {"spare": tf["units"]}
     rep = run_all(ctx)
     assert any(t["status"] == "failed" and t["kind"] == "L1" for t in rep["targets"])
     esas = [i for i in names(step) if i.startswith("BIO_")]  # BPS's are named after their unit
-    assert esas == ([u["product"]["id"] for u in tf["units"]] if missing else [])
+    assert esas == ([u["product"]["id"] for u in tf["units"]] if used else [])
 
 
 @pytest.mark.parametrize("why, hint", [("HTTP 404", f" {REPLACED}"), ("the access token has expired", ""),
