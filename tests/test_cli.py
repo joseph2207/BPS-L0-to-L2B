@@ -16,6 +16,7 @@ from bpsrun import __main__ as cli
 from bpsrun import download, plan as plan_mod, preflight, runner, tiffrun
 from bpsrun.auth import AuthError, Token
 from tests.test_intellect import all_bytes, report_text
+from tests.test_l1run import FULL, told, units_raise
 from tests.test_runner import make_plan, srv  # noqa: F401  (srv is a fixture)
 from tests.test_tiffplan import esa
 from tests.test_tiffrun import Step
@@ -345,7 +346,7 @@ def test_intellect_disk_full_saves_report(env, monkeypatch):
     (l1c / "x.zip").write_text("x")
     out = env["work"] / "outDir"
     seen = {}
-    others = [env["work"] / "inDir" / "L0", env["work"] / "work"]
+    others = [env["work"] / "inDir" / "L0", env["work"] / "inDir" / "L1A", env["work"] / "work"]
     for d in others:
         d.mkdir(parents=True)
         (d / "x").write_text("x")
@@ -482,6 +483,7 @@ def test_l1_full_run_delivers_every_product(l1_catalogue):
     out = env["work"] / "outDir" / "v4.4.5" / "L1"
     assert all(len(t["products"]) == 3 and all(Path(p).parent.parent == out for p in t["products"])
                for t in rep["targets"])
+    assert "The disk is full" not in (env["work"] / "outDir" / "run.log").read_text()
 
 
 def test_l1_run_resumes_after_an_interruption(l1_catalogue, monkeypatch, tmp_path):
@@ -497,6 +499,30 @@ def test_l1_run_resumes_after_an_interruption(l1_catalogue, monkeypatch, tmp_pat
     assert {t["status"] for t in l1_report(env)["targets"]} == {"done"}
     # the first pass is done: only the second pass's framing and L1 ran again
     assert count.read_text().split().count("L1") <= 4 and count.read_text().split().count("L1F") <= 2
+
+
+@pytest.mark.parametrize("service", [True, False])
+def test_a_full_disk_in_a_run_ends_with_the_results(l1_catalogue, monkeypatch, service):
+    env, first = l1_catalogue, "S3_G01_M05_T030"
+    if service:
+        env["INTELLECT_OUTPUTS"] = "1"
+    units_raise(monkeypatch, FULL, f"{first}_F018_C02")
+    monkeypatch.setattr(cli, "_hard_exit", lambda code: pytest.fail("the job was cut short"))
+    assert l1(env) == 2
+    out, l0 = env["work"] / "outDir", env["work"] / "inDir" / "L0"
+    assert told(l1_report(env)["targets"]) == dict.fromkeys(
+        [f"{first}_F017_C01", f"{first}_F017_C02", f"{first}_F018_C01"], "done") | {
+        f"{first}_F018_C02": "The disk is full.", "S3_G01_M05_T031": "Not tried, because the disk is full."}
+    log = (out / "run.log").read_text()
+    room = "The disk is full. Choose a smaller area, or ask the owner of the service to raise its Storage.\n"
+    again = ("The disk is full. Free space or move my-run to a bigger disk, then run the same command again; finished "
+             "work is kept.\n")
+    assert (room in log, again in log) == (service, not service)
+    if service:  # frame 17 was zipped at once, the date of frame 18 at the end
+        assert len(list((out / "products").glob("*.zip"))) == 9 and room in report_text(out)
+        assert not l0.exists() and not (env["work"] / "work").exists()
+    else:
+        assert not (out / "products").exists() and (l0 / first).is_dir()
 
 
 def test_l1_intellect_job_exports_each_product_and_the_report(l1_catalogue):

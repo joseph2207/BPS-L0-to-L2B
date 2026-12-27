@@ -3,7 +3,6 @@ geotiff.py draw them with the chosen BPS version's python, then names the files 
 2026-12-22, sections 5.4 to 5.7)."""
 from __future__ import annotations
 
-import dataclasses
 import hashlib
 import json
 import shutil
@@ -47,7 +46,7 @@ def _made(ctx: Context) -> tuple[dict, dict[str, dict]]:
     """Runs BPS: its report, and the products to draw by name, the newest one of each frame or stack that is done."""
     out, products = ctx.cfg.desired_output, {}
     ptype = SOURCE[out][1]
-    rep = (l1crun.run_l1c if out == "L1C" else l1run.run_l1)(dataclasses.replace(ctx, export=False))
+    rep = (l1crun.run_l1c if out == "L1C" else l1run.run_l1)(ctx)
     for t in rep["targets"]:
         if t["status"] != "done":
             continue
@@ -58,9 +57,6 @@ def _made(ctx: Context) -> tuple[dict, dict[str, dict]]:
                 "pass": t["id"].rsplit("_F", 1)[0], "dates": [f"{_start(p.name):%Y-%m-%d}" for p in found]}
         else:
             t |= {"status": "failed", "products": [], "message": f"BPS finished without {t['id'][:2]}_{ptype}."}
-    # a date that BPS could not make drops out of its stack, and the file can show an older one: a failure to name
-    rep["targets"] += [{"id": d["date"], "kind": "L1", "status": "failed", "products": [], "message": d["why"]}
-                       for t in rep["targets"] if t["status"] == "done" for d in t.get("dropped_dates", [])]
     return rep, products
 
 
@@ -151,8 +147,8 @@ def run_tiff(ctx: Context) -> dict:
         else:
             part.unlink(missing_ok=True)  # geotiff.py removes them itself, unless it is killed
     _write(ctx.out_dir / "run_report.json", rep)
-    for t in rep["targets"]:  # what BPS made and no file holds is delivered as it is
-        l1crun._export(ctx, t)
+    # what BPS made and no file holds is delivered as it is
+    l1run.export(ctx, [p for t in rep["targets"] for p in t["products"]])
     if a["ok"] and not bps and not cfg.keep_l1c:
         for name in products:
             download.remove(ctx.in_dir / "ESA", name)

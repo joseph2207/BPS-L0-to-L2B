@@ -1,5 +1,6 @@
 import copy
 import dataclasses
+import errno
 import json
 import logging
 import threading
@@ -9,7 +10,7 @@ from pathlib import Path
 import pytest
 from shapely.geometry import box
 
-from bpsrun import auxread, download, l0plan, l1run, runner
+from bpsrun import auxread, download, intellect, l0plan, l1run, runner
 from bpsrun.config import Config
 from bpsrun.l1run import check_l1_resources, choose_aux, drop_cycles_without_tec, run_l1, run_pass
 from bpsrun.preflight import PreflightError
@@ -114,6 +115,11 @@ VALID = ('<eop:EarthObservation xmlns:eop="http://www.opengis.net/eop/2.1" xmlns
          '</gml:beginPosition><gml:endPosition>{}</gml:endPosition></gml:TimePeriod></om:validTime>'
          '</eop:EarthObservation>')
 UNITS = [f"{P1}_F017_C01", f"{P1}_F017_C02", f"{P1}_F018_C01", f"{P1}_F018_C02"]
+UNITS2 = [u.replace(P1, P2) for u in UNITS]
+P3 = "S3_G01_M05_T045"  # STUB_FAIL=_T03 makes BPS fail on P1 and P2, but not on this one
+FULL = OSError(errno.ENOSPC, "No space left on device")
+NO_PASS = "Not tried, because BPS made nothing of the first two passes."
+NO_ROOM = "Not tried, because the disk is full."
 
 
 def product(pid, start=None, end=None):
@@ -186,6 +192,36 @@ def count(tmp_path, monkeypatch):
     f = tmp_path / "count"
     monkeypatch.setenv("STUB_COUNT", str(f))
     return lambda: f.read_text().split() if f.exists() else []
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """The passes whose download was started, in order (run_pass looks at its own once more)."""
+    pids, real = [], l1run._download
+    monkeypatch.setattr(l1run, "_download", lambda ctx, pid, choices: pids.append(pid) or real(ctx, pid, choices))
+    return pids
+
+
+def add_third_pass(ctx):
+    cycles = [l1_entry(45, datetime(2026, 10, 29, 12, tzinfo=timezone.utc), c) for c in (1, 2)]
+    ctx.plan["passes"][P3] = ctx.plan["passes"][P2] | {"track": 45, "cycles": cycles}
+    prepare_l0(ctx)
+
+
+def units_raise(monkeypatch, error, *uids):
+    """The L1 runs of these frames and dates raise this error."""
+    real = l1run._unit
+
+    def unit(ctx, pid, sw, l0, r, choices):
+        if f"{pid}_F{r['frame']:03d}_C{r['cycle']:02d}" in uids:
+            raise error
+        return real(ctx, pid, sw, l0, r, choices)
+    monkeypatch.setattr(l1run, "_unit", unit)
+
+
+def told(targets):
+    """done, or the first line of the reason, by target."""
+    return {t["id"]: t["message"].partition("\n")[0] if t["status"] == "failed" else t["status"] for t in targets}
 
 
 def test_a_pass_runs_framing_then_l1_for_frames_over_the_aoi(l1ctx, count):
@@ -289,15 +325,9 @@ def test_a_failed_first_date_does_not_skip_the_others(l1ctx, monkeypatch, count)
 
 def test_an_error_in_a_later_frame_keeps_the_products_exported_so_far(l1ctx, monkeypatch):
     l1ctx.export = True
-    real = l1run._unit
-
-    def unit(ctx, pid, sw, l0, r, choices):
-        if r["frame"] == 18:
-            raise OSError(28, "No space left on device")
-        return real(ctx, pid, sw, l0, r, choices)
-    monkeypatch.setattr(l1run, "_unit", unit)
-    with pytest.raises(OSError):
-        run_pass(l1ctx, P1, given_choices(l1ctx))
+    units_raise(monkeypatch, FULL, UNITS[2])
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert told(r["results"]) == dict.fromkeys(UNITS[:2], "done") | {UNITS[2]: "The disk is full.", UNITS[3]: NO_ROOM}
     zips = sorted((l1ctx.out_dir / "products").glob("*.zip"))
     assert len(zips) == 6  # frame 17: two dates x SCS__1S, SCS__1M, DGM__1S
 
@@ -360,16 +390,59 @@ def test_runs_with_and_without_tiff_only_do_not_take_each_others_pass(l1ctx, mon
         assert [u["id"] for u in r["results"]] == [f"{P1}_F{n:03d}_C01" for n in frames]
 
 
-def test_a_failed_first_pass_stops_the_run(l1ctx, monkeypatch):
+@pytest.mark.parametrize("fail, bad, log, made", [
+    (UNITS[1], UNITS[1], f"L1_{UNITS[1]}", [UNITS[0], *UNITS[2:]]),
+    (raw_id(P1, 1), f"{P1}_L0F004_C01", f"L1F_{raw_id(P1, 1)}", [UNITS[1], UNITS[3]])])  # the framing of a date
+def test_a_failed_first_pass_leaves_the_second(l1ctx, monkeypatch, fail, bad, log, made):
     monkeypatch.setattr(l1run, "choose_aux", given_choices)
-    monkeypatch.setenv("STUB_FAIL", raw_id(P1, 1))
-    calls, download = [], l1run._download
-    monkeypatch.setattr(l1run, "_download", lambda ctx, pid, choices: calls.append(pid) or download(ctx, pid, choices))
-    with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first pass {P1}, so the run stops. "
-                                       "BPS reported a failure; see "):
-        run_l1(l1ctx)
-    assert not (ver_dir(l1ctx) / "framing" / raw_id(P2, 1)).exists()  # the next pass never started
-    assert P2 not in calls  # its framing failed before any L1 run, so the next pass was not even downloaded
+    monkeypatch.setenv("STUB_FAIL", fail)
+    rep = run_l1(l1ctx)
+    assert told(rep["targets"]) == dict.fromkeys([*made, *UNITS2], "done") | {
+        bad: f"BPS reported a failure; see {ver_dir(l1ctx) / 'logs' / log}.log"}
+    assert rep["exit_code"] == 2
+
+
+@pytest.mark.parametrize("fail, third, code", [
+    ("/L1/S3_G01_M05_T03", {P3: NO_PASS}, 1),  # every L1 run of P1 and P2, after their framing
+    (P1, dict.fromkeys([u.replace(P1, P3) for u in UNITS], "done"), 2)])
+def test_two_passes_without_any_product_end_bps(l1ctx, monkeypatch, asked, fail, third, code):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    monkeypatch.setenv("STUB_FAIL", fail)
+    add_third_pass(l1ctx)
+    rep = run_l1(l1ctx)
+    assert {i: why for i, why in told(rep["targets"]).items() if i.startswith(P3)} == third
+    assert (P3 in asked) == (code == 2) and rep["exit_code"] == code
+
+
+def test_a_pass_of_an_earlier_run_counts_though_bps_is_given_up(l1ctx, monkeypatch, asked):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    add_third_pass(l1ctx)
+    earlier = run_pass(l1ctx, P3, given_choices(l1ctx))
+    asked.clear()
+    monkeypatch.setenv("STUB_FAIL", "_T03")
+    rep = run_l1(l1ctx)
+    assert [t for t in rep["targets"] if t["status"] == "done"] == earlier["results"] and len(earlier["results"]) == 4
+    assert rep["passes"][P3] == earlier["info"] and P3 not in asked and rep["exit_code"] == 2
+
+
+@pytest.mark.parametrize("times, code", [(1, 0), (2, 2)])
+def test_a_failed_download_is_tried_once_more_at_the_end(l1ctx, monkeypatch, times, code):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    log, download_, unit = [], l1run._download, l1run._unit
+
+    def fails(ctx, pid, choices):
+        log.append(f"get {pid}")
+        return "Download failed: no network" if log.count(f"get {P1}") <= times and pid == P1 else download_(
+            ctx, pid, choices)
+    monkeypatch.setattr(l1run, "_download", fails)
+    monkeypatch.setattr(l1run, "_unit", lambda ctx, pid, *a: log.append(f"make {pid}") or unit(ctx, pid, *a))
+    rep = run_l1(l1ctx)
+    assert log[:2] == [f"get {P1}", f"get {P2}"]
+    assert [x for x in log if "make" in x] == [f"make {P2}"] * 4 + [f"make {P1}"] * (4 if times == 1 else 0)
+    first = dict.fromkeys(UNITS, "done") if times == 1 else {P1: "Download failed: no network"}
+    assert list(told(rep["targets"]).items()) == [*first.items(), *dict.fromkeys(UNITS2, "done").items()]
+    assert log.count(f"get {P1}") == (3 if times == 1 else 2)  # run_pass looks once more at what is there
+    assert rep["exit_code"] == code
 
 
 def test_the_next_pass_downloads_once_the_first_pass_has_made_an_l1_product(l1ctx, monkeypatch):
@@ -409,20 +482,88 @@ def test_a_later_failed_date_keeps_the_others(l1ctx, monkeypatch):
     assert not [p for p in l1ctx.out_dir.rglob("*") if p.is_file() and SECRET.encode() in p.read_bytes()]
 
 
-def test_refused_l0_names_the_account_problem(l1ctx, monkeypatch):
+def test_l0_that_maap_refuses_leaves_the_others(l1ctx, monkeypatch, caplog):
     monkeypatch.setattr(l1run, "choose_aux", given_choices)
     fetch = download.fetch
 
     def refuse_raw0s(p, dest, token):
-        if "_RAW__0S_" in p["id"]:
+        if p["id"] == raw_id(P1, 1):
             raise download.Refused(f"{p['id']}: download failed after 5 attempts: HTTP 403")
         return fetch(p, dest, token)
     monkeypatch.setattr(download, "fetch", refuse_raw0s)
-    with pytest.raises(RunError) as e:
-        run_l1(l1ctx)
-    assert str(e.value) == (f"MAAP refused the download of {raw_id(P1, 1)} (download failed after 5 attempts: "
-                            "HTTP 403). This MAAP account cannot download Biomass L0 products: ask ESA MAAP support "
-                            "for L0 access.")
+    rep = run_l1(l1ctx)
+    why = (f"MAAP refused the download of {raw_id(P1, 1)} (download failed after 5 attempts: HTTP 403). This MAAP "
+           "account cannot download Biomass L0 products: ask ESA MAAP support for L0 access.")
+    assert told(rep["targets"]) == {P1: why} | dict.fromkeys(UNITS2, "done") and rep["exit_code"] == 2
+    assert f"Pass {P1}: {why}" in caplog.text  # at once, not only in the results at the end
+
+
+@pytest.mark.parametrize("step, bad, made", [("_unit", UNITS[1], [UNITS[0], *UNITS[2:]]),
+                                             ("_framing", f"{P1}_L0F004_C02", [UNITS[0], UNITS[2]])])
+def test_an_unexpected_error_stays_in_its_unit(l1ctx, monkeypatch, caplog, step, bad, made):
+    real = getattr(l1run, step)
+
+    def broken(ctx, pid, sw, l0, x, *choices):  # x: a frame of a date, or a date
+        if x["cycle"] == 2 and x.get("frame", 17) == 17:
+            raise ValueError("odd")
+        return real(ctx, pid, sw, l0, x, *choices)
+    monkeypatch.setattr(l1run, step, broken)
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert told(r["results"]) == dict.fromkeys(made, "done") | {bad: "ValueError: odd"}
+    assert f"{bad}: ValueError: odd\nTraceback (most recent call last)" in caplog.text
+
+
+@pytest.mark.parametrize("e, why", [
+    (FULL, "The disk is full."), (OSError(errno.EDQUOT, "Disk quota exceeded"), "The disk is full."),
+    (OSError(errno.EIO, "Input/output error"), "OSError: [Errno 5] Input/output error"),
+    (ValueError("odd"), "ValueError: odd")])
+def test_only_a_full_disk_or_quota_ends_bps(ctx, e, why):
+    assert l1run.unexpected(ctx, P1, e) == why and ctx.full == (why == "The disk is full.")
+
+
+@pytest.mark.parametrize("by_bps", [False, True])
+def test_a_full_disk_stops_bps_and_keeps_the_results(l1ctx, monkeypatch, asked, by_bps):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    add_third_pass(l1ctx)
+    bad, why, run = UNITS[2], "The disk is full.", runner.run_processor
+
+    def full(exe, jo, work, log):
+        if jo.stem != f"L1_{bad}":
+            return run(exe, jo, work, log)
+        log.write_text("OSError: [Errno 28] No space left on device\n")
+        return 1
+    if by_bps:
+        monkeypatch.setattr(runner, "run_processor", full)
+        why = f"BPS exited with code 1; see {ver_dir(l1ctx) / 'logs' / f'L1_{bad}.log'}"
+    else:
+        units_raise(monkeypatch, FULL, bad)
+    rep = run_l1(l1ctx)
+    assert told(rep["targets"]) == dict.fromkeys(UNITS[:2], "done") | {bad: why} | dict.fromkeys(
+        [UNITS[3], P2, P3], NO_ROOM)
+    assert l1ctx.full and rep["exit_code"] == 2
+    assert P3 not in asked  # P2's download began when BPS had made the first product of P1
+
+
+def test_a_full_disk_at_the_end_of_a_pass_keeps_its_results(l1ctx, monkeypatch):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    write = l1run._write
+
+    def full(path, marker):
+        if path.name == f".pass_{P1}.complete":
+            raise FULL
+        write(path, marker)
+    monkeypatch.setattr(l1run, "_write", full)
+    rep = run_l1(l1ctx)
+    assert told(rep["targets"]) == dict.fromkeys(UNITS, "done") | {P2: NO_ROOM} and rep["exit_code"] == 2
+
+
+@pytest.mark.parametrize("service", [True, False])
+def test_failed_units_leave_no_downloads_on_the_service(l1ctx, monkeypatch, service):
+    monkeypatch.setattr(l1run, "choose_aux", given_choices)
+    monkeypatch.setenv("STUB_FAIL", UNITS2[2])  # in the last pass
+    l1ctx.export = service
+    assert run_l1(l1ctx)["exit_code"] == 2
+    assert (l1ctx.in_dir / "L0" / P2).exists() == (not service)
 
 
 def test_l0_is_deleted_after_a_clean_pass_and_kept_after_a_failure(l1ctx, monkeypatch):
@@ -487,7 +628,20 @@ def test_frames_covered_by_l1a_are_not_processed(l1ctx, count, caplog):
     assert count() == ["L1F", "L1F", "L1", "L1"]
     assert [u["id"] for u in r["results"]] == UNITS[2:]
     assert r["info"]["covered"] == [17] and r["info"]["frames_processed"] == 1
-    assert f"{P1} frame 017: covered by ESA's L1A stack S3_G01_M05_T030_F017" in caplog.text
+    assert f"{P1} frame 017: covered by S3_G01_M05_T030_F017\n" in caplog.text
+
+
+def test_a_pass_skips_the_frames_that_esa_has_of_a_date(l1ctx, count):
+    first = l1ctx.plan["passes"][P1]["cycles"][0]
+    first["skip"] = [17]
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert told(r["results"]) == dict.fromkeys(UNITS[1:], "done") and count().count("L1") == 3
+    assert json.loads((ver_dir(l1ctx) / "L1" / f".pass_{P1}.complete").read_text())["skip"] == [[1, 17]]
+    assert run_pass(l1ctx, P1, given_choices(l1ctx)) == r and count().count("L1") == 3
+    del first["skip"]
+    prepare_l0(l1ctx)  # the clean pass deleted its L0
+    r = run_pass(l1ctx, P1, given_choices(l1ctx))
+    assert told(r["results"]) == dict.fromkeys(UNITS, "done") and count().count("L1") == 4
 
 
 def test_esa_footprint_decides_instead_of_the_estimate(l1ctx, caplog):
@@ -515,6 +669,8 @@ def test_l1_products_are_exported_only_for_desired_output_l1(l1ctx):
 
 def test_a_pass_marker_records_its_skipped_frames(l1ctx, count):
     run_pass(l1ctx, P1, given_choices(l1ctx))
+    marker = json.loads((ver_dir(l1ctx) / "L1" / f".pass_{P1}.complete").read_text())
+    assert "skip" not in marker  # none: as in the markers of earlier releases, which still count
     n = len(count())
     l1ctx.plan["passes"][P1]["skip"] = {"17": "S3_G01_M05_T030_F017"}
     prepare_l0(l1ctx)  # the clean pass deleted its L0
@@ -534,3 +690,153 @@ def test_tiff_only_makes_no_l1_run_for_a_frame_with_2_dates(l1ctx, count, caplog
     assert count() == ["L1F", "L1F"] and r["results"] == []
     assert r["info"]["left_out"] == [{"stack": f"{P1}_F{f:03d}", "reason": why} for f in (17, 18)]
     assert f"Frame 017 of {P1}: left out, {why}." in caplog.text
+
+
+# --- run_units and export, without BPS ---
+
+def made(uid, why=None):
+    """What a unit gives: one result, which failed if there is a reason."""
+    return {"results": [{"id": uid, "status": "failed" if why else "done", "message": why or ""}]}
+
+
+def told_units(out):
+    return told([t for u in out.values() for t in u["results"]])
+
+
+def test_a_download_that_breaks_is_tried_once_more_too(ctx, caplog):
+    tried = []
+
+    def fetch(uid):
+        tried.append(uid)
+        if uid == "A":
+            raise ValueError(f"odd {len(tried)}")
+    out = l1run.run_units(ctx, ["A", "B"], fetch, lambda uid, err, prefetch_next: made(uid, err))
+    assert tried == ["A", "B", "A"] and list(out) == ["A", "B"]
+    assert told_units(out) == {"A": "ValueError: odd 3", "B": "done"} and "Traceback" in caplog.text
+
+
+def test_an_error_that_leaves_a_unit_is_its_reason(ctx):
+    asked = []
+
+    def make(uid, err, prefetch_next):
+        asked.append((uid, err))
+        if not err:
+            raise ValueError("odd")
+        return made(uid, err)
+    l1run.run_units(ctx, ["A", "B", "C"], lambda uid: None, make)
+    assert asked == [("A", None), ("A", "ValueError: odd"), ("B", None), ("B", "ValueError: odd"), ("C", NO_PASS)]
+
+
+def test_failed_downloads_say_nothing_about_bps(ctx):
+    tried = []
+
+    def fetch(uid):
+        tried.append(uid)
+        return "no network" if uid != "C" or tried.count("C") == 1 else None
+    out = l1run.run_units(ctx, ["A", "B", "C"], fetch, lambda uid, err, prefetch_next: made(uid, err))
+    assert tried == [*"ABC"] * 2 and told_units(out) == {"A": "no network", "B": "no network", "C": "done"}
+
+
+@pytest.mark.parametrize("gives", [[], made("x")["results"] + made("y", "BPS failed")["results"]])
+def test_passes_without_a_frame_or_with_one_product_say_nothing_against_bps(ctx, gives):
+    out = l1run.run_units(ctx, ["A", "B", "C"], lambda uid: None,
+                          lambda uid, err, prefetch_next: made(uid, err) if uid == "C" else {"results": gives})
+    assert told_units(out)["C"] == "done"
+
+
+def test_two_passes_without_a_product_leave_the_stacks_to_bps(ctx):
+    tried = []
+
+    def fetch(uid):
+        tried.append(uid)
+        return "no network" if tried == ["S"] else None
+    out = l1run.run_units(ctx, ["S", "A", "B", "C"], fetch, stacks=["S"],
+                          make=lambda uid, err, prefetch_next: made(uid, err or (uid != "S" and "BPS failed")))
+    assert tried == ["S", "A", "B", "S"]
+    assert told_units(out) == {"S": "done", "A": "BPS failed", "B": "BPS failed", "C": NO_PASS}
+
+
+@pytest.mark.parametrize("why, stacks, patience, early", [
+    (None, [], 5, True), (None, ["A"], 5, True), ("BPS failed", [], .2, False)])
+def test_the_next_download_runs_ahead_once_bps_has_made_something(ctx, why, stacks, patience, early):
+    started, seen = threading.Event(), []
+
+    def make(uid, err, prefetch_next):
+        if uid == "B":
+            seen.append(started.wait(patience))
+        return made(uid, err or why)
+    l1run.run_units(ctx, ["A", "B", "C"], lambda uid: started.set() if uid == "C" else None, make, stacks)
+    assert seen == [early]
+
+
+def test_no_download_starts_on_a_full_disk(ctx):
+    tried = []
+
+    def make(uid, err, prefetch_next):
+        if uid == "A":
+            ctx.full = True
+            prefetch_next()
+        return made(uid, err)
+    out = l1run.run_units(ctx, ["A", "B"], tried.append, make)
+    assert tried == ["A"] and told_units(out) == {"A": "done", "B": NO_ROOM}
+
+
+def test_a_download_that_still_runs_ends_before_its_unit_is_given_up(ctx):
+    started, log = threading.Event(), []
+
+    def fetch(uid):
+        if uid == "B":
+            started.set()
+            threading.Event().wait(.3)  # a slow download
+            log.append("B is downloaded")
+
+    def make(uid, err, prefetch_next):
+        log.append((uid, err))
+        if uid == "A":
+            prefetch_next()
+            started.wait(5)
+            ctx.full = True
+        return made(uid, err)
+    l1run.run_units(ctx, ["A", "B"], fetch, make)
+    assert log == [("A", None), "B is downloaded", ("B", NO_ROOM)]
+
+
+@pytest.mark.parametrize("service", [True, False])
+def test_a_failed_unit_loses_its_downloads_after_its_last_try(ctx, service):
+    ctx.export, tried = service, []
+
+    def folder(uid):
+        return ctx.in_dir / ("L1A" if uid == "S" else "L0") / uid
+
+    def fetch(uid):
+        tried.append((uid, folder(uid).exists()))
+        folder(uid).mkdir(parents=True, exist_ok=True)
+        return "no network" if uid == "A" else None
+    l1run.run_units(ctx, ["S", "A", "B"], fetch, stacks=["S"],
+                    make=lambda uid, err, prefetch_next: made(uid, err or (uid == "S" and "BPS failed")))
+    assert tried == [("S", False), ("A", False), ("B", False), ("A", True)]
+    assert [u for u in "SAB" if folder(u).exists()] == (["B"] if service else ["S", "A", "B"])
+
+
+def test_a_full_disk_leaves_the_folders_for_the_export_at_the_end(ctx, monkeypatch):
+    folders, zip_ = [ctx.out_dir / n for n in "abc"], intellect.export_product
+    errors = [FULL, OSError(errno.EIO, "Input/output error")]  # the last one first
+    for f in folders:
+        f.mkdir(parents=True)
+
+    def full(prod, out_dir):
+        if prod.name == "b" and errors:
+            raise errors.pop()
+        return zip_(prod, out_dir)
+    monkeypatch.setattr(intellect, "export_product", full)
+
+    def left():
+        l1run.export(ctx, [str(f) for f in folders])
+        return "".join(f.name for f in folders if f.exists())
+    assert left() == "abc"  # not on the service
+    ctx.export = True
+    assert left() == "bc" and not ctx.full
+    assert left() == "bc" and ctx.full
+    assert left() == "bc"  # still full
+    ctx.full = False
+    assert left() == "" and sorted(p.name for p in (ctx.out_dir / "products").iterdir()) == ["a.zip", "b.zip", "c.zip"]

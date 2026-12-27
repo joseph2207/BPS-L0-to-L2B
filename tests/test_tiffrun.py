@@ -12,7 +12,8 @@ from shapely.geometry import box
 from bpsrun import download, intellect, l1run, tiffplan, tiffrun
 from bpsrun.runner import Context, RunError, run_all, ver_dir
 from tests.test_l1crun import S1, S2, make_l1cctx, shorten_cycle2, zips  # noqa: F401  (make_l1cctx is a fixture)
-from tests.test_l1run import P1, P2, SECRET, count, given_choices, make_l1ctx  # noqa: F401  (count is a fixture)
+from tests.test_l1run import (FULL, P1, P2, SECRET, count, given_choices, make_l1ctx, told,  # noqa: F401
+                              units_raise)  # (count is a fixture)
 from tests.test_runner import FakeToken, srv  # noqa: F401  (srv is a fixture)
 from tests.test_tiffplan import CASE1, esa, plan_of, tiff_cfg
 
@@ -297,15 +298,8 @@ def test_a_product_of_bps_that_cannot_be_placed_is_delivered(
     assert intellect.export_outputs(ctx.out_dir)[0] == 2 + n  # the files, and the zips of that frame or stack
 
 
-def test_a_failed_first_pass_stops_the_run(l0ctx, step, monkeypatch):
-    monkeypatch.setenv("STUB_FAIL", f"{P1}_F018_C02")
-    with pytest.raises(RunError, match=f"^BPS 4.4.5 could not process the first pass {P1}, so the run stops. "):
-        run_all(l0ctx())
-    assert not step.asked
-
-
-def test_a_later_failure_leaves_a_hole(l0ctx, step, monkeypatch):
-    bad = f"{P2}_F018_C01"
+@pytest.mark.parametrize("bad", [f"{P1}_F018_C02", f"{P2}_F018_C01"])  # in the first and in the last pass
+def test_a_failure_leaves_a_hole(l0ctx, step, monkeypatch, bad):
     monkeypatch.setenv("STUB_FAIL", bad)
     ctx = l0ctx()
     rep = run_all(ctx)
@@ -316,6 +310,18 @@ def test_a_later_failure_leaves_a_hole(l0ctx, step, monkeypatch):
     assert (tiff_["id"], tiff_["status"], failed["id"]) == (f"L1A_{FROM_L0}", "done", bad)
     assert failed["message"] == f"{why}\nstub: failing on request"
     assert len(rep["made"]) == 3 and rep["exit_code"] == 2
+
+
+def test_a_full_disk_stops_bps_and_what_is_ready_is_drawn(l0ctx, step, monkeypatch):
+    ctx = l0ctx()
+    units_raise(monkeypatch, FULL, f"{P1}_F018_C02")
+    rep = run_all(ctx)
+    ready = f"{P1}_F017_C02"
+    assert [Path(p["path"]).parent.name for p in step.asked[0]["products"]] == [ready]
+    assert told(rep["targets"][1:]) == {f"{P1}_F018_C02": "The disk is full.",
+                                        P2: "Not tried, because the disk is full."}
+    assert [u["id"] for u in rep["made"]] == [ready] and rep["exit_code"] == 2
+    assert ctx.full  # which __main__ looks at
 
 
 def test_a_date_that_drops_out_of_its_stack_is_named(make_l1cctx, stub_bin, step, monkeypatch):  # noqa: F811
@@ -329,7 +335,8 @@ def test_a_date_that_drops_out_of_its_stack_is_named(make_l1cctx, stub_bin, step
     tiff_, failed = rep["targets"]
     assert (tiff_["status"], len(tiff_["products"])) == ("done", 2)
     assert failed == {"id": bad, "kind": "L1", "status": "failed", "products": [],
-                      "message": f"{why}\nstub: failing on request"}
+                      "message": f"{why}\nstub: failing on request", "inputs": failed["inputs"]}
+    assert failed["inputs"]["frame"]["id"] == 17
     assert sorted((p["pass"], p["date"]) for p in rep["tiff"]["products"]) == [
         (P1, "2026-11-05"), (P1, "2026-11-05"), (P2, "2026-11-03"), (P2, "2026-11-06")]
     assert len(rep["made"]) == 4 and rep["exit_code"] == 2
@@ -379,9 +386,9 @@ def test_a_full_disk_while_bps_products_are_zipped_loses_nothing(l0ctx, step, mo
             raise OSError(28, "No space left on device")
         return real(prod, out_dir)
     monkeypatch.setattr(intellect, "export_product", export)
-    with pytest.raises(OSError):
-        run_all(ctx)
-    assert saved(ctx)["targets"][0]["message"] == step.error
+    rep = run_all(ctx)
+    assert ctx.full and rep["exit_code"] == 2 and saved(ctx) == rep
+    assert rep["targets"][0]["message"] == step.error and len(zips(ctx)) == 5
     assert intellect.export_outputs(ctx.out_dir)[0] == 12  # as __main__ does once it has made room
 
 
@@ -429,8 +436,7 @@ def test_a_second_area_over_the_same_folder_gets_its_own_frames(l0ctx, step, cou
     south, north = ([f"{P1}_F{n:03d}_C02" for n in pair] for pair in ((17, 18), (19, 20)))
     assert run(first, 9.1) == (south, 2)
     monkeypatch.setenv("STUB_FAIL", north[1])
-    with pytest.raises(RunError):  # the marker of the first area stays, so its products must too
-        run(second, 10.8)
+    assert run(second, 10.8) == (north[:1], 4)  # the marker of the first area stays, so its products must too
     monkeypatch.delenv("STUB_FAIL")
     assert run(first, 9.1) == (south, 4)
     assert run(second, 10.8) == (north, 5)
